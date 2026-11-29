@@ -13,10 +13,12 @@ no shared state is read on the request path.
 - **Base-model requests** have no adapter to keep warm and go to the least-loaded usable slot,
   ties broken by rotation.
 
-The bound is ``max(LOAD_FLOOR, ceil((1 + epsilon) * (in_flight + 1) / usable_slots))``. The
-floor keeps a checkpoint on its home while its slot runs a small batch anyway: below about
-``LOAD_FLOOR`` sequences the decode step barely grows with the batch, so spreading would only
-add adapter loads. ``scripts/simulate_reserved_routing.py`` replays traffic to pick the values.
+The bound is ``max(LOAD_FLOOR, ceil((1 + epsilon) * (in_flight + 1) / usable_slots))``. A
+floor above 1 keeps a checkpoint on its first slot until that slot holds ``LOAD_FLOOR``
+generations, trading evenness for fewer adapter loads. On the 2026-11-29 live trace
+(``scripts/simulate_reserved_routing.py``) the plain bound (floor 1) was the most even and had
+the lowest p95 queueing even with 1 s adapter loads, with at most 14 adapters per slot, so the
+floor defaults to 1.
 """
 
 import contextlib
@@ -48,7 +50,7 @@ def settings(environ):
     - ``FLASH_RESERVED_LOAD_EPSILON``: spill once a slot holds more than (1 + epsilon) x the
       average in-flight load (default 0.1).
     - ``FLASH_RESERVED_LOAD_FLOOR``: ... but never below this many in-flight generations
-      (default 4).
+      (default 1: no floor).
     """
     return (
         _setting(
@@ -70,7 +72,7 @@ def settings(environ):
         _setting(
             environ,
             "FLASH_RESERVED_LOAD_FLOOR",
-            4,
+            1,
             int,
             lambda v: 1 <= v <= 64,
             "an integer in [1, 64]",

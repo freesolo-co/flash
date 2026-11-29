@@ -374,9 +374,9 @@ def policies():
     return [
         Legacy,
         *(lambda e=e, f=f: Balanced(e, f) for e in (0.1, 0.25, 0.5, 1.0) for f in (1, 4, 8, 16)),
-        lambda: Balanced(0.1, 4, horizon=3),
-        lambda: Balanced(0.1, 4, base="rr"),
-        lambda: Balanced(0.1, 4, base="p2c"),
+        lambda: Balanced(0.1, 1, horizon=3),
+        lambda: Balanced(0.1, 1, base="rr"),
+        lambda: Balanced(0.1, 1, base="p2c"),
         lambda: TwoChoices(2),
         lambda: TwoChoices(3),
     ]

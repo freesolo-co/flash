@@ -38,15 +38,15 @@ def view(states=None, configured=FLEET, clock=None):
 def balanced(monkeypatch):
     monkeypatch.setattr(rr, "ROUTING", "balanced")
     monkeypatch.setattr(rr, "LOAD_EPSILON", 0.1)
-    monkeypatch.setattr(rr, "LOAD_FLOOR", 4)
+    monkeypatch.setattr(rr, "LOAD_FLOOR", 1)
 
 
 # --- settings -------------------------------------------------------------------------------
 
 
 def test_settings_default_to_legacy_and_the_simulated_bound():
-    assert rr.settings({}) == ("legacy", 0.1, 4)
-    assert rr.settings({"FLASH_RESERVED_ROUTING": ""}) == ("legacy", 0.1, 4)  # empty repo var
+    assert rr.settings({}) == ("legacy", 0.1, 1)
+    assert rr.settings({"FLASH_RESERVED_ROUTING": ""}) == ("legacy", 0.1, 1)  # empty repo var
     assert rr.ROUTING == "legacy"  # merging and deploying changes nothing until flipped
     env = {
         "FLASH_RESERVED_ROUTING": " Balanced ",
@@ -166,16 +166,17 @@ def _hold(v, model, record, n):
     return asyncio.run(go()), stack
 
 
-def test_a_lightly_loaded_checkpoint_sticks_to_its_first_home(balanced):
+def test_a_lightly_loaded_checkpoint_sticks_to_its_first_home(balanced, monkeypatch):
     v = view()
     record = ckpt("flash-1/step-10")
     first = wd.affinity_order("org/flash-1/step-10", FLEET)[0]
     # Sequential requests (each finished before the next) never spill.
     picks = [asyncio.run(v.route(BASE, record)) for _ in range(50)]
     assert set(picks) == {first}
-    # Up to the floor concurrently in flight, still one slot.
-    held, stack = _hold(v, BASE, record, rr.LOAD_FLOOR)
-    assert set(held) == {first}
+    # A floor keeps up to that many concurrent generations on the first slot.
+    monkeypatch.setattr(rr, "LOAD_FLOOR", 4)
+    held, stack = _hold(v, BASE, record, 5)
+    assert held == [first] * 4 + [wd.affinity_order("org/flash-1/step-10", FLEET)[1]]
     stack.close()
     assert v.loads.snapshot() == {}
 
@@ -202,9 +203,11 @@ def test_a_hot_checkpoint_spills_along_its_order_and_cold_ones_stay(balanced):
     assert asyncio.run(v.route(BASE, cold)) == cold_first
 
 
-def test_base_model_requests_go_to_the_least_loaded_slot(balanced):
+def test_base_model_requests_go_to_the_least_loaded_slot(balanced, monkeypatch):
     v = view()
+    monkeypatch.setattr(rr, "LOAD_FLOOR", 4)
     held, stack = _hold(v, BASE, ckpt("hot/step-1"), 4)  # 4 on the hot checkpoint's slot
+    assert len(set(held)) == 1
     hot_slot = held[0]
     base, base_stack = _hold(v, BASE, None, 36)  # 40 in flight in total
     counts = {s: base.count(s) + held.count(s) for s in FLEET}
@@ -280,7 +283,7 @@ def test_simulated_balanced_routing_beats_legacy_on_spread_and_queueing():
 
     trace = synthetic_trace(seed=3, seconds=60.0)
     legacy = simulate(trace, Legacy(), 10)
-    balanced = simulate(trace, Balanced(0.1, 4), 10)
+    balanced = simulate(trace, Balanced(0.1, 1), 10)
     assert balanced["util_max_min"] < legacy["util_max_min"]
     assert balanced["util_std"] < legacy["util_std"]
     assert balanced["wait_p95"] <= legacy["wait_p95"]
