@@ -245,7 +245,7 @@ def test_affinity_moves_only_the_checkpoints_of_an_unhealthy_slot():
 FLEET = reserved.slots_for(BASE)  # every 9B Base slot
 
 
-def test_next_slot_keeps_a_checkpoint_on_its_home_slots(monkeypatch):
+def test_next_slot_keeps_a_checkpoint_on_its_first_slot(monkeypatch):
     store = MemoryStore({wd.CONFIGURED_KEY: list(FLEET)})
     view = wd.HealthView(store, reserved.SLOT_MODELS)
 
@@ -256,42 +256,17 @@ def test_next_slot_keeps_a_checkpoint_on_its_home_slots(monkeypatch):
     served_base = SimpleNamespace(org_id="org", model_id=BASE, serve_base_model=True)
     assert wd.affinity_key(ckpt) == "org/ckpt"
     assert wd.affinity_key(served_base) is wd.affinity_key(None) is None
-    home = set(wd.home_slots("org/ckpt", FLEET, FLEET))
-    assert set(asyncio.run(picks(ckpt, 24))) == home
-    assert set(asyncio.run(view.home(BASE, ckpt))) == home
+    home = wd.home_slots("org/ckpt", FLEET, FLEET)
+    # Sequential (nothing in flight): always its first slot, which is also a home slot.
+    assert set(asyncio.run(picks(ckpt, 24))) == {wd.affinity_order("org/ckpt", FLEET)[0]}
+    assert home[0] == wd.affinity_order("org/ckpt", FLEET)[0]
+    assert set(asyncio.run(view.home(BASE, ckpt))) == set(home)
+    # No key: least-loaded, ties rotated, so idle requests visit every slot.
     assert set(asyncio.run(picks(served_base, 2 * len(FLEET)))) == set(FLEET)
     assert asyncio.run(view.home(BASE, None)) == list(FLEET)
-    monkeypatch.setattr(wd, "AFFINITY_SLOTS", 0)  # off: back to plain round-robin
+    monkeypatch.setattr(wd, "AFFINITY_SLOTS", 0)  # off: least-loaded for everything
     assert set(asyncio.run(picks(ckpt, 2 * len(FLEET)))) == set(FLEET)
     assert asyncio.run(view.home(BASE, ckpt)) == list(FLEET)
-
-
-def test_interleaved_checkpoints_each_rotate_over_all_their_homes(monkeypatch):
-    """Review repro: three checkpoints in a repeating order must not each stick to one home
-    slot, as a rotation counter shared across checkpoints made them do."""
-    store = MemoryStore({wd.CONFIGURED_KEY: list(FLEET)})
-    view = wd.HealthView(store, reserved.SLOT_MODELS)
-    records = [
-        SimpleNamespace(org_id="org", model_id=f"checkpoint-{i}", serve_base_model=False)
-        for i in range(3)
-    ]
-
-    async def rounds(n):
-        picks = {r.model_id: [] for r in records}
-        for _ in range(n):
-            for r in records:
-                picks[r.model_id].append(await view.next_slot(BASE, r))
-        return picks
-
-    picks = asyncio.run(rounds(6))
-    for r in records:
-        home = wd.home_slots(f"org/{r.model_id}", FLEET, FLEET)
-        assert picks[r.model_id] == home * 2  # every home, in order, twice
-
-    # The remembered positions stay bounded on a long-lived router.
-    monkeypatch.setattr(wd, "ROTATION_KEYS", 2)
-    asyncio.run(rounds(1))
-    assert len(view._rotation) == 2
 
 
 def test_27b_routes_to_its_slots_only_while_configured_and_passing():

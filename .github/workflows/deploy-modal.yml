@@ -100,10 +100,8 @@ jobs:
       DEEPINFER_PROXY_SECRET: ${{ secrets.DEEPINFER_PROXY_SECRET }}
       # Billing drainer concurrency per router (usage_outbox.py, 1..64). Unset/empty keeps the default 16.
       FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY: ${{ vars.FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY }}
-      # Reserved H100 routing (reserved_routing.py): legacy (default) or balanced, and the balanced
-      # load bound. Unset/empty keeps the defaults (legacy, epsilon 0.1, floor 4); an invalid value
-      # fails the deploy and router boot.
-      FLASH_RESERVED_ROUTING: ${{ vars.FLASH_RESERVED_ROUTING }}
+      # Reserved H100 routing load bound (reserved_routing.py). Unset/empty keeps the defaults
+      # (epsilon 0.1, floor 4); an invalid value fails the deploy and router boot.
       FLASH_RESERVED_LOAD_EPSILON: ${{ vars.FLASH_RESERVED_LOAD_EPSILON }}
       FLASH_RESERVED_LOAD_FLOOR: ${{ vars.FLASH_RESERVED_LOAD_FLOOR }}
       # Branded prod serving domain. modal_app.py attaches a Modal custom_domain only when this is set

@@ -1,4 +1,4 @@
-"""Load-aware reserved H100 routing (FLASH_RESERVED_ROUTING=balanced) and its simulator."""
+"""Load-aware reserved H100 routing and its simulator."""
 
 import asyncio
 import importlib
@@ -36,8 +36,7 @@ def view(states=None, configured=FLEET, clock=None):
 
 
 @pytest.fixture
-def balanced(monkeypatch):
-    monkeypatch.setattr(rr, "ROUTING", "balanced")
+def default_bound(monkeypatch):
     monkeypatch.setattr(rr, "LOAD_EPSILON", 0.1)
     monkeypatch.setattr(rr, "LOAD_FLOOR", 4)
 
@@ -45,22 +44,17 @@ def balanced(monkeypatch):
 # --- settings -------------------------------------------------------------------------------
 
 
-def test_settings_default_to_legacy_and_the_simulated_bound():
-    assert rr.settings({}) == ("legacy", 0.1, 4)
-    assert rr.settings({"FLASH_RESERVED_ROUTING": ""}) == ("legacy", 0.1, 4)  # empty repo var
-    assert rr.ROUTING == "legacy"  # merging and deploying changes nothing until flipped
-    env = {
-        "FLASH_RESERVED_ROUTING": " Balanced ",
-        "FLASH_RESERVED_LOAD_EPSILON": "0.25",
-        "FLASH_RESERVED_LOAD_FLOOR": "8",
-    }
-    assert rr.settings(env) == ("balanced", 0.25, 8)
+def test_settings_default_to_the_simulated_bound():
+    assert rr.settings({}) == (0.1, 4)
+    assert rr.settings({"FLASH_RESERVED_LOAD_FLOOR": ""}) == (0.1, 4)  # empty repo var
+    env = {"FLASH_RESERVED_LOAD_EPSILON": "0.25", "FLASH_RESERVED_LOAD_FLOOR": " 8 "}
+    assert rr.settings(env) == (0.25, 8)
+    assert not hasattr(rr, "ROUTING")  # one policy; no mode switch left
 
 
 @pytest.mark.parametrize(
     ("name", "value"),
     [
-        ("FLASH_RESERVED_ROUTING", "fast"),
         ("FLASH_RESERVED_LOAD_EPSILON", "-0.1"),
         ("FLASH_RESERVED_LOAD_EPSILON", "nan"),
         ("FLASH_RESERVED_LOAD_EPSILON", "x"),
@@ -147,7 +141,7 @@ def test_bound_is_epsilon_over_the_average_with_a_floor():
     assert rr.least_loaded([1, 2, 3], {1: 2, 2: 1, 3: 1}, turn=2) == 3  # ties rotate
 
 
-# --- HealthView in balanced mode --------------------------------------------------------------
+# --- HealthView routing ---------------------------------------------------------------------
 
 
 def _hold(v, model, record, n):
@@ -167,8 +161,8 @@ def _hold(v, model, record, n):
     return asyncio.run(go()), stack
 
 
-def test_a_checkpoint_stays_on_its_first_slot_until_it_has_floor_in_flight(balanced):
-    assert rr.LOAD_FLOOR == rr.settings({})[2] == 4  # the default
+def test_a_checkpoint_stays_on_its_first_slot_until_it_has_floor_in_flight(default_bound):
+    assert rr.LOAD_FLOOR == rr.settings({})[1] == 4  # the default
     v = view()
     record = ckpt("flash-1/step-10")
     order = wd.affinity_order("org/flash-1/step-10", FLEET)
@@ -194,7 +188,7 @@ def _adapter_copies(v, n_checkpoints, concurrent):
     return sum(map(len, per_slot.values())), max(map(len, per_slot.values()))
 
 
-def test_small_bursts_keep_adapter_copies_bounded(balanced, monkeypatch):
+def test_small_bursts_keep_adapter_copies_bounded(default_bound, monkeypatch):
     """20 checkpoints with 3 concurrent requests each (60 in flight on 10 slots). With the
     floor most bursts share one slot; without it nearly every request loads its own copy."""
     copies, per_slot = _adapter_copies(view(), 20, 3)
@@ -205,7 +199,7 @@ def test_small_bursts_keep_adapter_copies_bounded(balanced, monkeypatch):
     assert no_floor >= 50
 
 
-def test_a_hot_checkpoint_spills_along_its_order_and_cold_ones_stay(balanced):
+def test_a_hot_checkpoint_spills_along_its_order_and_cold_ones_stay(default_bound):
     v = view()
     hot, cold = ckpt("hot/step-1"), ckpt("cold/step-1")
     order = wd.affinity_order("org/hot/step-1", FLEET)
@@ -227,7 +221,7 @@ def test_a_hot_checkpoint_spills_along_its_order_and_cold_ones_stay(balanced):
     assert asyncio.run(v.route(BASE, cold)) == cold_first
 
 
-def test_base_model_requests_go_to_the_least_loaded_slot(balanced):
+def test_base_model_requests_go_to_the_least_loaded_slot(default_bound):
     v = view()
     held, stack = _hold(v, BASE, ckpt("hot/step-1"), 4)  # 4 on the hot checkpoint's slot
     assert len(set(held)) == 1
@@ -240,7 +234,7 @@ def test_base_model_requests_go_to_the_least_loaded_slot(balanced):
     base_stack.close()
 
 
-def test_balanced_skips_quarantined_slots_and_fails_open(balanced):
+def test_routing_skips_quarantined_slots_and_fails_open(default_bound):
     down = wd.SlotState(healthy=False).dump()
     record = ckpt("flash-9/step-1")
     order = wd.affinity_order("org/flash-9/step-1", FLEET)
@@ -257,7 +251,7 @@ def test_balanced_skips_quarantined_slots_and_fails_open(balanced):
     assert asyncio.run(every.route(BASE)) in FLEET
 
 
-def test_balanced_keeps_the_27b_preferred_slot_semantics(balanced):
+def test_routing_keeps_the_27b_preferred_slot_semantics(default_bound):
     ok, down = wd.SlotState().dump(), wd.SlotState(healthy=False, failures=2).dump()
     record = ckpt("flash-27b/step-5")
     v = view({11: ok}, configured=[*FLEET, 11])
@@ -267,26 +261,12 @@ def test_balanced_keeps_the_27b_preferred_slot_semantics(balanced):
     assert asyncio.run(v.route(LARGE, record)) is None  # its on-demand pool, never fail open
 
 
-def test_legacy_mode_is_unchanged_but_still_counts_load():
-    assert rr.ROUTING == "legacy"
-    v = view()
-    record = ckpt("flash-1/step-10")
-    home = wd.home_slots("org/flash-1/step-10", FLEET, FLEET)
-    held, stack = _hold(v, BASE, record, 6)
-    assert held == home * 2  # round-robin over 3 homes, ignoring load
-    assert v.loads.snapshot() == dict.fromkeys(home, 2)
-    stack.close()
-    base, stack = _hold(v, BASE, None, 10)
-    assert base == list(FLEET)
-    stack.close()
-
-
 def _routing_lines(capsys):
     out = capsys.readouterr().out.splitlines()
     return [json.loads(x.split(": ", 1)[1]) for x in out if "reserved H100 routing" in x]
 
 
-def test_each_routing_summary_covers_one_window(capsys, balanced):
+def test_each_routing_summary_covers_one_window(capsys, default_bound):
     now = [0.0]
     v = view(clock=lambda: now[0])
     asyncio.run(v.route(BASE))
@@ -309,7 +289,7 @@ def test_each_routing_summary_covers_one_window(capsys, balanced):
         assert v.flush()["in_flight"] == {3: 1}
 
 
-def test_the_routing_summary_is_flushed_periodically(capsys, monkeypatch, balanced):
+def test_the_routing_summary_is_flushed_periodically(capsys, monkeypatch, default_bound):
     monkeypatch.setattr(wd, "ROUTING_LOG_SECONDS", 0.01)
     v = view()
 
@@ -320,7 +300,7 @@ def test_the_routing_summary_is_flushed_periodically(capsys, monkeypatch, balanc
     asyncio.run(serve())
     lines = _routing_lines(capsys)
     assert len(lines) == 1
-    assert lines[0]["mode"] == "balanced"
+    assert "mode" not in lines[0]
     assert sum(lines[0]["picks"].values()) == 1
 
 
@@ -336,20 +316,20 @@ def test_routing_helpers_reject_an_empty_slot_set():
 # --- simulator --------------------------------------------------------------------------------
 
 
-def test_simulated_balanced_routing_beats_legacy_on_spread_and_queueing():
+def test_simulated_balanced_routing_beats_round_robin_on_spread_and_queueing():
     from scripts.simulate_reserved_routing import (
         Balanced,
-        Legacy,
+        RoundRobin,
         simulate,
         synthetic_trace,
     )
 
     trace = synthetic_trace(seed=3, seconds=60.0)
-    legacy = simulate(trace, Legacy(), 10)
+    baseline = simulate(trace, RoundRobin(), 10)
     balanced = simulate(trace, Balanced(0.1, 1), 10)
-    assert balanced["util_max_min"] < legacy["util_max_min"]
-    assert balanced["util_std"] < legacy["util_std"]
-    assert balanced["wait_p95"] <= legacy["wait_p95"]
+    assert balanced["util_max_min"] < baseline["util_max_min"]
+    assert balanced["util_std"] < baseline["util_std"]
+    assert balanced["wait_p95"] <= baseline["wait_p95"]
     assert max(balanced["adapters"]) <= 2 * 16  # distinct adapters seen, not resident
 
 

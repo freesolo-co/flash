@@ -14,21 +14,16 @@ the Lambda API (same instance, IP, certificate and token; Docker restarts the wo
 readmitted after it passes a probe again. Routing picks among the healthy slots of the
 requested model and fails open within that model's slots if all are quarantined.
 
-Adapter affinity: each checkpoint has a stable set of AFFINITY_SLOTS home slots (rendezvous
-hashing of the checkpoint key against the slot numbers). Its registration and requests go only
-to the healthy home slots, so each engine keeps a small set of adapters loaded instead of
-swapping every deployed adapter through its 16 GPU/CPU LoRA slots. If no home slot is healthy,
-the next healthy slots in the same hash order serve it (they load the adapter on first use).
-A quarantined slot only moves its own checkpoints. Base-model requests have no key and spread
-round-robin over every healthy slot.
-
-That is the ``legacy`` routing, which ignores load. ``FLASH_RESERVED_ROUTING=balanced`` makes it
-load-aware (``reserved_routing``): a checkpoint goes to the first healthy slot in its full hash
-order that is under the in-flight bound (a checkpoint stays on its first slot until that slot
-holds the floor, 4 by default; a hot one spills across many slots), and a base-model request to the least-loaded healthy slot. Load
-is this router's own in-flight generations per slot, counted in both modes and logged every
-``ROUTING_LOG_SECONDS``. Registration still goes to the AFFINITY_SLOTS home slots; a spill slot
-loads the adapter on first use.
+Routing is load-aware (``reserved_routing``). Each checkpoint has a stable order of slots
+(rendezvous hashing of the checkpoint key against the slot numbers); a request goes to the
+first healthy slot in that order that is under the in-flight bound, so a checkpoint stays on
+its first slot until that slot holds the floor (4 by default) and a hot one spills along its
+own order across as many slots as it needs. Each engine therefore keeps a small set of
+adapters loaded instead of swapping every deployed adapter through its 16 GPU/CPU LoRA slots.
+A quarantined slot only moves its own checkpoints. Base-model requests have no key and go to
+the least-loaded healthy slot. Load is this router's own in-flight generations per slot,
+logged every ``ROUTING_LOG_SECONDS``. Registration goes to the checkpoint's AFFINITY_SLOTS
+home slots (the first in its order); a slot it spills to loads the adapter on first use.
 
 Preferred models (27B) never fail open: their requests and registrations go to a slot only
 while it is configured and its last probe passed, and otherwise to the model's on-demand pool.
@@ -45,7 +40,7 @@ import json
 import os
 import time
 import uuid
-from collections import Counter, OrderedDict
+from collections import Counter
 from dataclasses import asdict, dataclass
 
 from . import reserved_routing
@@ -62,10 +57,9 @@ RESTART_AFTER_UNHEALTHY_SECONDS = 10 * 60
 RESTART_COOLDOWN_SECONDS = 30 * 60
 ROUTER_CACHE_SECONDS = 15
 ROUTER_REFRESH_TIMEOUT_SECONDS = 1.0
-# Home slots per checkpoint. 0 disables affinity (every request round-robins over all slots).
+# Home slots per checkpoint (registration). 0 disables affinity: registration goes to every
+# usable slot and every request to the least-loaded one.
 AFFINITY_SLOTS = int(os.environ.get("FLASH_RESERVED_AFFINITY_SLOTS", "3"))
-# Checkpoints whose rotation position the router remembers (least recently used dropped first).
-ROTATION_KEYS = 4096
 ROUTING_LOG_SECONDS = 60  # per-router routing summary window; idle windows log nothing
 
 
@@ -436,12 +430,10 @@ class HealthView:
         self._expires = 0.0
         self._states = {}
         self._configured = None
-        self._cycles = {}
-        self._rotation = OrderedDict()  # affinity key -> next position among its home slots
         self._loaded = False
         self._refresh = None
         self.loads = reserved_routing.SlotLoad()  # this router's in-flight generations per slot
-        self._turn = itertools.count()  # balanced base-model tie rotation
+        self._turn = itertools.count()  # least-loaded tie rotation
         self._picks, self._spills = Counter(), Counter()
         self._logged_at = None
         self._logger = None  # periodic flush task, started by the first routed request
@@ -476,8 +468,8 @@ class HealthView:
         return None
 
     async def next_slot(self, model, record=None):
-        """A routable slot serving ``model``. Legacy: round-robin, over a checkpoint's healthy
-        home slots only for a checkpoint ``record``. Balanced: see ``_balanced``."""
+        """A routable slot serving ``model``: bounded-load for a checkpoint ``record``,
+        least-loaded otherwise."""
         return self._pick(model, record, await self.usable(model))
 
     def track(self, slot):
@@ -485,14 +477,11 @@ class HealthView:
         return self.loads.track(slot)
 
     def _pick(self, model, record, usable):
-        if reserved_routing.ROUTING == "balanced":
-            slot, spilled = self._balanced(model, record, usable)
-        else:
-            slot, spilled = self._legacy(model, record, usable), False
+        slot, spilled = self._choose(model, record, usable)
         self._observe(slot, spilled)
         return slot
 
-    def _balanced(self, model, record, usable):
+    def _choose(self, model, record, usable):
         """(slot, spilled): bounded-load rendezvous for a checkpoint, least-loaded otherwise."""
         usable, key = set(usable), affinity_key(record)
         if key is None or AFFINITY_SLOTS <= 0:
@@ -530,7 +519,6 @@ class HealthView:
     def log_summary(self, seconds):
         """One line: this router's per-slot in-flight, picks and spills in the window."""
         summary = {
-            "mode": reserved_routing.ROUTING,
             "router": os.environ.get("MODAL_TASK_ID", ""),
             "seconds": round(seconds),
             "in_flight": dict(sorted(self.loads.snapshot().items())),
@@ -541,24 +529,6 @@ class HealthView:
         self._picks.clear()
         self._spills.clear()
         return summary
-
-    def _legacy(self, model, record, usable):
-        usable = set(usable)
-        key = affinity_key(record)
-        if key is not None and AFFINITY_SLOTS > 0:
-            home = home_slots(key, self.slots_for(model), usable)
-            # Per-checkpoint position: a counter shared across checkpoints pins interleaved
-            # checkpoints (e.g. three in a repeating order) to one home slot each.
-            position = self._rotation.pop(key, 0)
-            self._rotation[key] = position + 1
-            if len(self._rotation) > ROTATION_KEYS:
-                self._rotation.popitem(last=False)
-            return home[position % len(home)]
-        cycle = self._cycles.setdefault(model, itertools.cycle(self.slots_for(model)))
-        while True:
-            slot = next(cycle)
-            if slot in usable:
-                return slot
 
     async def configured(self, model):
         """``model``'s slots in the watchdog's published list; [] before it is known."""

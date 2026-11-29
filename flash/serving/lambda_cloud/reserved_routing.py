@@ -21,14 +21,18 @@ checkpoints that overflows max_loras and churns adapters. The floor (default 4) 
 bursts on one slot, where a few extra sequences barely lengthen the decode step. On the
 2026-11-29 live trace (``scripts/simulate_reserved_routing.py``) floors 4-8 all kept p95
 queueing under 0.6 s at 7 slots; 4 was the most even of them.
+
+Load is a request count, not a token count. On the same trace, weighting each request by its
+prompt (and max_tokens) evened nvidia-smi busy % a little but never lowered p95 queueing or the
+slot count: admission (63 sequences) and per-step batch cost, not prompt length, set queueing
+on these engines, and a long prompt's prefill is brief at ~12k tokens/s. The simulator does not
+model KV-cache pressure, where token weight could matter.
 """
 
 import contextlib
 import math
 import os
 from collections import Counter
-
-ROUTING_MODES = ("legacy", "balanced")
 
 
 def _setting(environ, name, default, parse, valid, expected):
@@ -45,24 +49,14 @@ def _setting(environ, name, default, parse, valid, expected):
 
 
 def settings(environ):
-    """(mode, epsilon, floor) from ``environ``; an invalid value raises, failing router boot.
+    """(epsilon, floor) from ``environ``; an invalid value raises, failing router boot.
 
-    - ``FLASH_RESERVED_ROUTING``: ``legacy`` (default; the pre-load-aware router) or
-      ``balanced`` (this module's policy). Load is counted and logged in both modes.
     - ``FLASH_RESERVED_LOAD_EPSILON``: spill once a slot holds more than (1 + epsilon) x the
       average in-flight load (default 0.1).
     - ``FLASH_RESERVED_LOAD_FLOOR``: ... but never below this many in-flight generations
       (default 4).
     """
     return (
-        _setting(
-            environ,
-            "FLASH_RESERVED_ROUTING",
-            "legacy",
-            str.lower,
-            lambda v: v in ROUTING_MODES,
-            " or ".join(ROUTING_MODES),
-        ),
         _setting(
             environ,
             "FLASH_RESERVED_LOAD_EPSILON",
@@ -82,7 +76,7 @@ def settings(environ):
     )
 
 
-ROUTING, LOAD_EPSILON, LOAD_FLOOR = settings(os.environ)
+LOAD_EPSILON, LOAD_FLOOR = settings(os.environ)
 
 
 class SlotLoad:

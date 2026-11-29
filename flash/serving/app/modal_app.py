@@ -173,8 +173,7 @@ _RUNTIME_SECRET_NAMES = (
     "DEEPINFER_PROXY_SECRET",
     # credentials and wiring, plus the billing drainer's concurrency override (usage_outbox.py).
     "FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY",
-    # reserved H100 routing mode and load bound (reserved_routing.py, validated at import).
-    "FLASH_RESERVED_ROUTING",
+    # reserved H100 routing load bound (reserved_routing.py, validated at import).
     "FLASH_RESERVED_LOAD_EPSILON",
     "FLASH_RESERVED_LOAD_FLOOR",
 )

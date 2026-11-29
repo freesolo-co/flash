@@ -1,7 +1,8 @@
 """Offline replay of reserved 9B Base traffic against N simulated H100 slots.
 
-Compares the legacy router (checkpoint: per-key round-robin over 3 rendezvous homes; base model:
-round-robin) with load-aware policies: consistent hashing with bounded loads over the
+Compares the load-unaware round-robin baseline (the router before load-aware routing replaced it:
+checkpoint per-key round-robin over 3 rendezvous homes, base model round-robin) with load-aware
+policies: consistent hashing with bounded loads over the
 rendezvous order (``reserved_routing.bounded_slot``), power-of-two-choices among a key's top-k
 homes, and least-loaded / power-of-two-choices for base-model requests. The router side uses
 the production functions, with one router-local in-flight counter per simulated router.
@@ -126,10 +127,10 @@ def scale(trace, factor):
 # --- routing policies: pick(router_state, request, slots, load) -> slot --------------------
 
 
-class Legacy:
-    """The router before load awareness: per-key round-robin over 3 homes, base round-robin."""
+class RoundRobin:
+    """Baseline (removed from the router): per-key round-robin over 3 homes, base round-robin."""
 
-    name = "legacy (homes RR / base RR)"
+    name = "round-robin baseline (homes RR / base RR)"
 
     def __init__(self, homes=3):
         self.homes = homes
@@ -378,7 +379,7 @@ def min_slots(trace, make_policy, *, bound, routers, max_slots=10):
 
 def policies():
     return [
-        Legacy,
+        RoundRobin,
         *(
             lambda e=e, f=f: Balanced(e, f)
             for e in (0.1, 0.25, 0.5, 1.0)

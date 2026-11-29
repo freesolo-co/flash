@@ -325,8 +325,8 @@ def test_reserved_requests_rotate_over_the_9b_base_slots(monkeypatch):
 
 
 def test_checkpoints_route_and_register_only_on_their_home_slots(monkeypatch):
-    """A checkpoint's requests and registration stay on its 3 home slots; base-model requests
-    spread over every slot; unregister still clears every slot."""
+    """Idle, a checkpoint's requests stay on its first home slot and its registration goes to
+    its 3 home slots; base-model requests spread over every slot; unregister clears every slot."""
     from types import SimpleNamespace
 
     _clear_deployment_environment(monkeypatch)
@@ -365,10 +365,14 @@ def test_checkpoints_route_and_register_only_on_their_home_slots(monkeypatch):
     async def picks(record, n):
         return [(await pool._engine_for(base, record)).slot for _ in range(n)]
 
-    home_a = set(asyncio.run(picks(a, 30)))
-    home_b = set(asyncio.run(picks(b, 30)))
-    assert len(home_a) == len(home_b) == module.reserved_watchdog.AFFINITY_SLOTS == 3
-    assert home_a != home_b
+    wd = module.reserved_watchdog
+    home_a = set(wd.home_slots("org/flash-1/step-10", tuple(sorted(slots)), sorted(slots)))
+    first_a = set(asyncio.run(picks(a, 30)))
+    first_b = set(asyncio.run(picks(b, 30)))
+    assert len(first_a) == len(first_b) == 1  # nothing in flight: never spills
+    assert first_a < home_a
+    assert len(home_a) == wd.AFFINITY_SLOTS == 3
+    assert first_a != first_b
     assert set(asyncio.run(picks(served, 2 * len(slots)))) == slots
     assert set(asyncio.run(picks(None, 2 * len(slots)))) == slots
 
@@ -546,5 +550,5 @@ def test_reserved_generations_count_in_flight_and_always_release(monkeypatch):
         await stream.aclose()  # client disconnect
 
     asyncio.run(abandon())
-    assert seen[-1] == {2: 1}  # the next round-robin slot, counted while streaming
+    assert seen[-1] == {2: 1}  # least-loaded, tie rotated to slot 2, counted while streaming
     assert pool._reserved_health.loads.snapshot() == {}
