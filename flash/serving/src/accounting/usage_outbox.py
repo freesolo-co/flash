@@ -543,6 +543,7 @@ class DurableUsageOutbox:
     async def _deliver_continuously(self, inflight: set[asyncio.Task[None]]) -> Exception | None:
         """Claim and settle until stopped; return the first non-transient failure, if any."""
         # start() has just recovered stale generations, so the first sweep is one interval out.
+        slots: dict[asyncio.Task[None], int] = {}
         next_recovery_at = self._monotonic() + self._recovery_interval_seconds
         while not self._stopping.is_set():
             self._wake.clear()
@@ -552,10 +553,14 @@ class DurableUsageOutbox:
                 if self._monotonic() >= next_recovery_at:
                     next_recovery_at = self._monotonic() + self._recovery_interval_seconds
                     await self.recover_stale_in_progress()
-                free = self._delivery_concurrency - len(inflight)
+                # a $0 batch reserves one slot per row: any row it leaves is delivered per row, and
+                # those deliveries must fit under the same concurrency bound as every other.
+                for task in [task for task in slots if task not in inflight]:
+                    del slots[task]
+                free = self._delivery_concurrency - sum(slots.get(task, 1) for task in inflight)
                 if free >= self._claim_threshold:
                     claimed = await self._claim(free)
-                    # the training agent's $0 rows settle in one RPC (one slot); the rest per row.
+                    # the training agent's $0 rows settle in one RPC; the rest per row.
                     zero = [
                         row
                         for row in claimed
@@ -563,14 +568,15 @@ class DurableUsageOutbox:
                     ]
                     zero_ids = {row["id"] for row in zero}
                     settlements = [
-                        self._deliver(row) for row in claimed if row["id"] not in zero_ids
+                        (self._deliver(row), 1) for row in claimed if row["id"] not in zero_ids
                     ]
                     if zero:
-                        settlements.append(self._settle_at_zero(zero))
-                    for settlement in settlements:
+                        settlements.append((self._settle_at_zero(zero), len(zero)))
+                    for settlement, weight in settlements:
                         task = asyncio.create_task(settlement)
                         task.add_done_callback(self._on_delivery_done)
                         inflight.add(task)
+                        slots[task] = weight
                     claimed_full = len(claimed) == free
             except asyncio.CancelledError:
                 raise
@@ -748,7 +754,7 @@ class DurableUsageOutbox:
         self._active_leases.difference_update(settled)
         remaining = [row for row in rows if row["id"] not in settled]
         if remaining:
-            await asyncio.gather(*(self._deliver(row) for row in remaining))
+            await _settle_all([self._deliver(row) for row in remaining])
 
     async def _deliver(self, row: dict[str, Any]) -> None:
         outbox_id = str(row.get("id") or "")
@@ -940,6 +946,29 @@ def _settlement_lease_lost(response: httpx.Response) -> bool:
 
 def _is_transient_rpc_error(exc: BaseException) -> bool:
     return isinstance(exc, UsageOutboxError) and is_transient_rpc_code(str(exc))
+
+
+async def _settle_all(settlements: list[Coroutine[Any, Any, None]]) -> None:
+    """Run settlements to completion, then raise the first failure (non-transient first).
+
+    No settlement outlives the caller: a failure lets its siblings finish, and cancellation cancels
+    and awaits every one before propagating, so the worker never releases a lease or closes the
+    client under a delivery it no longer tracks.
+    """
+    tasks = [asyncio.create_task(settlement) for settlement in settlements]
+    try:
+        await asyncio.wait(tasks)
+    except asyncio.CancelledError:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    failures = [task.exception() for task in tasks if not task.cancelled() and task.exception()]
+    for failure in failures:
+        if not _is_transient_rpc_error(failure):
+            raise failure
+    if failures:
+        raise failures[0]
 
 
 def _raise_first_delivery_failure(inflight: set[asyncio.Task[None]]) -> None:
