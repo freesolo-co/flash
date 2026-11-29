@@ -30,8 +30,8 @@ from flash.serving.src.accounting.usage_outbox import (
     RequestIdentity,
     UsageEvent,
     UsageOutboxError,
-    _settlement_principal,
 )
+from flash.serving.src.accounting.usage_rows import settlement_principal
 from flash.serving.src.engine.model_config import base_models
 from flash.serving.src.http.inference_routes import _discard_prepared_stream
 from flash.serving.src.http.rate_limit import allow_offline_inference
@@ -656,7 +656,7 @@ def test_trusted_internal_settlement_requires_explicit_attribution() -> None:
     row["billing_attribution_explicit"] = False
 
     with pytest.raises(UsageOutboxError, match="usage_principal_invalid"):
-        _settlement_principal(row)
+        settlement_principal(row)
 
 
 def test_settlement_rejects_a_row_without_an_org() -> None:
@@ -664,7 +664,7 @@ def test_settlement_rejects_a_row_without_an_org() -> None:
     row["org_id"] = None
 
     with pytest.raises(UsageOutboxError, match="usage_principal_invalid"):
-        _settlement_principal(row)
+        settlement_principal(row)
 
 
 def _usage_event() -> UsageEvent:

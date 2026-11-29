@@ -18,6 +18,14 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from flash.serving.src.accounting.usage_retry import is_transient_rpc_code
+from flash.serving.src.accounting.usage_rows import (
+    TRAINING_AGENT_TRAFFIC_SOURCE,
+    UsageOutboxError,
+    generation_capture_result,
+    parse_datetime,
+    settlement_principal,
+    settles_at_zero,
+)
 from flash.serving.src.store.settings import Settings
 from flash.serving.src.store.supabase_rest import supabase_headers
 
@@ -49,12 +57,19 @@ _RESPONSE_LOSS_SAFE_RPCS = frozenset(
         "heartbeat_serving_generation",
         "recover_stale_serving_generations",
         "acknowledge_serving_usage_delivered",
+        # settles only rows still leased to this worker, so a replay settles nothing twice.
+        "settle_nonbilling_serving_usage_batch",
     }
 )
+# Claims prefer this router's own deployment and release (half of each claim, the rest from the
+# global FIFO), so a new release's rows, including the promotion canary, never wait behind an older
+# release's backlog. Until the database has the RPC, PostgREST answers 404 and the drainer falls
+# back to the plain global claim for its lifetime.
+_RELEASE_CLAIM_RPC = "claim_serving_usage_release_batch"
+_GLOBAL_CLAIM_RPC = "claim_serving_usage_batch"
 # the outbox's traffic_source. ordinary Freesolo traffic bills the org; the training agent's own
 # research traffic (deploy checks, chats, scoring) is recorded but settles at $0 in the backend.
 FREESOLO_TRAFFIC_SOURCE = "freesolo"
-TRAINING_AGENT_TRAFFIC_SOURCE = "training_agent"
 _TRAFFIC_SOURCES = frozenset({FREESOLO_TRAFFIC_SOURCE, TRAINING_AGENT_TRAFFIC_SOURCE})
 
 
@@ -202,10 +217,6 @@ class UsageEvent:
             "price_version": self.price.version,
             "price_snapshot": dict(self.price.snapshot),
         }
-
-
-class UsageOutboxError(RuntimeError):
-    """Sanitized durable accounting failure safe to expose by class only."""
 
 
 class ServingUsageLeaseLost(UsageOutboxError):
@@ -364,6 +375,8 @@ class DurableUsageOutbox:
         self._terminal_generations: set[str] = set()
         self._generation_lease_deadlines: dict[str, float] = {}
         self._active_leases: set[str] = set()
+        self._release_claims = bool(settings.deployment_sha.strip())
+        self._batch_zero_settlement = True
         self._background_error: BaseException | None = None
 
     def assert_healthy(self) -> None:
@@ -387,7 +400,7 @@ class DurableUsageOutbox:
         self._raise_background_error()
         result = await self._generation_rpc("capture_serving_usage", event)
         lease_started_at = self._monotonic()
-        timing = _generation_capture_result(result)
+        timing = generation_capture_result(result)
         self._set_generation_timing(timing["heartbeat_seconds"], timing["lease_seconds"])
         if timing["state"] == "in_progress":
             request_id = event.identity.request_id
@@ -542,8 +555,20 @@ class DurableUsageOutbox:
                 free = self._delivery_concurrency - len(inflight)
                 if free >= self._claim_threshold:
                     claimed = await self._claim(free)
-                    for row in claimed:
-                        task = asyncio.create_task(self._deliver(row))
+                    # the training agent's $0 rows settle in one RPC (one slot); the rest per row.
+                    zero = [
+                        row
+                        for row in claimed
+                        if self._batch_zero_settlement and settles_at_zero(row)
+                    ]
+                    zero_ids = {row["id"] for row in zero}
+                    settlements = [
+                        self._deliver(row) for row in claimed if row["id"] not in zero_ids
+                    ]
+                    if zero:
+                        settlements.append(self._settle_at_zero(zero))
+                    for settlement in settlements:
+                        task = asyncio.create_task(settlement)
                         task.add_done_callback(self._on_delivery_done)
                         inflight.add(task)
                     claimed_full = len(claimed) == free
@@ -649,7 +674,7 @@ class DurableUsageOutbox:
                     # length is fixed for the outbox, so the renewal is dated from the monotonic
                     # instant the request left here, which is the earliest the server could have
                     # started counting.
-                    _parse_datetime(expires_at)
+                    parse_datetime(expires_at)
                     if self._generation_lease_seconds is not None:
                         self._generation_lease_deadlines[request_id] = (
                             renewal_started_at + self._generation_lease_seconds
@@ -664,14 +689,28 @@ class DurableUsageOutbox:
                 raise UsageOutboxError("generation_heartbeat_lease_lost")
 
     async def _claim(self, limit: int) -> list[dict[str, Any]]:
-        data = await self._rpc(
-            "claim_serving_usage_batch",
-            {
-                "p_worker_id": self._worker_id,
-                "p_limit": limit,
-                "p_lease_seconds": self._lease_seconds,
-            },
-        )
+        payload: dict[str, Any] = {
+            "p_worker_id": self._worker_id,
+            "p_limit": limit,
+            "p_lease_seconds": self._lease_seconds,
+        }
+        data: Any = None
+        if self._release_claims:
+            try:
+                data = await self._rpc(
+                    _RELEASE_CLAIM_RPC,
+                    {
+                        **payload,
+                        "p_serving_deployment_id": self._settings.deployment_id,
+                        "p_serving_release": self._settings.deployment_sha,
+                    },
+                )
+            except UsageOutboxError as exc:
+                if str(exc) != "supabase_rpc_404":
+                    raise
+                self._release_claims = False
+        if not self._release_claims:
+            data = await self._rpc(_GLOBAL_CLAIM_RPC, payload)
         if not isinstance(data, list) or len(data) > limit:
             raise UsageOutboxError("usage_claim_invalid")
         rows = [dict(row) for row in data if isinstance(row, dict)]
@@ -684,13 +723,40 @@ class DurableUsageOutbox:
             self._active_leases.add(outbox_id)
         return rows
 
+    async def _settle_at_zero(self, rows: list[dict[str, Any]]) -> None:
+        """Settle leased $0 rows in one RPC; anything it does not settle is delivered per row.
+
+        The per-row path is the authority for every row this leaves: it releases, retries or
+        quarantines exactly as before, so a failed or missing batch RPC never strands a lease.
+        """
+        requested = {row["id"] for row in rows}
+        settled: set[str] = set()
+        try:
+            data = await self._rpc(
+                "settle_nonbilling_serving_usage_batch",
+                {"p_worker_id": self._worker_id, "p_outbox_ids": sorted(requested)},
+            )
+        except UsageOutboxError as exc:
+            if str(exc) == "supabase_rpc_404":
+                # the database predates the RPC: settle every $0 row per row from now on.
+                self._batch_zero_settlement = False
+        else:
+            for item in data if isinstance(data, list) else []:
+                outbox_id = item.get("outbox_id") if isinstance(item, Mapping) else None
+                if outbox_id in requested:
+                    settled.add(outbox_id)
+        self._active_leases.difference_update(settled)
+        remaining = [row for row in rows if row["id"] not in settled]
+        if remaining:
+            await asyncio.gather(*(self._deliver(row) for row in remaining))
+
     async def _deliver(self, row: dict[str, Any]) -> None:
         outbox_id = str(row.get("id") or "")
         request_id = str(row.get("request_id") or "")
         attempt = int(row.get("attempt_count") or 0)
         if not outbox_id or not request_id:
             return
-        principal = _settlement_principal(row)
+        principal = settlement_principal(row)
         self._active_leases.add(outbox_id)
         body = {
             "outboxId": outbox_id,
@@ -895,57 +961,3 @@ def _raise_first_delivery_failure(inflight: set[asyncio.Task[None]]) -> None:
         transient = transient or failure
     if transient is not None:
         raise transient
-
-
-def _generation_capture_result(data: Any) -> dict[str, Any]:
-    if isinstance(data, list):
-        data = data[0] if data else None
-    if not isinstance(data, dict):
-        raise UsageOutboxError("generation_capture_invalid")
-    state = data.get("state")
-    heartbeat_seconds = data.get("heartbeat_seconds")
-    lease_seconds = data.get("lease_seconds")
-    if state not in {"in_progress", "pending", "quarantined"}:
-        raise UsageOutboxError("generation_capture_invalid")
-    if (
-        not isinstance(heartbeat_seconds, int)
-        or isinstance(heartbeat_seconds, bool)
-        or heartbeat_seconds <= 0
-        or not isinstance(lease_seconds, int)
-        or isinstance(lease_seconds, bool)
-        or lease_seconds <= heartbeat_seconds
-    ):
-        raise UsageOutboxError("generation_lease_timing_invalid")
-    return {
-        "state": state,
-        "heartbeat_seconds": heartbeat_seconds,
-        "lease_seconds": lease_seconds,
-    }
-
-
-def _settlement_principal(row: Mapping[str, Any]) -> dict[str, Any]:
-    kind = row.get("traffic_principal_kind")
-    org_id = row.get("org_id")
-    if not isinstance(org_id, str) or not org_id.strip():
-        raise UsageOutboxError("usage_principal_invalid")
-    if kind == "freesolo_org":
-        return {"kind": "freesolo_org", "orgId": org_id}
-    if kind == "trusted_internal" and row.get("billing_attribution_explicit") is True:
-        return {
-            "kind": "trusted_internal",
-            "orgId": org_id,
-            "billingAttributionExplicit": True,
-        }
-    raise UsageOutboxError("usage_principal_invalid")
-
-
-def _parse_datetime(value: Any) -> datetime:
-    if not isinstance(value, str):
-        raise UsageOutboxError("usage_snapshot_timestamp_invalid")
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as exc:
-        raise UsageOutboxError("usage_snapshot_timestamp_invalid") from exc
-    if parsed.tzinfo is None:
-        raise UsageOutboxError("usage_snapshot_timestamp_invalid")
-    return parsed
