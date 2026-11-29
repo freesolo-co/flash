@@ -29,7 +29,12 @@ class TransientAuthorizationError(HTTPException):
         super().__init__(503, detail, headers=headers)
 
 
-async def post_authorization(client, url, *, api_key, model_id, scope):
+async def post_authorization(client, url, *, api_key, model_id, scope, on_transient=None):
+    """POST one authorization, retrying transient failures within the budget.
+
+    ``on_transient`` (optional, no arguments) runs after each transient failure, so a caller
+    holding a still-recent approval can stop waiting while the retries continue.
+    """
     request_id = uuid.uuid4().hex
     headers = {**(scope or {}), "X-Freesolo-Auth-Request-Id": request_id}
     started = time.monotonic()
@@ -79,6 +84,8 @@ async def post_authorization(client, url, *, api_key, model_id, scope):
                     attempt,
                     int((time.monotonic() - started) * 1000),
                 )
+                if on_transient is not None:
+                    on_transient()
                 if attempt < _ATTEMPTS:
                     delay = min(0.25 * 2 ** (attempt - 1), 2.0)
                     # Backpressure is a minimum wait, not a jitter ceiling. The enclosing
