@@ -2257,3 +2257,30 @@ def test_lost_lease_outside_shutdown_remains_an_error() -> None:
     outbox = DurableUsageOutbox(_outbox_settings(), client=client, worker_id="worker-1")
     with pytest.raises(UsageOutboxError, match="serving_usage_lease_lost"):
         asyncio.run(outbox._rpc("reschedule_serving_usage", {}))
+
+
+@pytest.mark.parametrize("status", [404, 503])
+def test_claim_prefers_its_release_and_drops_the_rpc_only_when_missing(status: int) -> None:
+    settings = _outbox_settings().model_copy(update={"deployment_sha": "a" * 40})
+    client = _QueuedClient([(200, []), (status, {}), (200, [])])
+    outbox = DurableUsageOutbox(settings, client=client, worker_id="worker-1")
+
+    async def run() -> None:
+        assert await outbox._claim(4) == []
+        if status == 404:
+            assert await outbox._claim(4) == []
+        else:
+            with pytest.raises(UsageOutboxError, match="supabase_rpc_503"):
+                await outbox._claim(4)
+
+    asyncio.run(run())
+    names = [url.rsplit("/", 1)[-1] for url, _ in client.calls]
+    fallback = ["claim_serving_usage_batch"] if status == 404 else []
+    assert names == ["claim_serving_usage_release_batch"] * 2 + fallback
+    assert client.calls[0][1] == {
+        "p_worker_id": "worker-1",
+        "p_limit": 4,
+        "p_lease_seconds": 60,
+        "p_serving_deployment_id": "deployment-1",
+        "p_serving_release": "a" * 40,
+    }
