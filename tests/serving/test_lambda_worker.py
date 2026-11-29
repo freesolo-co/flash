@@ -417,3 +417,40 @@ async def test_stalled_lease_renewal_is_retried_before_the_lease_lapses(tls):
     assert len(leases) >= 3
     # the retry reached the worker while the lease from the initial renewal was still live
     assert leases[2] - leases[0] < LEASE_SECONDS
+
+
+def test_worker_health_reports_admission_load():
+    import threading
+
+    engine = fake_engine()
+    release = threading.Event()
+
+    async def slow(*args):
+        await asyncio.to_thread(release.wait, 10)
+        return {"text": "ok"}
+
+    engine._generate = slow
+    headers = {"Authorization": "Bearer private"}
+    with TestClient(create_app(engine, "private")) as client:
+        idle = client.get("/health", headers=headers).json()
+        assert {k: idle[k] for k in ("running", "waiting", "in_flight")} == dict.fromkeys(
+            ("running", "waiting", "in_flight"), 0
+        )
+        assert idle["capacity"] == 64  # 63 request slots + the canary lane
+        assert idle["engine_unfinished"] is None  # the fake engine has no vLLM output processor
+        body = {"payload": {}, "record": {}, "generation_id": "g-load"}
+        client.post("/lease", json={"generation_id": "g-load"}, headers=headers)
+        worker = threading.Thread(
+            target=client.post, args=("/generate",), kwargs={"json": body, "headers": headers}
+        )
+        worker.start()
+        for _ in range(100):
+            busy = client.get("/health", headers=headers).json()
+            if busy["running"]:
+                break
+            threading.Event().wait(0.02)
+        assert busy["running"] == busy["in_flight"] == 1
+        assert busy["waiting"] == 0
+        release.set()
+        worker.join(10)
+        assert client.get("/health", headers=headers).json()["in_flight"] == 0

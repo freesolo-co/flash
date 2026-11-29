@@ -820,9 +820,9 @@ def _load_engine_and_args(
 
     captured: dict[str, Any] = {}
 
-    def _capture(engine_args: Any) -> Any:
+    def _capture(engine_args: Any, stat_loggers: Any = None) -> Any:
         captured["args"] = engine_args
-        return types.SimpleNamespace(engine_args=engine_args)
+        return types.SimpleNamespace(engine_args=engine_args, stat_loggers=stat_loggers)
 
     monkeypatch.setattr(vllm.AsyncLLMEngine, "from_engine_args", staticmethod(_capture))
 
@@ -841,6 +841,20 @@ def _load_engine_and_args(
 
 def _capture_engine_args(modal_app_module, monkeypatch, tmp_path, base_model: str) -> Any:
     return _load_engine_and_args(modal_app_module, monkeypatch, tmp_path, base_model)[1]
+
+
+def test_9b_base_engine_uses_rank_64_caps_and_hands_vllm_the_stats_logger(
+    modal_app_module, monkeypatch, tmp_path
+):
+    engine, args = _load_engine_and_args(
+        modal_app_module, monkeypatch, tmp_path, "Qwen/Qwen3.5-9B-Base"
+    )
+    assert (args.max_loras, args.max_cpu_loras, args.max_lora_rank) == (16, 64, 64)
+    assert args.disable_log_stats is True  # vLLM's own periodic logger stays off
+    assert engine.engine.stat_loggers == [engine.engine_stats.factory]
+    health = engine._health()
+    assert (health["max_loras"], health["max_cpu_loras"], health["max_lora_rank"]) == (16, 64, 64)
+    assert health["engine_stats"]["steps"] == 0
 
 
 def test_qwen_prefix_tokenizer_is_built_before_readiness_and_reused_by_requests(

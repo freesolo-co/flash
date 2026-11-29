@@ -364,6 +364,7 @@ class DurableUsageOutbox:
         self._terminal_generations: set[str] = set()
         self._generation_lease_deadlines: dict[str, float] = {}
         self._active_leases: set[str] = set()
+        self._release_claims = bool(settings.deployment_sha.strip())
         self._background_error: BaseException | None = None
 
     def assert_healthy(self) -> None:
@@ -664,14 +665,31 @@ class DurableUsageOutbox:
                 raise UsageOutboxError("generation_heartbeat_lease_lost")
 
     async def _claim(self, limit: int) -> list[dict[str, Any]]:
-        data = await self._rpc(
-            "claim_serving_usage_batch",
-            {
-                "p_worker_id": self._worker_id,
-                "p_limit": limit,
-                "p_lease_seconds": self._lease_seconds,
-            },
-        )
+        payload = {
+            "p_worker_id": self._worker_id,
+            "p_limit": limit,
+            "p_lease_seconds": self._lease_seconds,
+        }
+        # prefer this release's own rows (half of each claim), so its canary and live traffic never
+        # queue behind an older release's backlog. a database without the RPC answers 404: fall
+        # back to the global claim for good.
+        data = None
+        if self._release_claims:
+            try:
+                data = await self._rpc(
+                    "claim_serving_usage_release_batch",
+                    payload
+                    | {
+                        "p_serving_deployment_id": self._settings.deployment_id,
+                        "p_serving_release": self._settings.deployment_sha,
+                    },
+                )
+            except UsageOutboxError as exc:
+                if str(exc) != "supabase_rpc_404":
+                    raise
+                self._release_claims = False
+        if not self._release_claims:
+            data = await self._rpc("claim_serving_usage_batch", payload)
         if not isinstance(data, list) or len(data) > limit:
             raise UsageOutboxError("usage_claim_invalid")
         rows = [dict(row) for row in data if isinstance(row, dict)]

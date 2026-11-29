@@ -1,5 +1,6 @@
-"""Unattended acquisition of the reserved H100s: ten 9B Base slots by default, the two 27B
-slots only once targeted."""
+"""Unattended acquisition of the reserved H100s: the eight 9B Base slots by default. No 27B slot
+is declared; the ``reserved_27b_slot`` fixture adds one to cover that it is bought only once
+targeted."""
 
 import json
 
@@ -265,8 +266,30 @@ async def test_only_h100_shapes_are_launched():
 LARGE_HEALTHY = {**HEALTHY, "base_model": reserved.LARGE_MODEL}
 
 
+def test_default_targets_are_the_eight_9b_base_slots():
+    assert tuple(range(1, 9)) == ex.DEFAULT_TARGETS
+
+
 @pytest.mark.anyio
-async def test_27b_slots_are_opt_in():
+async def test_retired_slots_are_never_launched_even_when_targeted():
+    """Slots 9-10 (9B Base) and 11 (27B) were cut on 2026-11-29; a stale target list or a
+    published 27B entry for them must not buy or keep a worker."""
+    stale = {
+        "slot": 11,
+        "model": reserved.LARGE_MODEL,
+        "instance_id": "old-27b",
+        "ip": "1.1.1.1",
+    }
+    store = Store({ex.TARGET_KEY: [9, 10, 11], ex.WORKERS_KEY: [stale]})
+    api = FakeAPI(offer("us-west-3"))
+    report = await tick(store, api)
+    assert "launch" not in report
+    assert api.launches == []
+    assert store[ex.WORKERS_KEY] == []
+
+
+@pytest.mark.anyio
+async def test_27b_slots_are_opt_in(reserved_27b_slot):
     store, api = Store(), FakeAPI(offer("us-west-3"))
     # Every 9B Base slot already in the secret: nothing left by default, 27B never bought.
     report = await ex.run_once(
@@ -280,11 +303,13 @@ async def test_27b_slots_are_opt_in():
     )
     assert "launch" not in report
     assert api.launches == []
-    assert tuple(range(1, 11)) == ex.DEFAULT_TARGETS
+    assert reserved_27b_slot not in ex.DEFAULT_TARGETS
 
 
 @pytest.mark.anyio
-async def test_targeted_27b_slot_launches_qualifies_and_publishes_as_27b(monkeypatch):
+async def test_targeted_27b_slot_launches_qualifies_and_publishes_as_27b(
+    monkeypatch, reserved_27b_slot
+):
     from flash.serving.lambda_cloud import bootstrap
 
     booted = []
@@ -295,30 +320,32 @@ async def test_targeted_27b_slot_launches_qualifies_and_publishes_as_27b(monkeyp
     class Large(Transport):
         health = LARGE_HEALTHY
 
-    store, api = Store({ex.TARGET_KEY: [11]}), FakeAPI(offer("us-west-3"))
+    slot = reserved_27b_slot
+    store, api = Store({ex.TARGET_KEY: [slot]}), FakeAPI(offer("us-west-3"))
     await tick(store, api)
     body = api.launches[0]
-    assert body["name"] == "flash-27b-reservation-20261128-11"
+    assert body["name"] == f"flash-27b-reservation-20261128-{slot}"
     assert {"key": "purpose", "value": "flash-27b-serving"} in body["tags"]
     assert booted == [reserved.LARGE_MODEL]
-    assert store["slot-11"]["model"] == reserved.LARGE_MODEL
+    assert store[f"slot-{slot}"]["model"] == reserved.LARGE_MODEL
 
     api.instances[0].update(status="active", ip="1.2.3.4")
     await tick(store, api, now=1200, transport=Transport)  # a 9B worker: refused
     assert ex.WORKERS_KEY not in store
     await tick(store, api, now=1400, transport=Large)
     [entry] = store[ex.WORKERS_KEY]
-    assert entry["slot"] == 11
+    assert entry["slot"] == slot
     assert entry["model"] == reserved.LARGE_MODEL
     assert reserved.parse_workers(json.dumps(store[ex.WORKERS_KEY])) == [entry]
 
 
 @pytest.mark.anyio
-async def test_a_9b_record_or_entry_on_a_27b_slot_is_never_carried_over():
-    """Slots 11-12 served 9B Base before 27B: their old records and entries are dropped, and
-    the old instance name never matches the 27B slot."""
+async def test_a_9b_record_or_entry_on_a_27b_slot_is_never_carried_over(reserved_27b_slot):
+    """A slot that served 9B Base before 27B: its old record and entry are dropped, and the
+    old instance name never matches the 27B slot."""
+    slot = reserved_27b_slot
     old_entry = {
-        "slot": 11,
+        "slot": slot,
         "model": reserved.MODEL,
         "instance_id": "old-9b",
         "ip": "8.8.4.4",
@@ -326,15 +353,15 @@ async def test_a_9b_record_or_entry_on_a_27b_slot_is_never_carried_over():
         "tls": TLS,
     }
     old_record = {"state": "serving", "submitted_at": 0, "instance_id": "old-9b", "revision": REV}
-    store = Store({ex.TARGET_KEY: [11], ex.WORKERS_KEY: [old_entry], "slot-11": old_record})
+    store = Store({ex.TARGET_KEY: [slot], ex.WORKERS_KEY: [old_entry], f"slot-{slot}": old_record})
     api = FakeAPI(offer("us-west-3"))
     api.instances.append(
-        {"id": "old-9b", "name": "flash-h100-reservation-20261127-11", "status": "active"}
+        {"id": "old-9b", "name": f"flash-h100-reservation-20261127-{slot}", "status": "active"}
     )
     await tick(store, api)
     assert store[ex.WORKERS_KEY] == []
-    assert store["slot-11"]["model"] == reserved.LARGE_MODEL  # relaunched as 27B
-    assert names(api) == ["11"]
+    assert store[f"slot-{slot}"]["model"] == reserved.LARGE_MODEL  # relaunched as 27B
+    assert names(api) == [str(slot)]
     assert api.launches[0]["name"].startswith(ex.LARGE_CAMPAIGN)
 
 
