@@ -76,9 +76,14 @@ class StaleIfError:
         return event.set if event is not None else None
 
     def end(self, key: Any, on_transient: Callable[[], None] | None) -> None:
+        """``key``'s lookup finished: drop its per-lookup state, unless a newer lookup owns it."""
         event = self.degraded.get(key)
         if event is not None and event.set == on_transient:
             self.degraded.pop(key, None)
+            # The stale-warning marker is per lookup; without this, every key served stale
+            # during an outage would stay in ``logged`` forever (``entries`` is pruned, this
+            # set is not).
+            self.logged.discard(key)
 
     def approve(self, key: Any, fresh_until: float, authorization: Any) -> None:
         """Record an approval; it may be served stale until ``fresh_until`` + window."""

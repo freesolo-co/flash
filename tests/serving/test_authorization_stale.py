@@ -388,3 +388,34 @@ assert "flash.serving.src.http.authorization_transport" not in sys.modules
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_ended_lookups_leave_no_stale_logging_state() -> None:
+    """Every distinct key served stale during an outage is forgotten once its lookup ends, so
+    ``logged`` stays bounded like ``entries`` (Codex review: 100 keys, max_entries=1)."""
+    import asyncio
+    import time
+
+    from flash.serving.src.http.authorization_stale import StaleIfError
+    from flash.serving.src.http.authorization_transport import TransientAuthorizationError
+
+    async def run() -> StaleIfError:
+        stale = StaleIfError(60.0, max_entries=1, wait_seconds=0.01)
+        for n in range(100):
+            key = ("api-key", f"model-{n}", "scope")
+            stale.approve(key, time.monotonic(), {"ok": n})  # expired as fresh, inside the window
+            stale.begin(key)
+            on_transient = stale.on_transient(key)
+
+            async def failing() -> None:
+                raise TransientAuthorizationError("backend down")
+
+            task = asyncio.ensure_future(failing())
+            assert await stale.await_lookup(key, task) == {"ok": n}  # served stale, logged
+            stale.end(key, on_transient)
+        return stale
+
+    stale = asyncio.run(run())
+    assert len(stale.entries) <= 1
+    assert stale.logged == set()
+    assert stale.degraded == {}
