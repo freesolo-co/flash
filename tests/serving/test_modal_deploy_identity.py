@@ -241,7 +241,7 @@ def test_deploy_decides_from_the_secret_lookup_and_bakes_the_decision(monkeypatc
         _assert_on_demand(module)
         return
     assert module._reserved_env == {"FLASH_RESERVED_H100_ACTIVE": "1"}
-    assert len(module.RESERVED_ENGINES) == 12  # 10 x 9B Base + 2 x 27B
+    assert len(module.RESERVED_ENGINES) == 11  # 10 x 9B Base + 1 x 27B
     assert _reserved_secret_refs(module) == {reserved.SECRET_NAME}
     assert len(_watchdog_schedules(module)) == 1
 
@@ -277,10 +277,10 @@ def test_main_serves_9b_base_only_from_ten_reserved_slots(monkeypatch, environme
         return
     large = "Qwen/Qwen3.8-27B"
     engines = module.RESERVED_ENGINES
-    assert [cls.reserved_slot for cls in engines] == list(range(1, 13))
+    assert [cls.reserved_slot for cls in engines] == list(range(1, 12))
     assert [cls.__name__ for cls in engines] == [
         module.model_engine_name(base) + f"_ReservedH100{slot}" for slot in range(1, 11)
-    ] + [module.model_engine_name(large) + f"_ReservedH100{slot}" for slot in (11, 12)]
+    ] + [module.model_engine_name(large) + f"_ReservedH100{slot}" for slot in (11,)]
     assert all(issubclass(cls, module.reserved.ReservedLambdaEngineProxy) for cls in engines)
     assert all(cls.pinned_gpu is None for cls in engines)
     assert base not in module.ENGINE_BY_MODEL
@@ -435,7 +435,7 @@ def test_27b_uses_its_healthy_slot_and_falls_back_to_the_on_demand_pool(monkeypa
     module = _import_modal_app(monkeypatch, is_local=False, environment="main")
     large = module.reserved.LARGE_MODEL
     ok, down = (module.reserved_watchdog.SlotState(healthy=h).dump() for h in (True, False))
-    store = {module.reserved_watchdog.CONFIGURED_KEY: [1, 11, 12], 11: ok, 12: down}
+    store = {module.reserved_watchdog.CONFIGURED_KEY: [1, 11], 11: ok}
     pool, calls, fail = _preferred_pool(module, monkeypatch, store)
     ckpt = SimpleNamespace(org_id="org", model_id="flash-27b/step-5", serve_base_model=False)
 
@@ -453,7 +453,7 @@ def test_27b_uses_its_healthy_slot_and_falls_back_to_the_on_demand_pool(monkeypa
     # unregister clears every configured 27B slot, healthy or not, then both on-demand pools
     asyncio.run(pool.unregister(large, "org", "flash-27b/step-5"))
     assert sorted(map(str, calls)) == sorted(
-        map(str, [("unregister", t) for t in (11, 12, "lambda", "modal")])
+        map(str, [("unregister", t) for t in (11, "lambda", "modal")])
     )
 
     store[11] = down  # quarantined: routing returns to the on-demand pool
