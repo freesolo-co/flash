@@ -1,8 +1,10 @@
 """Explicitly provisioned H100s: CPU proxies never launch or release their VMs.
 
-Ten Lambda H100 workers serve ``Qwen/Qwen3.5-9B-Base`` and one serves ``Qwen/Qwen3.8-27B``
-(``SLOT_MODELS``), one engine each. Every other hosted model, Qwen3.5-0.8B-Base included, is
-served by the on-demand Lambda pool with its Modal GPU fallback.
+Eight Lambda H100 workers serve ``Qwen/Qwen3.5-9B-Base`` (``SLOT_MODELS``), one engine each.
+No slot is reserved for ``Qwen/Qwen3.8-27B`` since 2026-11-29 (``LARGE_SLOTS`` is empty), so 27B,
+like every other hosted model (Qwen3.5-0.8B-Base included), is served by the on-demand Lambda
+pool with its Modal GPU fallback. Listing slots in ``LARGE_SLOTS`` makes 27B a preferred model
+again (below).
 
 ``active(environment)`` is the single switch. Reserved serving is on only in ``main`` and only
 when the workers secret exists there. The deploy process decides once by looking the secret
@@ -10,9 +12,10 @@ up, and bakes the decision into every image as ``FLASH_RESERVED_H100_ACTIVE`` so
 containers (router, proxies, watchdog, fleet controller) follow the same decision.
 
 - On: 9B Base (``MODELS``) is served only by its slots, with no on-demand Lambda allocation
-  and no Modal GPU fallback. 27B (``PREFERRED_MODELS``) goes to its slots while one is
-  configured and passed its last probe, and otherwise keeps its on-demand Lambda pool and Modal
-  fallback, which stay deployed (``preferred``).
+  and no Modal GPU fallback. A model with reserved ``LARGE_SLOTS`` (``PREFERRED_MODELS``, empty
+  while no 27B slot is declared) goes to its slots while one is configured and passed its last
+  probe, and otherwise keeps its on-demand Lambda pool and Modal fallback, which stay deployed
+  (``preferred``).
 - Off (secret not created yet, or dev): both use the ordinary on-demand Lambda pool and Modal
   GPU fallback like every other model, and the deploy references no reserved secret.
 
@@ -33,9 +36,9 @@ from .proxy import LambdaEngineProxy
 from .transport import WorkerTransport
 
 MODEL = "Qwen/Qwen3.5-9B-Base"
-SLOT_COUNT = 10  # 9B Base slots 1..10
+SLOT_COUNT = 8  # 9B Base slots 1..8 since 2026-11-29 (was 1..10)
 LARGE_MODEL = "Qwen/Qwen3.8-27B"
-LARGE_SLOTS = (11,)  # one 27B slot since 2026-11-29 (was 11-12)
+LARGE_SLOTS = ()  # no reserved 27B slot since 2026-11-29 (was 11, before that 11-12)
 SLOT_MODELS = {
     **dict.fromkeys(range(1, SLOT_COUNT + 1), MODEL),
     **dict.fromkeys(LARGE_SLOTS, LARGE_MODEL),
@@ -43,7 +46,8 @@ SLOT_MODELS = {
 # Served only by their slots while reserved serving is on.
 MODELS = (MODEL,)
 # Served by their slots while one is healthy, else by the on-demand pool and Modal fallback.
-PREFERRED_MODELS = (LARGE_MODEL,)
+# Empty while LARGE_SLOTS is: a model without slots is simply an on-demand model.
+PREFERRED_MODELS = tuple(dict.fromkeys(SLOT_MODELS[s] for s in LARGE_SLOTS))
 # Fresh names (2026-11-27): the earlier fleets' secrets and health Dicts hold entries for other
 # slot layouts (15 x 9B Base, then 5 x 27B + 3 x 0.8B Base) and must never be read as this one.
 SECRET_NAME = "flash-reserved-h100-workers-20261127"

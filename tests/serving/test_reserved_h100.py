@@ -1,5 +1,6 @@
-"""Reserved H100 fleet: 10 x Qwen3.5-9B-Base (exclusive) and 1 x Qwen3.8-27B (preferred, with
-its on-demand pool as fallback); every other model uses the on-demand pool."""
+"""Reserved H100 fleet: 8 x Qwen3.5-9B-Base (exclusive) and no Qwen3.8-27B slot; every other
+model uses the on-demand pool. The ``reserved_27b_slot`` fixture adds a 27B slot to keep the
+preferred path (slots while healthy, on-demand pool as fallback) covered."""
 
 import asyncio
 import json
@@ -15,8 +16,8 @@ from flash.serving.lambda_cloud.config import NoCapacityError, placements
 REV = "a" * 40
 TLS = {"cert": "C", "token": "T"}
 BASE = "Qwen/Qwen3.5-9B-Base"
-LARGE, DRAFTER = "Qwen/Qwen3.8-27B", "Qwen/Qwen3.5-0.8B-Base"  # preferred; never reserved
-ALL = range(1, 12)  # every declared slot
+LARGE, DRAFTER = "Qwen/Qwen3.8-27B", "Qwen/Qwen3.5-0.8B-Base"  # neither has a reserved slot
+ALL = tuple(reserved.SLOT_MODELS)  # every declared slot
 
 
 def worker(slot, **extra):
@@ -49,27 +50,43 @@ class MemoryStore(dict):
         self[key] = value
 
 
-def test_slot_layout_is_ten_9b_base_slots_then_two_27b_slots():
-    assert reserved.SLOT_COUNT == 10
-    assert reserved.slots_for(BASE) == (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
-    assert reserved.slots_for(LARGE) == reserved.LARGE_SLOTS == (11,)
+def test_slot_layout_is_eight_9b_base_slots_and_no_27b_slot():
+    assert reserved.SLOT_COUNT == 8
+    assert ALL == reserved.slots_for(BASE) == (1, 2, 3, 4, 5, 6, 7, 8)
+    assert reserved.LARGE_SLOTS == reserved.slots_for(LARGE) == ()
     assert reserved.slots_for(DRAFTER) == ()
     assert reserved.MODELS == (BASE,)
+    assert reserved.PREFERRED_MODELS == ()
+    for retired in (9, 10, 11, 13):  # slots 9-10 (9B) and 11 (27B) were cut on 2026-11-29
+        with pytest.raises(ValueError, match="not declared"):
+            reserved.model_for(retired)
+
+
+def test_a_27b_slot_makes_27b_preferred(reserved_27b_slot):
+    assert reserved_27b_slot == 9
+    assert reserved.slots_for(LARGE) == reserved.LARGE_SLOTS == (9,)
+    assert reserved.slots_for(BASE) == ALL
     assert reserved.PREFERRED_MODELS == (LARGE,)
-    with pytest.raises(ValueError, match="not declared"):
-        reserved.model_for(13)
 
 
 @pytest.mark.parametrize("environment", ["main", "", None])
 def test_reserved_models_are_reserved_only_in_main(environment):
     assert reserved.enabled(BASE, environment)
-    # 27B is never exclusive: its on-demand pool and Modal fallback stay deployed.
+    # 27B is never exclusive, and with no 27B slot it is not preferred either.
+    assert not reserved.enabled(LARGE, environment)
+    assert not reserved.preferred(LARGE, environment)
+    assert not reserved.preferred(BASE, environment)
+    assert not reserved.enabled(DRAFTER, environment)
+    assert not reserved.enabled(BASE, "dev")
+
+
+@pytest.mark.parametrize("environment", ["main", "", None])
+def test_a_27b_slot_is_preferred_only_in_main(reserved_27b_slot, environment):
+    # Its on-demand pool and Modal fallback stay deployed behind the slot.
     assert not reserved.enabled(LARGE, environment)
     assert reserved.preferred(LARGE, environment)
     assert not reserved.preferred(BASE, environment)
     assert not reserved.preferred(LARGE, "dev")
-    assert not reserved.enabled(DRAFTER, environment)
-    assert not reserved.enabled(BASE, "dev")
 
 
 def test_the_reserved_model_places_on_a_single_h100_on_lambda():
@@ -78,9 +95,11 @@ def test_the_reserved_model_places_on_a_single_h100_on_lambda():
 
 def test_parse_workers_requires_each_entry_to_name_its_slot_model():
     raw = json.dumps([worker(s) for s in ALL])
-    assert [w["slot"] for w in reserved.parse_workers(raw)] == list(range(1, 12))
+    assert [w["slot"] for w in reserved.parse_workers(raw)] == list(range(1, 9))
     for bad in (
         [worker(1, model=LARGE)],  # an entry for another model
+        [{**worker(1), "slot": 9}],  # a retired 9B Base slot
+        [{**worker(1), "slot": 11, "model": LARGE}],  # the retired 27B slot
         [{k: v for k, v in worker(6).items() if k != "model"}],  # model omitted
         [{**worker(1), "slot": 13}],  # undeclared slot
         [worker(1), {**worker(2), "instance_id": "i1"}],  # duplicate instance
@@ -128,8 +147,9 @@ def test_proxy_refuses_a_worker_with_the_wrong_identity(
         transport.aclose.assert_awaited_once()
 
 
-def test_watchdog_probes_each_worker_with_its_slot_model():
+def test_watchdog_probes_each_worker_with_its_slot_model(reserved_27b_slot):
     seen = {}
+    slots = tuple(reserved.SLOT_MODELS)
 
     class Transport:
         def __init__(self, ip, tls):
@@ -148,7 +168,7 @@ def test_watchdog_probes_each_worker_with_its_slot_model():
     store = MemoryStore()
     report = asyncio.run(
         wd.run_once(
-            [worker(s) for s in ALL],
+            [worker(s) for s in slots],
             store,
             AsyncMock(),
             reserved.model_for,
@@ -157,10 +177,10 @@ def test_watchdog_probes_each_worker_with_its_slot_model():
     )
     assert all(r["healthy"] for r in report.values())
     assert seen == {
-        **dict.fromkeys(range(1, 11), (BASE, BASE)),
-        11: (LARGE, LARGE),
+        **dict.fromkeys(ALL, (BASE, BASE)),
+        reserved_27b_slot: (LARGE, LARGE),
     }
-    assert store[wd.CONFIGURED_KEY] == list(ALL)
+    assert store[wd.CONFIGURED_KEY] == list(slots)
 
 
 def test_a_worker_serving_another_model_fails_its_probe_without_a_canary():
@@ -294,7 +314,8 @@ def test_interleaved_checkpoints_each_rotate_over_all_their_homes(monkeypatch):
     assert len(view._rotation) == 2
 
 
-def test_27b_routes_to_its_slots_only_while_configured_and_passing():
+def test_27b_routes_to_its_slots_only_while_configured_and_passing(reserved_27b_slot):
+    big = reserved_27b_slot
     ok, once = wd.SlotState().dump(), wd.SlotState(failures=1).dump()
     down = wd.SlotState(healthy=False, failures=2).dump()
     ckpt = SimpleNamespace(org_id="org", model_id="flash-27b/step-5", serve_base_model=False)
@@ -308,20 +329,40 @@ def test_27b_routes_to_its_slots_only_while_configured_and_passing():
     # Never fails open: no published list, unconfigured, unprobed, failing or quarantined
     # slots all send 27B to its on-demand pool.
     for store in (
-        {11: ok},
-        {wd.CONFIGURED_KEY: [1, 2], 11: ok},
-        {wd.CONFIGURED_KEY: [11]},
-        {wd.CONFIGURED_KEY: [11], 11: once},
-        {wd.CONFIGURED_KEY: [11], 11: down},
+        {big: ok},
+        {wd.CONFIGURED_KEY: [1, 2], big: ok},
+        {wd.CONFIGURED_KEY: [big]},
+        {wd.CONFIGURED_KEY: [big], big: once},
+        {wd.CONFIGURED_KEY: [big], big: down},
     ):
         assert asyncio.run(route(view(store))) == (None, [])
-    v = view({wd.CONFIGURED_KEY: [1, 11], 1: ok, 11: ok})
-    assert asyncio.run(route(v, ckpt)) == (11, [11])
-    assert {asyncio.run(v.route(LARGE)) for _ in range(4)} == {11}  # the only 27B slot
+    v = view({wd.CONFIGURED_KEY: [1, big], 1: ok, big: ok})
+    assert asyncio.run(route(v, ckpt)) == (big, [big])
+    assert {asyncio.run(v.route(LARGE)) for _ in range(4)} == {big}  # the only 27B slot
     # 9B Base never routes to a 27B slot, and other models are never reserved.
     assert asyncio.run(v.route(DRAFTER)) is None
-    v = view({wd.CONFIGURED_KEY: [1, 11], 1: down, 11: ok})
+    v = view({wd.CONFIGURED_KEY: [1, big], 1: down, big: ok})
     assert asyncio.run(v.route(BASE)) == 1  # 9B still fails open within its own slots
+
+
+def test_without_a_27b_slot_27b_always_uses_its_on_demand_pool():
+    """Even a store still holding the retired 27B slot 11 as configured and healthy."""
+    ok = wd.SlotState().dump()
+    store = MemoryStore({wd.CONFIGURED_KEY: [*ALL, 11], **dict.fromkeys((*ALL, 11), ok)})
+    view = wd.HealthView(store, reserved.SLOT_MODELS)
+    ckpt = SimpleNamespace(org_id="org", model_id="flash-27b/step-5", serve_base_model=False)
+    engines = tuple(MagicMock(side_effect=AssertionError("reserved engine")) for _ in ALL)
+    call = AsyncMock(side_effect=AssertionError("reserved call"))
+
+    async def check():
+        assert await view.route(LARGE) is None
+        assert await view.route(LARGE, ckpt) is None
+        assert not await wd.register_preferred(view, engines, LARGE, ckpt, call)
+        await wd.unregister_preferred(view, engines, LARGE, call)
+        assert await view.route(BASE) in ALL
+
+    asyncio.run(check())
+    call.assert_not_awaited()
 
 
 def test_routing_fails_open_when_every_slot_is_quarantined():
@@ -464,6 +505,6 @@ def test_health_body_reports_reserved_models_only_while_reserved_is_on(monkeypat
     fallback = set(body["fallback_provider_by_model"])
     assert (BASE in fallback) is (not on)
     assert {LARGE, DRAFTER} <= fallback
-    assert body["capacity_by_model"][BASE]["min"] == (10 if on else 0)
+    assert body["capacity_by_model"][BASE]["min"] == (8 if on else 0)
     assert body["capacity_by_model"][LARGE]["min"] == 0
     assert (body["gpu_by_model"][BASE] == "H100") is on
