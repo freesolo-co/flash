@@ -22,6 +22,14 @@ the next healthy slots in the same hash order serve it (they load the adapter on
 A quarantined slot only moves its own checkpoints. Base-model requests have no key and spread
 round-robin over every healthy slot.
 
+That is the ``legacy`` routing, which ignores load. ``FLASH_RESERVED_ROUTING=balanced`` makes it
+load-aware (``reserved_routing``): a checkpoint goes to the first healthy slot in its full hash
+order that is under the in-flight bound (so a hot checkpoint spills across many slots while cold
+ones stay on their first slot), and a base-model request to the least-loaded healthy slot. Load
+is this router's own in-flight generations per slot, counted in both modes and logged every
+``ROUTING_LOG_SECONDS``. Registration still goes to the AFFINITY_SLOTS home slots; a spill slot
+loads the adapter on first use.
+
 Preferred models (27B) never fail open: their requests and registrations go to a slot only
 while it is configured and its last probe passed, and otherwise to the model's on-demand pool.
 
@@ -33,11 +41,14 @@ import asyncio
 import contextlib
 import hashlib
 import itertools
+import json
 import os
 import time
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import asdict, dataclass
+
+from . import reserved_routing
 
 HEALTH_DICT_NAME = "flash-reserved-h100-health-20261127"
 WATCHDOG_PERIOD_SECONDS = 120
@@ -55,6 +66,7 @@ ROUTER_REFRESH_TIMEOUT_SECONDS = 1.0
 AFFINITY_SLOTS = int(os.environ.get("FLASH_RESERVED_AFFINITY_SLOTS", "3"))
 # Checkpoints whose rotation position the router remembers (least recently used dropped first).
 ROTATION_KEYS = 4096
+ROUTING_LOG_SECONDS = 60  # per-router routing summary, logged only while routing traffic
 
 
 def affinity_key(record):
@@ -181,11 +193,19 @@ def canary_request(model):
 OK, BUSY, FAILED = "ok", "busy", "failed"
 
 
-async def probe_status(transport, model):
-    """(OK | BUSY | FAILED, error), talking to the worker directly, bypassing its proxy."""
+LOAD_FIELDS = ("running", "waiting", "in_flight", "capacity", "engine_unfinished")
+
+
+async def probe_status(transport, model, observed=None):
+    """(OK | BUSY | FAILED, error), talking to the worker directly, bypassing its proxy.
+
+    ``observed`` (a dict), if given, receives the worker's reported load (``LOAD_FIELDS``).
+    """
     try:
         async with asyncio.timeout(HEALTH_TIMEOUT_SECONDS):
             health = await transport.call("/health")
+        if observed is not None and isinstance(health, dict):
+            observed.update({k: health[k] for k in LOAD_FIELDS if k in health})
         if health.get("ok") is not True or health.get("engine_dead"):
             return FAILED, "health not ok"
         if health.get("base_model") != model:
@@ -207,13 +227,16 @@ async def probe_status(transport, model):
 async def run_once(workers, store, lambda_api, model_for, *, transport_factory, clock=time.time):
     """Probe every worker with its slot's model, persist states, reboot persistent failures."""
 
+    loads = {}
+
     async def check(worker):
         try:
             transport = transport_factory(worker["ip"], worker["tls"])
         except Exception as exc:  # a malformed entry must not abort the whole cycle
             return worker, (FAILED, f"transport: {type(exc).__name__}"[:200])
+        observed = loads.setdefault(worker["slot"], {})
         try:
-            return worker, await probe_status(transport, model_for(worker["slot"]))
+            return worker, await probe_status(transport, model_for(worker["slot"]), observed)
         finally:
             await transport.aclose()
 
@@ -244,10 +267,17 @@ async def run_once(workers, store, lambda_api, model_for, *, transport_factory, 
                 state.last_error = f"reboot failed: {type(exc).__name__}"[:200]
         await store.put(slot, state.dump())
         report[slot] = {"healthy": state.healthy, "restart": restart, "error": state.last_error}
-        print(f"reserved H100 slot {slot}: {status} {report[slot]}", flush=True)
+        load = loads.get(slot) or {}
+        print(f"reserved H100 slot {slot}: {status} {report[slot]} load={load}", flush=True)
     # Published after the probes, so a newly configured slot is routed only once probed.
     await store.put(CONFIGURED_KEY, sorted(w["slot"] for w in workers))
     return report
+
+
+def in_flight(view, slot):
+    """Count a generation on ``slot`` in ``view``'s router-local load; a no-op without a view
+    or for a non-reserved engine (``slot`` None)."""
+    return view.track(slot) if view is not None else contextlib.nullcontext()
 
 
 async def each_slot(engines, model, slots, label, call):
@@ -410,6 +440,10 @@ class HealthView:
         self._rotation = OrderedDict()  # affinity key -> next position among its home slots
         self._loaded = False
         self._refresh = None
+        self.loads = reserved_routing.SlotLoad()  # this router's in-flight generations per slot
+        self._turn = itertools.count()  # balanced base-model tie rotation
+        self._picks, self._spills = Counter(), Counter()
+        self._logged_at = None
 
     @classmethod
     def for_engines(cls, engines):
@@ -441,11 +475,58 @@ class HealthView:
         return None
 
     async def next_slot(self, model, record=None):
-        """Round-robin over the routable slots serving ``model``; for a checkpoint ``record``,
-        round-robin over that checkpoint's healthy home slots only."""
+        """A routable slot serving ``model``. Legacy: round-robin, over a checkpoint's healthy
+        home slots only for a checkpoint ``record``. Balanced: see ``_balanced``."""
         return self._pick(model, record, await self.usable(model))
 
+    def track(self, slot):
+        """Count one generation in flight on ``slot`` (None: not a reserved slot, no-op)."""
+        return self.loads.track(slot)
+
     def _pick(self, model, record, usable):
+        if reserved_routing.ROUTING == "balanced":
+            slot, spilled = self._balanced(model, record, usable)
+        else:
+            slot, spilled = self._legacy(model, record, usable), False
+        self._observe(slot, spilled)
+        return slot
+
+    def _balanced(self, model, record, usable):
+        """(slot, spilled): bounded-load rendezvous for a checkpoint, least-loaded otherwise."""
+        usable, key = set(usable), affinity_key(record)
+        if key is None or AFFINITY_SLOTS <= 0:
+            ordered = [s for s in self.slots_for(model) if s in usable]
+            return reserved_routing.least_loaded(ordered, self.loads, next(self._turn)), False
+        order = [s for s in affinity_order(key, self.slots_for(model)) if s in usable]
+        slot = reserved_routing.bounded_slot(order, order, self.loads)
+        return slot, slot != order[0]
+
+    def _observe(self, slot, spilled):
+        self._picks[slot] += 1
+        self._spills[slot] += spilled
+        now = self._clock()
+        if self._logged_at is None:
+            self._logged_at = now
+        elif now - self._logged_at >= ROUTING_LOG_SECONDS:
+            self.log_summary(now - self._logged_at)
+            self._logged_at = now
+
+    def log_summary(self, seconds):
+        """One line: this router's per-slot in-flight, picks and spills since the last line."""
+        summary = {
+            "mode": reserved_routing.ROUTING,
+            "router": os.environ.get("MODAL_TASK_ID", ""),
+            "seconds": round(seconds),
+            "in_flight": dict(sorted(self.loads.snapshot().items())),
+            "picks": dict(sorted(self._picks.items())),
+            "spills": dict(sorted((s, n) for s, n in self._spills.items() if n)),
+        }
+        print(f"reserved H100 routing: {json.dumps(summary)}", flush=True)
+        self._picks.clear()
+        self._spills.clear()
+        return summary
+
+    def _legacy(self, model, record, usable):
         usable = set(usable)
         key = affinity_key(record)
         if key is not None and AFFINITY_SLOTS > 0:
