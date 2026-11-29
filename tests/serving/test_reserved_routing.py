@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib
+import json
 import math
 from types import SimpleNamespace
 
@@ -38,15 +39,15 @@ def view(states=None, configured=FLEET, clock=None):
 def balanced(monkeypatch):
     monkeypatch.setattr(rr, "ROUTING", "balanced")
     monkeypatch.setattr(rr, "LOAD_EPSILON", 0.1)
-    monkeypatch.setattr(rr, "LOAD_FLOOR", 1)
+    monkeypatch.setattr(rr, "LOAD_FLOOR", 4)
 
 
 # --- settings -------------------------------------------------------------------------------
 
 
 def test_settings_default_to_legacy_and_the_simulated_bound():
-    assert rr.settings({}) == ("legacy", 0.1, 1)
-    assert rr.settings({"FLASH_RESERVED_ROUTING": ""}) == ("legacy", 0.1, 1)  # empty repo var
+    assert rr.settings({}) == ("legacy", 0.1, 4)
+    assert rr.settings({"FLASH_RESERVED_ROUTING": ""}) == ("legacy", 0.1, 4)  # empty repo var
     assert rr.ROUTING == "legacy"  # merging and deploying changes nothing until flipped
     env = {
         "FLASH_RESERVED_ROUTING": " Balanced ",
@@ -166,19 +167,42 @@ def _hold(v, model, record, n):
     return asyncio.run(go()), stack
 
 
-def test_a_lightly_loaded_checkpoint_sticks_to_its_first_home(balanced, monkeypatch):
+def test_a_checkpoint_stays_on_its_first_slot_until_it_has_floor_in_flight(balanced):
+    assert rr.LOAD_FLOOR == rr.settings({})[2] == 4  # the default
     v = view()
     record = ckpt("flash-1/step-10")
-    first = wd.affinity_order("org/flash-1/step-10", FLEET)[0]
+    order = wd.affinity_order("org/flash-1/step-10", FLEET)
     # Sequential requests (each finished before the next) never spill.
     picks = [asyncio.run(v.route(BASE, record)) for _ in range(50)]
-    assert set(picks) == {first}
-    # A floor keeps up to that many concurrent generations on the first slot.
-    monkeypatch.setattr(rr, "LOAD_FLOOR", 4)
-    held, stack = _hold(v, BASE, record, 5)
-    assert held == [first] * 4 + [wd.affinity_order("org/flash-1/step-10", FLEET)[1]]
+    assert set(picks) == {order[0]}
+    # Concurrent: the first slot takes `floor` before the next slot in its order gets one.
+    held, stack = _hold(v, BASE, record, rr.LOAD_FLOOR + 1)
+    assert held == [order[0]] * rr.LOAD_FLOOR + [order[1]]
     stack.close()
     assert v.loads.snapshot() == {}
+
+
+def _adapter_copies(v, n_checkpoints, concurrent):
+    stacks, per_slot = [], {}
+    for i in range(n_checkpoints):
+        held, stack = _hold(v, BASE, ckpt(f"flash-{i}/step-1"), concurrent)
+        stacks.append(stack)
+        for slot in held:
+            per_slot.setdefault(slot, set()).add(i)
+    for stack in stacks:
+        stack.close()
+    return sum(map(len, per_slot.values())), max(map(len, per_slot.values()))
+
+
+def test_small_bursts_keep_adapter_copies_bounded(balanced, monkeypatch):
+    """20 checkpoints with 3 concurrent requests each (60 in flight on 10 slots). With the
+    floor most bursts share one slot; without it nearly every request loads its own copy."""
+    copies, per_slot = _adapter_copies(view(), 20, 3)
+    assert copies <= 40
+    assert per_slot <= 8  # well under max_loras = 16
+    monkeypatch.setattr(rr, "LOAD_FLOOR", 1)
+    no_floor, _ = _adapter_copies(view(), 20, 3)
+    assert no_floor >= 50
 
 
 def test_a_hot_checkpoint_spills_along_its_order_and_cold_ones_stay(balanced):
@@ -203,9 +227,8 @@ def test_a_hot_checkpoint_spills_along_its_order_and_cold_ones_stay(balanced):
     assert asyncio.run(v.route(BASE, cold)) == cold_first
 
 
-def test_base_model_requests_go_to_the_least_loaded_slot(balanced, monkeypatch):
+def test_base_model_requests_go_to_the_least_loaded_slot(balanced):
     v = view()
-    monkeypatch.setattr(rr, "LOAD_FLOOR", 4)
     held, stack = _hold(v, BASE, ckpt("hot/step-1"), 4)  # 4 on the hot checkpoint's slot
     assert len(set(held)) == 1
     hot_slot = held[0]
@@ -258,16 +281,56 @@ def test_legacy_mode_is_unchanged_but_still_counts_load():
     stack.close()
 
 
-def test_routing_summary_is_logged_at_a_low_rate(capsys, balanced):
+def _routing_lines(capsys):
+    out = capsys.readouterr().out.splitlines()
+    return [json.loads(x.split(": ", 1)[1]) for x in out if "reserved H100 routing" in x]
+
+
+def test_each_routing_summary_covers_one_window(capsys, balanced):
     now = [0.0]
     v = view(clock=lambda: now[0])
-    for t in range(0, 130, 5):
-        now[0] = float(t)
-        asyncio.run(v.route(BASE))
-    lines = [x for x in capsys.readouterr().out.splitlines() if "reserved H100 routing" in x]
-    assert len(lines) == 2  # at 60 s and 120 s
-    assert '"mode": "balanced"' in lines[0]
-    assert '"picks"' in lines[0]
+    asyncio.run(v.route(BASE))
+    now[0] = 60.0
+    assert v.flush()["seconds"] == 60
+    # An idle window logs nothing but still starts a new window, so the first line after a
+    # long gap covers only its own window, not the gap.
+    now[0] = 7200.0
+    assert v.flush() is None
+    now[0] = 7230.0
+    asyncio.run(v.route(BASE))
+    now[0] = 7260.0
+    lines = [v.flush()]
+    assert lines[0]["seconds"] == 60
+    assert sum(lines[0]["picks"].values()) == 1
+    assert [x["seconds"] for x in _routing_lines(capsys)] == [60, 60]
+    # A window that only holds a long stream still logs its in-flight count.
+    with v.track(3):
+        now[0] = 7320.0
+        assert v.flush()["in_flight"] == {3: 1}
+
+
+def test_the_routing_summary_is_flushed_periodically(capsys, monkeypatch, balanced):
+    monkeypatch.setattr(wd, "ROUTING_LOG_SECONDS", 0.01)
+    v = view()
+
+    async def serve():
+        await v.route(BASE)
+        await asyncio.sleep(0.05)  # several windows; only the first routed traffic
+
+    asyncio.run(serve())
+    lines = _routing_lines(capsys)
+    assert len(lines) == 1
+    assert lines[0]["mode"] == "balanced"
+    assert sum(lines[0]["picks"].values()) == 1
+
+
+def test_routing_helpers_reject_an_empty_slot_set():
+    with pytest.raises(ValueError, match="usable"):
+        rr.load_bound({}, [])
+    with pytest.raises(ValueError, match="usable"):
+        rr.bounded_slot([1, 2], [3], {})
+    with pytest.raises(ValueError, match="usable"):
+        rr.least_loaded([], {})
 
 
 # --- simulator --------------------------------------------------------------------------------
@@ -300,3 +363,26 @@ def test_the_watchdog_records_each_workers_reported_load():
     status = asyncio.run(wd.probe_status(SimpleNamespace(call=call), BASE, observed))
     assert status == (wd.OK, "")
     assert observed == {"running": 5, "waiting": 2, "in_flight": 7}
+
+
+def test_the_simulator_handles_degenerate_traces(tmp_path):
+    from scripts.simulate_reserved_routing import Balanced, Request, simulate
+
+    with pytest.raises(ValueError, match="non-empty"):
+        simulate([], Balanced(0.1, 4), 2)
+    one_time = [Request(0.0, None, 100, 5), Request(0.0, "org/a", 100, 1)]
+    result = simulate(one_time, Balanced(0.1, 4), 2)
+    assert all(0 < u <= 1 for u in result["util"] if u)
+    trace = tmp_path / "rows.json"
+    trace.write_text(json.dumps([{"base_model": "other/model"}]))
+    import subprocess
+    import sys
+
+    run = subprocess.run(
+        [sys.executable, "scripts/simulate_reserved_routing.py", "--trace", str(trace)],
+        capture_output=True,
+        text=True,
+        env={"PYTHONPATH": "."},
+    )
+    assert run.returncode == 2
+    assert "has no Qwen/Qwen3.5-9B-Base rows" in run.stderr

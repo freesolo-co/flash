@@ -436,7 +436,7 @@ def test_worker_health_reports_admission_load():
         assert {k: idle[k] for k in ("running", "waiting", "in_flight")} == dict.fromkeys(
             ("running", "waiting", "in_flight"), 0
         )
-        assert idle["capacity"] == 63
+        assert idle["capacity"] == 64  # 63 request slots + the canary lane
         assert idle["engine_unfinished"] is None  # the fake engine has no vLLM output processor
         body = {"payload": {}, "record": {}, "generation_id": "g-load"}
         client.post("/lease", json={"generation_id": "g-load"}, headers=headers)

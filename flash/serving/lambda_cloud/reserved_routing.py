@@ -6,19 +6,21 @@ no shared state is read on the request path.
 
 - **Checkpoint requests** use consistent hashing with bounded loads (Mirrokni, Thorup and
   Zadimorghaddam, 2018) over the checkpoint's rendezvous order: the first usable slot in that
-  order whose in-flight count is below ``bound``. Under light load a checkpoint therefore stays
-  on its first slot (so each engine holds about 1/N of the adapters, well under its 16 LoRA
-  slots); only a slot over the bound spills its excess to the next slots in the same order,
-  which keeps the spill set stable too.
+  order whose in-flight count is below ``bound``. A checkpoint stays on its first slot until
+  that slot holds ``LOAD_FLOOR`` generations (more when the fleet is busier), so under light
+  load each engine holds about 1/N of the adapters, well under its 16 LoRA slots; only a slot
+  at the bound spills further requests to the next slots in the same order, which keeps the
+  spill set stable too.
 - **Base-model requests** have no adapter to keep warm and go to the least-loaded usable slot,
   ties broken by rotation.
 
-The bound is ``max(LOAD_FLOOR, ceil((1 + epsilon) * (in_flight + 1) / usable_slots))``. A
-floor above 1 keeps a checkpoint on its first slot until that slot holds ``LOAD_FLOOR``
-generations, trading evenness for fewer adapter loads. On the 2026-11-29 live trace
-(``scripts/simulate_reserved_routing.py``) the plain bound (floor 1) was the most even and had
-the lowest p95 queueing even with 1 s adapter loads, with at most 14 adapters per slot, so the
-floor defaults to 1.
+The bound is ``max(LOAD_FLOOR, ceil((1 + epsilon) * (in_flight + 1) / usable_slots))``. Without
+the floor the average term is 1 under light load, so a checkpoint's second concurrent request
+would already spill and N concurrent requests would load the adapter on N slots; with many hot
+checkpoints that overflows max_loras and churns adapters. The floor (default 4) keeps small
+bursts on one slot, where a few extra sequences barely lengthen the decode step. On the
+2026-11-29 live trace (``scripts/simulate_reserved_routing.py``) floors 4-8 all kept p95
+queueing under 0.6 s at 7 slots; 4 was the most even of them.
 """
 
 import contextlib
@@ -50,7 +52,7 @@ def settings(environ):
     - ``FLASH_RESERVED_LOAD_EPSILON``: spill once a slot holds more than (1 + epsilon) x the
       average in-flight load (default 0.1).
     - ``FLASH_RESERVED_LOAD_FLOOR``: ... but never below this many in-flight generations
-      (default 1: no floor).
+      (default 4).
     """
     return (
         _setting(
@@ -72,7 +74,7 @@ def settings(environ):
         _setting(
             environ,
             "FLASH_RESERVED_LOAD_FLOOR",
-            1,
+            4,
             int,
             lambda v: 1 <= v <= 64,
             "an integer in [1, 64]",
@@ -112,6 +114,8 @@ class SlotLoad:
 
 def load_bound(load, usable, *, epsilon=None, floor=None):
     """The in-flight count at which a slot stops taking new checkpoint requests."""
+    if not usable:
+        raise ValueError("load_bound needs at least one usable slot")
     epsilon = LOAD_EPSILON if epsilon is None else epsilon
     floor = LOAD_FLOOR if floor is None else floor
     total = sum(load[s] for s in usable) + 1  # counting the request being placed
@@ -119,13 +123,16 @@ def load_bound(load, usable, *, epsilon=None, floor=None):
 
 
 def bounded_slot(order, usable, load, *, epsilon=None, floor=None):
-    """The first usable slot in ``order`` under the load bound.
+    """The first slot in ``order`` that is usable and under the load bound.
 
-    Some usable slot is always under it (the least loaded is below the average), so the loop
-    only falls through on an empty ``usable``, which callers never pass.
+    The bound is computed over those candidates; one of them is always under it (the least
+    loaded is at most the average, which is below the bound). ``ValueError`` if no slot of
+    ``order`` is usable.
     """
     usable = set(usable)
     candidates = [s for s in order if s in usable]
+    if not candidates:
+        raise ValueError("bounded_slot: no slot in the order is usable")
     bound = load_bound(load, candidates, epsilon=epsilon, floor=floor)
     for slot in candidates:
         if load[slot] < bound:
@@ -136,6 +143,8 @@ def bounded_slot(order, usable, load, *, epsilon=None, floor=None):
 def least_loaded(usable, load, turn=0):
     """The usable slot with the fewest in-flight generations; ties rotate with ``turn``."""
     usable = list(usable)
+    if not usable:
+        raise ValueError("least_loaded needs at least one usable slot")
     offset = turn % len(usable)
     rotated = usable[offset:] + usable[:offset]
     return min(rotated, key=lambda s: load[s])

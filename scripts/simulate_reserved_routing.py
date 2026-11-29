@@ -301,9 +301,13 @@ class Slot:
 
 
 def simulate(trace, policy, n_slots, *, routers=3, model=None, seed=0):
+    if not trace:
+        raise ValueError("simulate needs a non-empty trace")
     model = model or EngineModel()
     slots = tuple(range(1, n_slots + 1))
-    horizon = trace[-1].arrival
+    # Utilization is over the arrival span; a trace with one arrival time uses the makespan.
+    span = trace[-1].arrival - trace[0].arrival
+    horizon = trace[-1].arrival if span > 0 else math.inf
     sims = {s: Slot(model, horizon=horizon) for s in slots}
     rng = random.Random(seed)
     router_of = [rng.randrange(routers) for _ in trace]
@@ -345,6 +349,8 @@ def percentile(values, q):
 
 def summarize(trace, sims, placed, admitted_at, finished):
     window = trace[-1].arrival - trace[0].arrival
+    if window <= 0:
+        window = max(max(finished.values()) - trace[0].arrival, 1e-9)
     util = [s.busy / window for s in sims.values()]
     waits = [admitted_at[i] - r.arrival for i, r in enumerate(trace)]
     return {
@@ -373,10 +379,14 @@ def min_slots(trace, make_policy, *, bound, routers, max_slots=10):
 def policies():
     return [
         Legacy,
-        *(lambda e=e, f=f: Balanced(e, f) for e in (0.1, 0.25, 0.5, 1.0) for f in (1, 4, 8, 16)),
-        lambda: Balanced(0.1, 1, horizon=3),
-        lambda: Balanced(0.1, 1, base="rr"),
-        lambda: Balanced(0.1, 1, base="p2c"),
+        *(
+            lambda e=e, f=f: Balanced(e, f)
+            for e in (0.1, 0.25, 0.5, 1.0)
+            for f in (1, 4, 5, 6, 8, 16)
+        ),
+        lambda: Balanced(0.1, 4, horizon=3),
+        lambda: Balanced(0.1, 4, base="rr"),
+        lambda: Balanced(0.1, 4, base="p2c"),
         lambda: TwoChoices(2),
         lambda: TwoChoices(3),
     ]
@@ -408,13 +418,14 @@ def main():
     parser.add_argument("--bound", type=float, default=1.0, help="p95 queueing bound, s")
     parser.add_argument("--factors", default="1,2,4", help="request-rate multipliers")
     args = parser.parse_args()
-    trace = load_trace(args.trace) if args.trace else []
-    print(
-        f"trace: {args.trace} ({len(trace)} requests)"
-        if trace
-        else "trace: synthetic Zipf bursts (no trace given)"
-    )
-    trace = trace or synthetic_trace()
+    if args.trace:
+        trace = load_trace(args.trace)
+        if not trace:
+            parser.error(f"{args.trace} has no {BASE} rows")
+        print(f"trace: {args.trace} ({len(trace)} requests)")
+    else:
+        trace = synthetic_trace()
+        print("trace: synthetic Zipf bursts (no trace given)")
     factors = [float(x) if "." in x else int(x) for x in args.factors.split(",")]
     report(trace, slots=args.slots, routers=args.routers, bound=args.bound, factors=factors)
 

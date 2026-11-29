@@ -101,7 +101,7 @@ jobs:
       # Billing drainer concurrency per router (usage_outbox.py, 1..64). Unset/empty keeps the default 16.
       FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY: ${{ vars.FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY }}
       # Reserved H100 routing (reserved_routing.py): legacy (default) or balanced, and the balanced
-      # load bound. Unset/empty keeps the defaults (legacy, epsilon 0.1, floor 1); an invalid value
+      # load bound. Unset/empty keeps the defaults (legacy, epsilon 0.1, floor 4); an invalid value
       # fails the deploy and router boot.
       FLASH_RESERVED_ROUTING: ${{ vars.FLASH_RESERVED_ROUTING }}
       FLASH_RESERVED_LOAD_EPSILON: ${{ vars.FLASH_RESERVED_LOAD_EPSILON }}

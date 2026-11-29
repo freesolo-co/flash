@@ -24,8 +24,8 @@ round-robin over every healthy slot.
 
 That is the ``legacy`` routing, which ignores load. ``FLASH_RESERVED_ROUTING=balanced`` makes it
 load-aware (``reserved_routing``): a checkpoint goes to the first healthy slot in its full hash
-order that is under the in-flight bound (so a hot checkpoint spills across many slots while cold
-ones stay on their first slot), and a base-model request to the least-loaded healthy slot. Load
+order that is under the in-flight bound (a checkpoint stays on its first slot until that slot
+holds the floor, 4 by default; a hot one spills across many slots), and a base-model request to the least-loaded healthy slot. Load
 is this router's own in-flight generations per slot, counted in both modes and logged every
 ``ROUTING_LOG_SECONDS``. Registration still goes to the AFFINITY_SLOTS home slots; a spill slot
 loads the adapter on first use.
@@ -66,7 +66,7 @@ ROUTER_REFRESH_TIMEOUT_SECONDS = 1.0
 AFFINITY_SLOTS = int(os.environ.get("FLASH_RESERVED_AFFINITY_SLOTS", "3"))
 # Checkpoints whose rotation position the router remembers (least recently used dropped first).
 ROTATION_KEYS = 4096
-ROUTING_LOG_SECONDS = 60  # per-router routing summary, logged only while routing traffic
+ROUTING_LOG_SECONDS = 60  # per-router routing summary window; idle windows log nothing
 
 
 def affinity_key(record):
@@ -444,6 +444,7 @@ class HealthView:
         self._turn = itertools.count()  # balanced base-model tie rotation
         self._picks, self._spills = Counter(), Counter()
         self._logged_at = None
+        self._logger = None  # periodic flush task, started by the first routed request
 
     @classmethod
     def for_engines(cls, engines):
@@ -504,15 +505,30 @@ class HealthView:
     def _observe(self, slot, spilled):
         self._picks[slot] += 1
         self._spills[slot] += spilled
-        now = self._clock()
         if self._logged_at is None:
-            self._logged_at = now
-        elif now - self._logged_at >= ROUTING_LOG_SECONDS:
-            self.log_summary(now - self._logged_at)
-            self._logged_at = now
+            self._logged_at = self._clock()
+        if self._logger is None or self._logger.done():
+            with contextlib.suppress(RuntimeError):  # no running loop: flush() by hand
+                self._logger = asyncio.get_running_loop().create_task(self._log_loop())
+
+    async def _log_loop(self):
+        while True:
+            await asyncio.sleep(ROUTING_LOG_SECONDS)
+            self.flush()
+
+    def flush(self):
+        """Log the window since the last flush if it routed or still holds traffic; every
+        flush starts a new window, so each line covers about ROUTING_LOG_SECONDS."""
+        now = self._clock()
+        start, self._logged_at = self._logged_at, now
+        if start is None or not (self._picks or self.loads.snapshot()):
+            self._picks.clear()
+            self._spills.clear()
+            return None
+        return self.log_summary(now - start)
 
     def log_summary(self, seconds):
-        """One line: this router's per-slot in-flight, picks and spills since the last line."""
+        """One line: this router's per-slot in-flight, picks and spills in the window."""
         summary = {
             "mode": reserved_routing.ROUTING,
             "router": os.environ.get("MODAL_TASK_ID", ""),

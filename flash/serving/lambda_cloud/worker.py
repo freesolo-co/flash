@@ -60,14 +60,15 @@ def _engine_unfinished(engine):
         return None
 
 
-def _load(engine, active, waiting, max_num_seqs):
-    """Admission load for routing observability: admitted to the engine (canary included),
-    queued for admission, their sum, the admission capacity, and vLLM's unfinished requests."""
+def _load(engine, active, waiting, capacity):
+    """Admission load for routing observability: admitted to the engine, queued for admission,
+    their sum, and the admission capacity, each counting the canary lane's one sequence too;
+    plus vLLM's unfinished requests."""
     return {
         "running": len(active),
         "waiting": waiting[0],
         "in_flight": len(active) + waiting[0],
-        "capacity": max(1, max_num_seqs - 1),
+        "capacity": capacity,
         "engine_unfinished": _engine_unfinished(engine),
     }
 
@@ -128,7 +129,7 @@ def create_app(engine, token):
             "deployment_sha": os.environ.get("FREESOLO_DEPLOYMENT_SHA", ""),
             # The watchdog judges a canary timeout as a hang only on workers with this lane.
             "canary_lane": True,
-            **_load(engine, active, waiting, max_num_seqs),
+            **_load(engine, active, waiting, max(1, max_num_seqs - 1) + 1),
         }
 
     @app.post("/register")
