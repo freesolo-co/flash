@@ -34,10 +34,12 @@ def limiter_factory(monkeypatch):
             "AsyncClient",
             lambda **kwargs: client_class(transport=httpx.MockTransport(handler), **kwargs),
         )
+        # The per-request RPC contract; test_admission_lease covers the hosted lease path.
         return SupabaseRateLimiter(
             Settings(
                 supabase_url="https://rate-limit.test", supabase_service_role_key="sb_secret_test"
-            )
+            ),
+            leases=False,
         )
 
     return build
