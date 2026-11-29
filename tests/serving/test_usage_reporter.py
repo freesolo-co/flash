@@ -71,6 +71,31 @@ def test_hosted_usage_outbox_builds_only_with_complete_configuration(modal_app_m
     asyncio.run(outbox.aclose())
 
 
+def test_hosted_usage_outbox_reads_delivery_concurrency_override(modal_app_module, monkeypatch):
+    settings = Settings(
+        _env_file=None,
+        PLATFORM_BACKEND_URL="https://api.example.com",
+        FREESOLO_INTERNAL_KEY="internal-key",
+        FREESOLO_DEPLOYMENT_ID="deployment-1",
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="service-role",
+    )
+    monkeypatch.delenv("FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY", raising=False)
+    default = modal_app_module._build_usage_outbox(settings)
+    assert default._delivery_concurrency == 16
+    asyncio.run(default.aclose())
+
+    monkeypatch.setenv("FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY", "32")
+    override = modal_app_module._build_usage_outbox(settings)
+    assert override._delivery_concurrency == 32
+    asyncio.run(override.aclose())
+
+    monkeypatch.setenv("FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY", "500")
+    with pytest.raises(UsageOutboxError, match="usage_delivery_concurrency_invalid"):
+        modal_app_module._build_usage_outbox(settings)
+    assert "FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY" in modal_app_module._RUNTIME_SECRET_NAMES
+
+
 def test_hosted_usage_outbox_worker_id_is_unique_per_instance(modal_app_module):
     settings = Settings(
         _env_file=None,
