@@ -198,7 +198,8 @@ _RUNTIME_SECRET_NAMES = (
     "SUPABASE_SERVICE_ROLE_KEY",
     "DEEPINFER_PROXY_KEY",
     "DEEPINFER_PROXY_SECRET",
-    # only credentials and wiring are forwarded. autoscaling and engine configuration are constants.
+    # credentials and wiring, plus the billing drainer's concurrency override (usage_outbox.py).
+    "FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY",
 )
 
 
@@ -729,12 +730,9 @@ class _ModalEnginePool:
 
 def _build_usage_outbox(settings: Any) -> Any:
     """Build mandatory durable accounting for the hosted serving application."""
-    from flash.serving.src.accounting.usage_outbox import DurableUsageOutbox
+    from flash.serving.src.accounting.usage_outbox import hosted_usage_outbox
 
-    return DurableUsageOutbox(
-        settings,
-        worker_id=f"serving-{settings.deployment_id}-{os.getpid()}-{uuid.uuid4().hex}",
-    )
+    return hosted_usage_outbox(settings, os.environ)
 
 
 # Short-TTL positive-authorization cache + single-flight for the serving->backend authorize call.

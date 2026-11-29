@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import os
 import re
 import time
 import uuid
@@ -24,7 +25,19 @@ StableId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
 _GENERATION_ID_RE = re.compile(r"^fsgen-[0-9a-f]{32}$")
 _HEARTBEAT_BATCH_SIZE = 128
 _RECOVERY_BATCH_SIZE = 500
-_DELIVERY_CONCURRENCY = 8
+# Settlements in flight per router container. Each one holds a backend request (one uvicorn process
+# with a shared 40-thread pool) for a few serial Supabase round trips, and every router container
+# runs its own drainer, so the fleet's in-flight total is this times the router count (4 on
+# 2026-11-28). 8 with a whole-batch barrier delivered ~1.1 rows/s per container against a 12.7 rows/s
+# capture rate; the pipelined drainer below keeps this many in flight continuously. Raise it with
+# FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY (1..64) once the backend has the headroom.
+DEFAULT_DELIVERY_CONCURRENCY = 16
+MAX_DELIVERY_CONCURRENCY = 64
+DELIVERY_CONCURRENCY_ENV = "FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY"
+# Expired generation leases are quarantined on this cadence, not before every claim: it is
+# housekeeping for crashed generations, and running it ahead of each claim put an extra RPC and
+# table scan on the delivery critical path of every drainer.
+_RECOVERY_INTERVAL_SECONDS = 30.0
 _CLEANUP_TIMEOUT_SECONDS = 10.0
 _RESPONSE_LOSS_REPLAY_ATTEMPTS = 2
 _RESPONSE_LOSS_REPLAY_DELAY_SECONDS = 0.05
@@ -199,6 +212,28 @@ class ServingUsageLeaseLost(UsageOutboxError):
     """The database no longer grants this worker ownership of an outbox lease."""
 
 
+def _validated_delivery_concurrency(value: object) -> int:
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or not 1 <= value <= MAX_DELIVERY_CONCURRENCY
+    ):
+        raise UsageOutboxError("usage_delivery_concurrency_invalid")
+    return value
+
+
+def delivery_concurrency_from_env(environ: Mapping[str, str]) -> int:
+    """The configured settlement concurrency, the default when unset; reject a malformed value."""
+    raw = environ.get(DELIVERY_CONCURRENCY_ENV, "").strip()
+    if not raw:
+        return DEFAULT_DELIVERY_CONCURRENCY
+    try:
+        value = int(raw)
+    except ValueError:
+        raise UsageOutboxError("usage_delivery_concurrency_invalid") from None
+    return _validated_delivery_concurrency(value)
+
+
 class ReasoningSettlementUnavailable(UsageOutboxError):
     """Exact reasoning-token facts are unavailable for this generation."""
 
@@ -272,6 +307,8 @@ class DurableUsageOutbox:
         lease_seconds: int = 60,
         max_attempts: int = 8,
         poll_seconds: float = 2.0,
+        delivery_concurrency: int = DEFAULT_DELIVERY_CONCURRENCY,
+        recovery_interval_seconds: float = _RECOVERY_INTERVAL_SECONDS,
         jitter: Jitter = _deterministic_jitter,
         sleep: Sleep = asyncio.sleep,
         clock: WallClock = lambda: datetime.now(UTC),
@@ -285,8 +322,24 @@ class DurableUsageOutbox:
             or not settings.deployment_id
         ):
             raise UsageOutboxError("durable_usage_outbox_not_configured")
+        if recovery_interval_seconds <= 0:
+            raise UsageOutboxError("usage_recovery_interval_invalid")
+        self._delivery_concurrency = _validated_delivery_concurrency(delivery_concurrency)
+        # Refill only once a quarter of the slots are free, so a deep backlog is claimed in
+        # batches rather than one claim RPC per settled row.
+        self._claim_threshold = max(1, self._delivery_concurrency // 4)
+        self._recovery_interval_seconds = recovery_interval_seconds
         self._settings = settings
-        self._client = client or httpx.AsyncClient(timeout=10.0)
+        # This client also carries capture/finalize/heartbeat on the request path: settlements get
+        # their own share of the pool on top of httpx's defaults (100 open, 20 kept alive), so a
+        # full drainer neither queues live accounting behind it nor re-handshakes TLS per call.
+        self._client = client or httpx.AsyncClient(
+            timeout=10.0,
+            limits=httpx.Limits(
+                max_connections=100 + self._delivery_concurrency,
+                max_keepalive_connections=20 + self._delivery_concurrency,
+            ),
+        )
         self._owns_client = client is None
         self._worker_id = worker_id
         self._generation_owner_id = (
@@ -451,41 +504,67 @@ class DurableUsageOutbox:
             raise UsageOutboxError("supabase_rpc_invalid_json") from exc
 
     async def _run_worker(self) -> None:
+        # Settlements run as a pipeline: up to `_delivery_concurrency` are in flight at once and
+        # free slots are refilled as soon as settlements finish, instead of claiming a batch and
+        # waiting for its slowest member before claiming again. Every claimed row still starts
+        # immediately (no lease ages while queued here), and no settlement outlives the worker.
+        # After a non-transient failure the others run to completion before it is surfaced; on
+        # shutdown they are cancelled and awaited, leaving their leases in _active_leases for
+        # aclose() to release.
+        inflight: set[asyncio.Task[None]] = set()
+        try:
+            failure = await self._deliver_continuously(inflight)
+            if failure is not None:
+                await asyncio.gather(*inflight, return_exceptions=True)
+                # a non-transient delivery failure is a settlement defect, not a blip. keep it
+                # instead of looping forever so the health gate can refuse new chargeable traffic.
+                self._background_error = failure
+                self._stopping.set()
+                self._wake.set()
+                self._heartbeat_wake.set()
+        finally:
+            for task in inflight:
+                task.cancel()
+            await asyncio.gather(*inflight, return_exceptions=True)
+
+    async def _deliver_continuously(self, inflight: set[asyncio.Task[None]]) -> Exception | None:
+        """Claim and settle until stopped; return the first non-transient failure, if any."""
+        # start() has just recovered stale generations, so the first sweep is one interval out.
+        next_recovery_at = self._monotonic() + self._recovery_interval_seconds
         while not self._stopping.is_set():
             self._wake.clear()
+            claimed_full = False
             try:
-                await self.recover_stale_in_progress()
-                claimed = await self._claim()
-                # Every claimed row starts immediately: no lease expires while waiting
-                # behind a slow settlement. Await all outcomes before reclaiming work or
-                # surfacing a failure, including cancellation during shutdown.
-                results = await asyncio.gather(
-                    *(self._deliver(row) for row in claimed), return_exceptions=True
-                )
-                failures = [result for result in results if isinstance(result, BaseException)]
-                for failure in failures:
-                    if not _is_transient_rpc_error(failure):
-                        raise failure
-                if failures:
-                    raise failures[0]
-                if claimed:
-                    self._wake.set()
+                _raise_first_delivery_failure(inflight)
+                if self._monotonic() >= next_recovery_at:
+                    next_recovery_at = self._monotonic() + self._recovery_interval_seconds
+                    await self.recover_stale_in_progress()
+                free = self._delivery_concurrency - len(inflight)
+                if free >= self._claim_threshold:
+                    claimed = await self._claim(free)
+                    for row in claimed:
+                        task = asyncio.create_task(self._deliver(row))
+                        task.add_done_callback(self._on_delivery_done)
+                        inflight.add(task)
+                    claimed_full = len(claimed) == free
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                # a non-transient delivery failure is a settlement defect, not a blip. keep it
-                # instead of looping forever so the health gate can refuse new chargeable traffic.
                 if not _is_transient_rpc_error(exc):
-                    self._background_error = exc
-                    self._stopping.set()
-                    self._wake.set()
-                    self._heartbeat_wake.set()
-                    return
+                    return exc
+                # back off claiming after a transient failure; settlements in flight continue.
                 await self._sleep(self._poll_seconds)
-            if self._wake.is_set():
+            if self._stopping.is_set():
+                break
+            if claimed_full:
+                # a full claim means more work is likely waiting; refill without sleeping.
                 continue
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), timeout=self._poll_seconds)
+        return None
+
+    def _on_delivery_done(self, _task: asyncio.Task[None]) -> None:
+        self._wake.set()
 
     async def _run_heartbeat_worker(self) -> None:
         next_heartbeat_at: float | None = None
@@ -584,16 +663,16 @@ class DurableUsageOutbox:
                     self._generation_lease_deadlines.pop(request_id, None)
                 raise UsageOutboxError("generation_heartbeat_lease_lost")
 
-    async def _claim(self) -> list[dict[str, Any]]:
+    async def _claim(self, limit: int) -> list[dict[str, Any]]:
         data = await self._rpc(
             "claim_serving_usage_batch",
             {
                 "p_worker_id": self._worker_id,
-                "p_limit": _DELIVERY_CONCURRENCY,
+                "p_limit": limit,
                 "p_lease_seconds": self._lease_seconds,
             },
         )
-        if not isinstance(data, list) or len(data) > _DELIVERY_CONCURRENCY:
+        if not isinstance(data, list) or len(data) > limit:
             raise UsageOutboxError("usage_claim_invalid")
         rows = [dict(row) for row in data if isinstance(row, dict)]
         if len(rows) != len(data):
@@ -772,6 +851,19 @@ class DurableUsageOutbox:
             raise UsageOutboxError("usage_outbox_shutdown_failed") from errors[0]
 
 
+def hosted_usage_outbox(settings: Settings, environ: Mapping[str, str]) -> DurableUsageOutbox:
+    """One router container's outbox: a unique drainer identity and the configured concurrency.
+
+    An unset concurrency is the built-in default; a malformed one fails the router boot (and so the
+    candidate's promotion) instead of silently draining at some other rate.
+    """
+    return DurableUsageOutbox(
+        settings,
+        worker_id=f"serving-{settings.deployment_id}-{os.getpid()}-{uuid.uuid4().hex}",
+        delivery_concurrency=delivery_concurrency_from_env(environ),
+    )
+
+
 def _settlement_lease_lost(response: httpx.Response) -> bool:
     try:
         body = response.json()
@@ -782,6 +874,27 @@ def _settlement_lease_lost(response: httpx.Response) -> bool:
 
 def _is_transient_rpc_error(exc: BaseException) -> bool:
     return isinstance(exc, UsageOutboxError) and is_transient_rpc_code(str(exc))
+
+
+def _raise_first_delivery_failure(inflight: set[asyncio.Task[None]]) -> None:
+    """Forget finished settlements; raise a non-transient failure first, else a transient one.
+
+    A non-transient failure is raised as soon as it is seen and leaves the remaining finished
+    tasks in ``inflight`` for the caller's final gather to collect.
+    """
+    transient: BaseException | None = None
+    for task in [task for task in inflight if task.done()]:
+        inflight.discard(task)
+        if task.cancelled():
+            continue
+        failure = task.exception()
+        if failure is None:
+            continue
+        if not _is_transient_rpc_error(failure):
+            raise failure
+        transient = transient or failure
+    if transient is not None:
+        raise transient
 
 
 def _generation_capture_result(data: Any) -> dict[str, Any]:
