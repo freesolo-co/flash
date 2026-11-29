@@ -1,6 +1,6 @@
 """Explicitly provisioned H100s: CPU proxies never launch or release their VMs.
 
-Ten Lambda H100 workers serve ``Qwen/Qwen3.5-9B-Base`` and two serve ``Qwen/Qwen3.8-27B``
+Ten Lambda H100 workers serve ``Qwen/Qwen3.5-9B-Base`` and one serves ``Qwen/Qwen3.8-27B``
 (``SLOT_MODELS``), one engine each. Every other hosted model, Qwen3.5-0.8B-Base included, is
 served by the on-demand Lambda pool with its Modal GPU fallback.
 
@@ -35,7 +35,7 @@ from .transport import WorkerTransport
 MODEL = "Qwen/Qwen3.5-9B-Base"
 SLOT_COUNT = 10  # 9B Base slots 1..10
 LARGE_MODEL = "Qwen/Qwen3.8-27B"
-LARGE_SLOTS = (11, 12)
+LARGE_SLOTS = (11,)  # one 27B slot since 2026-11-29 (was 11-12)
 SLOT_MODELS = {
     **dict.fromkeys(range(1, SLOT_COUNT + 1), MODEL),
     **dict.fromkeys(LARGE_SLOTS, LARGE_MODEL),
