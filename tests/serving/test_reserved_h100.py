@@ -1,4 +1,4 @@
-"""Reserved H100 fleet: 10 x Qwen3.5-9B-Base (exclusive) and 2 x Qwen3.8-27B (preferred, with
+"""Reserved H100 fleet: 10 x Qwen3.5-9B-Base (exclusive) and 1 x Qwen3.8-27B (preferred, with
 its on-demand pool as fallback); every other model uses the on-demand pool."""
 
 import asyncio
@@ -16,7 +16,7 @@ REV = "a" * 40
 TLS = {"cert": "C", "token": "T"}
 BASE = "Qwen/Qwen3.5-9B-Base"
 LARGE, DRAFTER = "Qwen/Qwen3.8-27B", "Qwen/Qwen3.5-0.8B-Base"  # preferred; never reserved
-ALL = range(1, 13)  # every declared slot
+ALL = range(1, 12)  # every declared slot
 
 
 def worker(slot, **extra):
@@ -52,7 +52,7 @@ class MemoryStore(dict):
 def test_slot_layout_is_ten_9b_base_slots_then_two_27b_slots():
     assert reserved.SLOT_COUNT == 10
     assert reserved.slots_for(BASE) == (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
-    assert reserved.slots_for(LARGE) == reserved.LARGE_SLOTS == (11, 12)
+    assert reserved.slots_for(LARGE) == reserved.LARGE_SLOTS == (11,)
     assert reserved.slots_for(DRAFTER) == ()
     assert reserved.MODELS == (BASE,)
     assert reserved.PREFERRED_MODELS == (LARGE,)
@@ -78,7 +78,7 @@ def test_the_reserved_model_places_on_a_single_h100_on_lambda():
 
 def test_parse_workers_requires_each_entry_to_name_its_slot_model():
     raw = json.dumps([worker(s) for s in ALL])
-    assert [w["slot"] for w in reserved.parse_workers(raw)] == list(range(1, 13))
+    assert [w["slot"] for w in reserved.parse_workers(raw)] == list(range(1, 12))
     for bad in (
         [worker(1, model=LARGE)],  # an entry for another model
         [{k: v for k, v in worker(6).items() if k != "model"}],  # model omitted
@@ -159,7 +159,6 @@ def test_watchdog_probes_each_worker_with_its_slot_model():
     assert seen == {
         **dict.fromkeys(range(1, 11), (BASE, BASE)),
         11: (LARGE, LARGE),
-        12: (LARGE, LARGE),
     }
     assert store[wd.CONFIGURED_KEY] == list(ALL)
 
@@ -309,17 +308,16 @@ def test_27b_routes_to_its_slots_only_while_configured_and_passing():
     # Never fails open: no published list, unconfigured, unprobed, failing or quarantined
     # slots all send 27B to its on-demand pool.
     for store in (
-        {11: ok, 12: ok},
-        {wd.CONFIGURED_KEY: [1, 2], 11: ok, 12: ok},
-        {wd.CONFIGURED_KEY: [11, 12]},
-        {wd.CONFIGURED_KEY: [11, 12], 11: once, 12: down},
+        {11: ok},
+        {wd.CONFIGURED_KEY: [1, 2], 11: ok},
+        {wd.CONFIGURED_KEY: [11]},
+        {wd.CONFIGURED_KEY: [11], 11: once},
+        {wd.CONFIGURED_KEY: [11], 11: down},
     ):
         assert asyncio.run(route(view(store))) == (None, [])
-    v = view({wd.CONFIGURED_KEY: [1, 11, 12], 1: ok, 11: ok, 12: down})
+    v = view({wd.CONFIGURED_KEY: [1, 11], 1: ok, 11: ok})
     assert asyncio.run(route(v, ckpt)) == (11, [11])
-    v = view({wd.CONFIGURED_KEY: [11, 12], 11: ok, 12: ok})
-    assert {asyncio.run(v.route(LARGE)) for _ in range(4)} == {11, 12}
-    assert sorted(asyncio.run(v.preferred_home(LARGE, ckpt))) == [11, 12]  # both are home
+    assert {asyncio.run(v.route(LARGE)) for _ in range(4)} == {11}  # the only 27B slot
     # 9B Base never routes to a 27B slot, and other models are never reserved.
     assert asyncio.run(v.route(DRAFTER)) is None
     v = view({wd.CONFIGURED_KEY: [1, 11], 1: down, 11: ok})
