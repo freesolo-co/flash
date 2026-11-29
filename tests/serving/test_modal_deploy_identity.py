@@ -371,7 +371,7 @@ def test_checkpoints_route_and_register_only_on_their_home_slots(monkeypatch):
     first_b = set(asyncio.run(picks(b, 30)))
     assert len(first_a) == len(first_b) == 1  # nothing in flight: never spills
     assert first_a < home_a
-    assert len(home_a) == wd.AFFINITY_SLOTS == 3
+    assert len(home_a) == wd.HOME_SLOTS == 3
     assert first_a != first_b
     assert set(asyncio.run(picks(served, 2 * len(slots)))) == slots
     assert set(asyncio.run(picks(None, 2 * len(slots)))) == slots

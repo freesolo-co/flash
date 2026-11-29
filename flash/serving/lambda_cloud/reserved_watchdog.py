@@ -22,8 +22,8 @@ own order across as many slots as it needs. Each engine therefore keeps a small 
 adapters loaded instead of swapping every deployed adapter through its 16 GPU/CPU LoRA slots.
 A quarantined slot only moves its own checkpoints. Base-model requests have no key and go to
 the least-loaded healthy slot. Load is this router's own in-flight generations per slot,
-logged every ``ROUTING_LOG_SECONDS``. Registration goes to the checkpoint's AFFINITY_SLOTS
-home slots (the first in its order); a slot it spills to loads the adapter on first use.
+logged every ``ROUTING_LOG_SECONDS``. Registration goes to the checkpoint's HOME_SLOTS home
+slots (the first of its order); a slot it spills to loads the adapter on first use.
 
 Preferred models (27B) never fail open: their requests and registrations go to a slot only
 while it is configured and its last probe passed, and otherwise to the model's on-demand pool.
@@ -57,9 +57,11 @@ RESTART_AFTER_UNHEALTHY_SECONDS = 10 * 60
 RESTART_COOLDOWN_SECONDS = 30 * 60
 ROUTER_CACHE_SECONDS = 15
 ROUTER_REFRESH_TIMEOUT_SECONDS = 1.0
-# Home slots per checkpoint (registration). 0 disables affinity: registration goes to every
-# usable slot and every request to the least-loaded one.
-AFFINITY_SLOTS = int(os.environ.get("FLASH_RESERVED_AFFINITY_SLOTS", "3"))
+# Slots a checkpoint is registered on (preloaded): the first HOME_SLOTS of its hash order, so its
+# idle-load slot and its first two spill slots already hold the adapter. Routing is not limited to
+# them: a busy checkpoint spills along its whole order and later slots load it on first use.
+# Each slot is home to about HOME_SLOTS / N of the deployed checkpoints.
+HOME_SLOTS = 3
 ROUTING_LOG_SECONDS = 60  # per-router routing summary window; idle windows log nothing
 
 
@@ -84,7 +86,7 @@ def affinity_order(key, slots):
 def home_slots(key, slots, usable, count=None):
     """The healthy home slots for ``key``: the first ``count`` of its hash order that are usable,
     else the next usable slots in that order. Never empty while ``usable`` is not."""
-    count = AFFINITY_SLOTS if count is None else count
+    count = HOME_SLOTS if count is None else count
     order = affinity_order(key, slots)
     usable = set(usable)
     home = [slot for slot in order[:count] if slot in usable]
@@ -450,10 +452,10 @@ class HealthView:
 
     async def home(self, model, record=None):
         """Slots that should hold ``record``'s checkpoint adapter; every usable slot for no
-        record, a base-model record, or with affinity off."""
+        record or a base-model record."""
         usable = await self.usable(model)
         key = affinity_key(record)
-        if key is None or AFFINITY_SLOTS <= 0:
+        if key is None:
             return usable
         return home_slots(key, self.slots_for(model), usable)
 
@@ -484,7 +486,7 @@ class HealthView:
     def _choose(self, model, record, usable):
         """(slot, spilled): bounded-load rendezvous for a checkpoint, least-loaded otherwise."""
         usable, key = set(usable), affinity_key(record)
-        if key is None or AFFINITY_SLOTS <= 0:
+        if key is None:
             ordered = [s for s in self.slots_for(model) if s in usable]
             return reserved_routing.least_loaded(ordered, self.loads, next(self._turn)), False
         order = [s for s in affinity_order(key, self.slots_for(model)) if s in usable]
@@ -558,7 +560,7 @@ class HealthView:
         """The healthy slots that should hold ``record``'s adapter; [] for the on-demand pool."""
         usable = await self.healthy(model)
         key = affinity_key(record)
-        if not usable or key is None or AFFINITY_SLOTS <= 0:
+        if not usable or key is None:
             return usable
         return home_slots(key, self.slots_for(model), usable)
 

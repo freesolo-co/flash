@@ -221,6 +221,20 @@ def test_a_hot_checkpoint_spills_along_its_order_and_cold_ones_stay(default_boun
     assert asyncio.run(v.route(BASE, cold)) == cold_first
 
 
+def test_two_hot_checkpoints_are_not_capped_at_their_home_slots(default_bound):
+    """Only two checkpoints deployed, both busy: each spills past its 3 home (registration)
+    slots, so together they use the whole fleet rather than at most 6 slots."""
+    v = view()
+    a, a_stack = _hold(v, BASE, ckpt("only-a/step-1"), 40)
+    b, b_stack = _hold(v, BASE, ckpt("only-b/step-1"), 40)
+    for key, held in (("org/only-a/step-1", a), ("org/only-b/step-1", b)):
+        assert len(set(held)) > wd.HOME_SLOTS
+        assert set(wd.home_slots(key, FLEET, FLEET)) < set(held)
+    assert set(a) | set(b) == set(FLEET)
+    a_stack.close()
+    b_stack.close()
+
+
 def test_base_model_requests_go_to_the_least_loaded_slot(default_bound):
     v = view()
     held, stack = _hold(v, BASE, ckpt("hot/step-1"), 4)  # 4 on the hot checkpoint's slot

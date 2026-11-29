@@ -264,9 +264,7 @@ def test_next_slot_keeps_a_checkpoint_on_its_first_slot(monkeypatch):
     # No key: least-loaded, ties rotated, so idle requests visit every slot.
     assert set(asyncio.run(picks(served_base, 2 * len(FLEET)))) == set(FLEET)
     assert asyncio.run(view.home(BASE, None)) == list(FLEET)
-    monkeypatch.setattr(wd, "AFFINITY_SLOTS", 0)  # off: least-loaded for everything
-    assert set(asyncio.run(picks(ckpt, 2 * len(FLEET)))) == set(FLEET)
-    assert asyncio.run(view.home(BASE, ckpt)) == list(FLEET)
+    assert not hasattr(wd, "AFFINITY_SLOTS")  # a constant now, no env var or off switch
 
 
 def test_27b_routes_to_its_slots_only_while_configured_and_passing():
