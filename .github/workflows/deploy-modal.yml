@@ -98,6 +98,8 @@ jobs:
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       DEEPINFER_PROXY_KEY: ${{ secrets.DEEPINFER_PROXY_KEY }}
       DEEPINFER_PROXY_SECRET: ${{ secrets.DEEPINFER_PROXY_SECRET }}
+      # Billing drainer concurrency per router (usage_outbox.py, 1..64). Unset/empty keeps the default 16.
+      FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY: ${{ vars.FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY }}
       # Branded prod serving domain. modal_app.py attaches a Modal custom_domain only when this is set
       # (empty => default *.modal.run url), so non-prod/fork/local workspaces stay deployable. This
       # domain is verified in the production Modal workspace, so prod keeps serving on serve.freesolo.co.
