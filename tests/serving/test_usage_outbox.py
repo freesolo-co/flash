@@ -23,6 +23,7 @@ from flash.serving.src.accounting.usage import (
 )
 from flash.serving.src.accounting.usage_facts import usage_facts
 from flash.serving.src.accounting.usage_outbox import (
+    DEFAULT_DELIVERY_CONCURRENCY,
     DurableUsageOutbox,
     FreesoloOrgTrafficPrincipal,
     OfflineUsageStore,
@@ -1504,9 +1505,9 @@ def test_startup_claim_recovers_expired_lease_and_delivers() -> None:
         delivered.set()
         return 200, [{"outbox_id": row["id"]}]
 
+    # start() recovers stale generations once; the worker claims without re-running recovery.
     client = _QueuedClient(
         [
-            (200, []),
             (200, []),
             (200, [row]),
             (
@@ -1521,8 +1522,8 @@ def test_startup_claim_recovers_expired_lease_and_delivers() -> None:
                 },
             ),
             acknowledge,
-            # the worker wakes itself after delivering a claimed batch, so it polls again before
-            # shutdown. an exhausted queue would surface as a non-transient background failure.
+            # the settled row wakes the worker, so it polls again before shutdown. an exhausted
+            # queue would surface as a non-transient background failure.
             (200, []),
             (200, []),
             (200, []),
@@ -1540,6 +1541,7 @@ def test_startup_claim_recovers_expired_lease_and_delivers() -> None:
     asyncio.run(run())
 
     assert client.calls[0][0].endswith("/rpc/recover_stale_serving_generations")
+    assert client.calls[1][0].endswith("/rpc/claim_serving_usage_batch")
     claim_url, claim = next(
         call for call in client.calls if call[0].endswith("/rpc/claim_serving_usage_batch")
     )
@@ -1562,9 +1564,7 @@ def test_slow_delivery_shutdown_releases_claim(release_response) -> None:
         await unblock.wait()
         return 200, {}
 
-    client = _QueuedClient(
-        [(200, []), (200, []), (200, [row]), blocked_settlement, release_response]
-    )
+    client = _QueuedClient([(200, []), (200, [row]), blocked_settlement, release_response])
     fixed_now = datetime(2026, 8, 24, 12, 0, tzinfo=UTC)
     outbox = DurableUsageOutbox(
         _outbox_settings(),
@@ -1586,7 +1586,13 @@ def test_slow_delivery_shutdown_releases_claim(release_response) -> None:
     claim_calls = [
         payload for url, payload in client.calls if url.endswith("/rpc/claim_serving_usage_batch")
     ]
-    assert claim_calls == [{"p_worker_id": "worker-1", "p_limit": 8, "p_lease_seconds": 60}]
+    assert claim_calls == [
+        {
+            "p_worker_id": "worker-1",
+            "p_limit": DEFAULT_DELIVERY_CONCURRENCY,
+            "p_lease_seconds": 60,
+        }
+    ]
     release_calls = [
         payload for url, payload in client.calls if url.endswith("/rpc/reschedule_serving_usage")
     ]
