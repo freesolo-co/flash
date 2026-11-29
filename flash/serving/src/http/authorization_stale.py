@@ -21,36 +21,28 @@ window, and only while the backend is failing.
 
 import asyncio
 import logging
-import math
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import Any
 
+# The window's configuration is stdlib-only so modal_app can parse it on the deploy runner.
+from flash.serving.src.http.authorization_stale_config import (
+    DEFAULT_STALE_IF_ERROR_SECONDS as DEFAULT_STALE_IF_ERROR_SECONDS,
+)
+from flash.serving.src.http.authorization_stale_config import (
+    MAX_STALE_IF_ERROR_SECONDS as MAX_STALE_IF_ERROR_SECONDS,
+)
+from flash.serving.src.http.authorization_stale_config import (
+    STALE_IF_ERROR_ENV as STALE_IF_ERROR_ENV,
+)
+from flash.serving.src.http.authorization_stale_config import (
+    stale_if_error_seconds as stale_if_error_seconds,
+)
 from flash.serving.src.http.authorization_transport import TransientAuthorizationError
 
 logger = logging.getLogger("flash.serving.src.http.authorization_transport")
 
-STALE_IF_ERROR_ENV = "FLASH_SERVING_AUTH_STALE_IF_ERROR_SECONDS"
-DEFAULT_STALE_IF_ERROR_SECONDS = 120.0
-MAX_STALE_IF_ERROR_SECONDS = 300.0
 DEFAULT_STALE_WAIT_SECONDS = 2.0
-
-
-def stale_if_error_seconds(environ: Mapping[str, str]) -> float:
-    """The configured window; empty keeps the default, 0 disables, anything invalid raises."""
-    raw = (environ.get(STALE_IF_ERROR_ENV) or "").strip()
-    if not raw:
-        return DEFAULT_STALE_IF_ERROR_SECONDS
-    try:
-        value = float(raw)
-    except ValueError:
-        value = math.nan
-    if not (math.isfinite(value) and 0 <= value <= MAX_STALE_IF_ERROR_SECONDS):
-        raise ValueError(
-            f"{STALE_IF_ERROR_ENV}={raw!r} is invalid: expected seconds in "
-            f"[0, {MAX_STALE_IF_ERROR_SECONDS:g}]"
-        )
-    return value
 
 
 class StaleIfError:

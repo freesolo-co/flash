@@ -22,7 +22,7 @@ from flash.serving.app.timeouts import (
     ROUTER_TIMEOUT_SECONDS,
     STARTUP_TIMEOUT_SECONDS,
 )
-from flash.serving.src.http.authorization_stale import (
+from flash.serving.src.http.authorization_stale_config import (
     stale_if_error_seconds as _stale_if_error_seconds,
 )
 

@@ -351,3 +351,40 @@ def test_invalid_window_setting_fails_boot(raw):
 
 def test_window_is_forwarded_to_the_router_secret(modal_app_module):
     assert "FLASH_SERVING_AUTH_STALE_IF_ERROR_SECONDS" in modal_app_module._RUNTIME_SECRET_NAMES
+
+
+def test_deploy_time_window_parser_does_not_import_fastapi() -> None:
+    """modal_app parses the window on the deploy runner, which installs only Modal, python-dotenv
+    and httpx (deploy-modal.yml "Install Modal client"): the parser must not pull in FastAPI."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    code = """
+import builtins
+import sys
+
+real_import = builtins.__import__
+
+
+def blocked_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if name == "fastapi" or name.startswith("fastapi."):
+        raise ModuleNotFoundError("fastapi is unavailable on the deploy runner")
+    return real_import(name, globals, locals, fromlist, level)
+
+
+builtins.__import__ = blocked_import
+from flash.serving.src.http.authorization_stale_config import stale_if_error_seconds
+
+assert stale_if_error_seconds({}) == 120.0
+assert "fastapi" not in sys.modules
+assert "flash.serving.src.http.authorization_transport" not in sys.modules
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
