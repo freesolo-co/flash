@@ -241,7 +241,7 @@ def test_deploy_decides_from_the_secret_lookup_and_bakes_the_decision(monkeypatc
         _assert_on_demand(module)
         return
     assert module._reserved_env == {"FLASH_RESERVED_H100_ACTIVE": "1"}
-    assert len(module.RESERVED_ENGINES) == 11  # 10 x 9B Base + 1 x 27B
+    assert len(module.RESERVED_ENGINES) == 8  # 8 x 9B Base, no 27B slot
     assert _reserved_secret_refs(module) == {reserved.SECRET_NAME}
     assert len(_watchdog_schedules(module)) == 1
 
@@ -266,7 +266,7 @@ def test_control_app_bakes_the_same_reserved_decision(monkeypatch):
 
 
 @pytest.mark.parametrize("environment", ["main", "", "dev"])
-def test_main_serves_9b_base_only_from_ten_reserved_slots(monkeypatch, environment):
+def test_main_serves_9b_base_only_from_eight_reserved_slots(monkeypatch, environment):
     _clear_deployment_environment(monkeypatch)
     module = _import_modal_app(monkeypatch, is_local=False, environment=environment)
     base = "Qwen/Qwen3.5-9B-Base"
@@ -277,15 +277,30 @@ def test_main_serves_9b_base_only_from_ten_reserved_slots(monkeypatch, environme
         return
     large = "Qwen/Qwen3.8-27B"
     engines = module.RESERVED_ENGINES
-    assert [cls.reserved_slot for cls in engines] == list(range(1, 12))
+    assert [cls.reserved_slot for cls in engines] == list(range(1, 9))
+    # No 27B reserved engine class is built.
     assert [cls.__name__ for cls in engines] == [
-        module.model_engine_name(base) + f"_ReservedH100{slot}" for slot in range(1, 11)
-    ] + [module.model_engine_name(large) + f"_ReservedH100{slot}" for slot in (11,)]
+        module.model_engine_name(base) + f"_ReservedH100{slot}" for slot in range(1, 9)
+    ]
     assert all(issubclass(cls, module.reserved.ReservedLambdaEngineProxy) for cls in engines)
     assert all(cls.pinned_gpu is None for cls in engines)
     assert base not in module.ENGINE_BY_MODEL
     assert base not in module.MODAL_FALLBACK_BY_MODEL
-    # 27B keeps its on-demand pool and Modal fallback behind its two slots.
+    # 27B is served by its on-demand pool and Modal fallback.
+    assert large in module.ENGINE_BY_MODEL
+    assert large in module.MODAL_FALLBACK_BY_MODEL
+
+
+def test_a_27b_slot_builds_its_reserved_engine_after_the_9b_slots(monkeypatch, reserved_27b_slot):
+    _clear_deployment_environment(monkeypatch)
+    module = _import_modal_app(monkeypatch, is_local=False, environment="main")
+    large = "Qwen/Qwen3.8-27B"
+    engines = module.RESERVED_ENGINES
+    assert [cls.reserved_slot for cls in engines] == list(range(1, reserved_27b_slot + 1))
+    assert engines[-1].__name__ == (
+        module.model_engine_name(large) + f"_ReservedH100{reserved_27b_slot}"
+    )
+    # 27B keeps its on-demand pool and Modal fallback behind its slot.
     assert large in module.ENGINE_BY_MODEL
     assert large in module.MODAL_FALLBACK_BY_MODEL
 
@@ -311,7 +326,7 @@ def test_reserved_requests_rotate_over_the_9b_base_slots(monkeypatch):
     monkeypatch.setattr(
         module,
         "RESERVED_ENGINES",
-        tuple(lambda *, base_model, slot=i + 1: (slot, base_model) for i in range(12)),
+        tuple(lambda *, base_model, slot=i + 1: (slot, base_model) for i in range(10)),
     )
     pool._reserved_health = module.reserved_watchdog.HealthView(
         SimpleNamespace(get=AsyncMock(return_value=None)), module.reserved.SLOT_MODELS
@@ -320,7 +335,7 @@ def test_reserved_requests_rotate_over_the_9b_base_slots(monkeypatch):
     async def picks(model, n):
         return [(await pool._engine_for(model))[0] for _ in range(n)]
 
-    assert asyncio.run(picks("Qwen/Qwen3.5-9B-Base", 12)) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 1, 2]
+    assert asyncio.run(picks("Qwen/Qwen3.5-9B-Base", 10)) == [1, 2, 3, 4, 5, 6, 7, 8, 1, 2]
     pool._provider_selection.choose.assert_not_awaited()
 
 
@@ -432,35 +447,37 @@ def _preferred_pool(module, monkeypatch, store):
     return pool, calls, fail
 
 
-def test_27b_uses_its_healthy_slot_and_falls_back_to_the_on_demand_pool(monkeypatch):
+def test_27b_uses_its_healthy_slot_and_falls_back_to_the_on_demand_pool(
+    monkeypatch, reserved_27b_slot
+):
     from types import SimpleNamespace
 
     _clear_deployment_environment(monkeypatch)
     module = _import_modal_app(monkeypatch, is_local=False, environment="main")
-    large = module.reserved.LARGE_MODEL
+    large, big = module.reserved.LARGE_MODEL, reserved_27b_slot
     ok, down = (module.reserved_watchdog.SlotState(healthy=h).dump() for h in (True, False))
-    store = {module.reserved_watchdog.CONFIGURED_KEY: [1, 11], 11: ok}
+    store = {module.reserved_watchdog.CONFIGURED_KEY: [1, big], big: ok}
     pool, calls, fail = _preferred_pool(module, monkeypatch, store)
     ckpt = SimpleNamespace(org_id="org", model_id="flash-27b/step-5", serve_base_model=False)
 
     async def tags(n=4):
         return {(await pool._engine_for(large, ckpt)).tag for _ in range(n)}
 
-    assert asyncio.run(tags()) == {11}
+    assert asyncio.run(tags()) == {big}
     pool._provider_selection.choose.assert_not_awaited()
     asyncio.run(pool.register(large, ckpt))
-    assert calls == [("register", 11)]
-    fail.add(11)  # the slot fails the registration: the on-demand pool still gets it
+    assert calls == [("register", big)]
+    fail.add(big)  # the slot fails the registration: the on-demand pool still gets it
     asyncio.run(pool.register(large, ckpt))
-    assert calls[1:] == [("register", 11), ("register", "lambda")]
+    assert calls[1:] == [("register", big), ("register", "lambda")]
     calls.clear()
     # unregister clears every configured 27B slot, healthy or not, then both on-demand pools
     asyncio.run(pool.unregister(large, "org", "flash-27b/step-5"))
     assert sorted(map(str, calls)) == sorted(
-        map(str, [("unregister", t) for t in (11, "lambda", "modal")])
+        map(str, [("unregister", t) for t in (big, "lambda", "modal")])
     )
 
-    store[11] = down  # quarantined: routing returns to the on-demand pool
+    store[big] = down  # quarantined: routing returns to the on-demand pool
     pool._reserved_health._expires = 0
     assert asyncio.run(tags()) == {"lambda"}
     calls.clear()
@@ -468,24 +485,33 @@ def test_27b_uses_its_healthy_slot_and_falls_back_to_the_on_demand_pool(monkeypa
     assert calls == [("register", "lambda")]
 
 
-def test_27b_without_its_slots_in_the_secret_never_touches_a_reserved_engine(monkeypatch):
+@pytest.mark.parametrize("with_27b_slot", [True, False])
+def test_27b_without_its_slots_in_the_secret_never_touches_a_reserved_engine(
+    monkeypatch, request, with_27b_slot
+):
+    """With a declared 27B slot the secret may not hold it yet; in the real layout there is
+    none, and a store still listing the retired slot 11 must not matter either."""
+    if with_27b_slot:
+        request.getfixturevalue("reserved_27b_slot")
     _clear_deployment_environment(monkeypatch)
     module = _import_modal_app(monkeypatch, is_local=False, environment="main")
     large = module.reserved.LARGE_MODEL
     ok = module.reserved_watchdog.SlotState().dump()
-    # The secret holds only 9B Base workers, as it does before 27B is acquired.
+    nine_b = list(range(1, 9))
+    # The secret holds only 9B Base workers (plus the retired slot 11 without a 27B slot).
+    listed = nine_b if with_27b_slot else [*nine_b, 11]
     store = {
-        module.reserved_watchdog.CONFIGURED_KEY: list(range(1, 11)),
-        **dict.fromkeys(range(1, 11), ok),
+        module.reserved_watchdog.CONFIGURED_KEY: listed,
+        **dict.fromkeys(listed, ok),
     }
     pool, calls, _ = _preferred_pool(module, monkeypatch, store)
     assert asyncio.run(pool._engine_for(large)).tag == "lambda"
     asyncio.run(pool.register(large, None))
     asyncio.run(pool.unregister(large, "org", "m"))
     assert all(tag in {"lambda", "modal"} for _, tag in calls)
-    # 9B Base keeps its own ten slots.
-    assert {asyncio.run(pool._engine_for(module.reserved.MODEL)).tag for _ in range(20)} == set(
-        range(1, 11)
+    # 9B Base keeps its own eight slots.
+    assert {asyncio.run(pool._engine_for(module.reserved.MODEL)).tag for _ in range(16)} == set(
+        nine_b
     )
 
 

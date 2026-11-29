@@ -503,8 +503,9 @@ def _configured_engine(model, provider, suffix=""):
     )
 
 
-# In main, once its workers secret exists, 9B Base is served only by reserved H100 slots; 27B
-# prefers its slots and keeps these on-demand engines for whenever none is healthy.
+# In main, once its workers secret exists, 9B Base is served only by reserved H100 slots. A model
+# with preferred slots (reserved.PREFERRED_MODELS; none since 2026-11-29) keeps these on-demand
+# engines for whenever none of its slots is healthy; every other model uses only them.
 ENGINE_BY_MODEL: dict[str, Any] = {
     bm: _configured_engine(bm, "lambda")
     for bm in base_models()

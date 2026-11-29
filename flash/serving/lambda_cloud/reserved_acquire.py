@@ -14,8 +14,9 @@ secret and redeploys (docs/reserved-h100-serving.md), which is what switches res
 on, so 9B Base keeps its on-demand pool until every acquired worker has qualified.
 
 Nothing here terminates an instance or touches the secret's slots. Set ``TARGET_KEY`` to ``[]``
-in the Dict to stop acquiring. Without ``TARGET_KEY`` only the 9B Base slots are acquired; the
-27B slots (``reserved.LARGE_SLOTS``) are bought only once an operator lists them there.
+in the Dict to stop acquiring. Without ``TARGET_KEY`` only the 9B Base slots are acquired; 27B
+slots (``reserved.LARGE_SLOTS``, none declared since 2026-11-29) are bought only once an operator
+lists them there. Listed slots that are not declared are ignored.
 
 Each model's instances carry their own name prefix and tags (``CAMPAIGNS``), and every record
 names its model, so a slot renumbered to another model never adopts the old model's instance.
