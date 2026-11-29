@@ -632,6 +632,10 @@ def test_lora_engine_health_reports_served_model_and_baked_config(modal_app_modu
         "prompt_token_cache_size": 2048,
         "prompt_token_cache_entries": 1,
         "max_model_len": 262144,
+        "max_loras": 16,
+        "max_cpu_loras": 256,  # the 9B instruct has no override: the global default
+        "max_lora_rank": 128,
+        "engine_stats": None,  # this test engine was never built
     }
 
 

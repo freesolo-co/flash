@@ -115,9 +115,9 @@ def _install_vllm_stub() -> None:
 
     class AsyncLLMEngine:
         @staticmethod
-        def from_engine_args(engine_args: Any) -> Any:
+        def from_engine_args(engine_args: Any, stat_loggers: Any = None) -> Any:
             # tests that need a live-ish engine monkeypatch this; default returns a do-nothing stub.
-            return types.SimpleNamespace(engine_args=engine_args)
+            return types.SimpleNamespace(engine_args=engine_args, stat_loggers=stat_loggers)
 
         async def generate(
             self,

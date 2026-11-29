@@ -115,7 +115,14 @@ class _LoraEngineImpl(TextPromptTokenizer):
         self.reasoning_parser = kwargs.get("reasoning_parser")
         self.__dict__.pop("_reasoning_usage_token_ids", None)
         self.tool_parser = tool_parser_for(self.base_model)
-        self.engine = AsyncLLMEngine.from_engine_args(AsyncEngineArgs(**kwargs))
+        from flash.serving.src.engine.engine_stats import EngineStats
+
+        # vLLM's own loggers stay off (DISABLE_LOG_STATS); this one only keeps the latest
+        # scheduler stats for /health (KV-cache use, queue, prefix cache, preemptions).
+        self.engine_stats = EngineStats()
+        self.engine = AsyncLLMEngine.from_engine_args(
+            AsyncEngineArgs(**kwargs), stat_loggers=[self.engine_stats.factory]
+        )
         from flash.serving.src.engine.warmup import warmup
 
         await warmup(self.engine, self.tokenizer, int(kwargs.get("max_num_seqs", 8)))
@@ -769,4 +776,12 @@ class _LoraEngineImpl(TextPromptTokenizer):
             # a per-model override (including the native Qwen 256k window) must be reflected here, or
             # health/monitoring misreports the limit vLLM actually serves.
             "max_model_len": _ov.get("max_model_len", cfg.MAX_MODEL_LEN),
+            # The LoRA caps this engine was built with, so a re-bootstrap can be verified.
+            "max_loras": _ov.get("max_loras", cfg.MAX_LORAS),
+            "max_cpu_loras": _ov.get("max_cpu_loras", cfg.MAX_CPU_LORAS),
+            "max_lora_rank": _ov.get("max_lora_rank", cfg.MAX_LORA_RANK),
+            # Latest vLLM scheduler stats (engine_stats.py); None before the engine is built.
+            "engine_stats": (
+                stats.snapshot() if (stats := getattr(self, "engine_stats", None)) else None
+            ),
         }
