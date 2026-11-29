@@ -469,6 +469,9 @@ def test_expired_key_is_evicted_before_reauthorization(modal_app_module, monkeyp
 
     from fastapi import HTTPException
 
+    # Without stale-if-error (covered in test_authorization_stale.py) an expired entry is gone.
+    monkeypatch.setattr(modal_app_module, "_AUTH_STALE_IF_ERROR_SECONDS", 0.0)
+
     _counting_client(
         monkeypatch,
         lambda n: _FakeResp(200, {"orgId": "org-1"}) if n == 1 else _FakeResp(500, {}),
@@ -698,6 +701,10 @@ def test_transient_refresh_retains_only_unexpired_approval(modal_app_module, mon
     from fastapi import HTTPException
 
     from flash.serving.src.http import authorization_transport
+
+    # The fresh cache alone never serves past its TTL; the bounded stale-if-error window on top of
+    # it is covered in test_authorization_stale.py.
+    monkeypatch.setattr(modal_app_module, "_AUTH_STALE_IF_ERROR_SECONDS", 0.0)
 
     monkeypatch.setattr(authorization_transport.random, "uniform", lambda *_: 0)
     calls = _counting_client(

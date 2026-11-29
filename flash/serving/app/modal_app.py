@@ -22,6 +22,9 @@ from flash.serving.app.timeouts import (
     ROUTER_TIMEOUT_SECONDS,
     STARTUP_TIMEOUT_SECONDS,
 )
+from flash.serving.src.http.authorization_stale import (
+    stale_if_error_seconds as _stale_if_error_seconds,
+)
 
 if TYPE_CHECKING:
     from flash.serving.src.accounting.usage import AuthorizedTraffic
@@ -173,6 +176,8 @@ _RUNTIME_SECRET_NAMES = (
     "DEEPINFER_PROXY_SECRET",
     # credentials and wiring, plus the billing drainer's concurrency override (usage_outbox.py).
     "FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY",
+    # router stale-if-error window for authorization (authorization_stale.py).
+    "FLASH_SERVING_AUTH_STALE_IF_ERROR_SECONDS",
     # reserved H100 routing load bound (reserved_routing.py, validated at import).
     "FLASH_RESERVED_LOAD_EPSILON",
     "FLASH_RESERVED_LOAD_FLOOR",
@@ -730,6 +735,9 @@ def _build_usage_outbox(settings: Any) -> Any:
 _AUTH_CACHE_TTL_SECONDS = 60.0
 _AUTH_CACHE_REFRESH_SECONDS = 10.0
 _AUTH_CACHE_MAX_ENTRIES = 4096
+# Recent approvals survive transient backend failures this long (authorization_stale.py); an
+# invalid FLASH_SERVING_AUTH_STALE_IF_ERROR_SECONDS fails the deploy and router boot.
+_AUTH_STALE_IF_ERROR_SECONDS = _stale_if_error_seconds(os.environ)
 
 
 def _build_chat_authorizer(settings: Any) -> Any:
@@ -746,8 +754,8 @@ def _build_chat_authorizer(settings: Any) -> Any:
     Successful base-model authorizations are cached per API-key digest and model ID for
     ``_AUTH_CACHE_TTL_SECONDS`` and concurrent identical lookups are coalesced into a single backend
     call, so an eval's many same-key requests don't stampede the backend auth path into transient
-    5xx failures. Any backend 5xx maps to a retryable 503 (never a 502) so it isn't read as a
-    permanent upstream error.
+    5xx failures. A backend 5xx maps to a retryable 503 (never a permanent-looking 502), unless a
+    recent approval for the same key may be served stale (``authorization_stale``).
     """
     base = (settings.backend_url or "").rstrip("/")
     key = settings.internal_key
@@ -760,6 +768,7 @@ def _build_chat_authorizer(settings: Any) -> Any:
 
     import httpx
 
+    from flash.serving.src.http.authorization_stale import StaleIfError
     from flash.serving.src.http.authorization_transport import (
         TransientAuthorizationError,
         post_authorization,
@@ -773,12 +782,11 @@ def _build_chat_authorizer(settings: Any) -> Any:
     # In-flight single-flight tasks so concurrent identical misses share ONE backend call.
     _inflight: dict[tuple[str, str, str], asyncio.Task[AuthorizedTraffic]] = {}
     _refresh_after: dict[tuple[str, str, str], float] = {}
+    stale = StaleIfError(_AUTH_STALE_IF_ERROR_SECONDS, max_entries=_AUTH_CACHE_MAX_ENTRIES)
 
-    async def _authorize_backend(
-        api_key: str, model_id: str, scope: "dict[str, str]"
-    ) -> "AuthorizedTraffic":
+    async def _authorize_backend(api_key, model_id, scope, on_transient) -> "AuthorizedTraffic":
         resp = await post_authorization(
-            _client, url, api_key=api_key, model_id=model_id, scope=scope
+            _client, url, api_key=api_key, model_id=model_id, scope=scope, on_transient=on_transient
         )
         return _authorize_response(resp, model_id, require_api_key_id=api_key.startswith("fslo_"))
 
@@ -795,8 +803,9 @@ def _build_chat_authorizer(settings: Any) -> Any:
     async def _authorize_and_cache(
         ck: tuple[str, str, str], api_key: str, model_id: str, scope: "dict[str, str]"
     ) -> "AuthorizedTraffic":
+        on_transient = stale.on_transient(ck)
         try:
-            authorization = await _authorize_backend(api_key, model_id, scope)
+            authorization = await _authorize_backend(api_key, model_id, scope, on_transient)
         except TransientAuthorizationError:
             # Keep the original approval only until its existing expiry; never renew it on error.
             cached = _cache.get(ck)
@@ -810,22 +819,28 @@ def _build_chat_authorizer(settings: Any) -> Any:
         except BaseException:
             _cache.pop(ck, None)
             _refresh_after.pop(ck, None)
+            stale.deny(ck)  # a denial or malformed answer: nothing stale may outlive it
             raise
         finally:
             # Drop the single-flight slot regardless of outcome so a failed lookup re-checks next
             # time (failures are never cached) and a success can be re-driven once the cache expires.
             _inflight.pop(ck, None)
+            stale.end(ck, on_transient)
         now = time.monotonic()
         # Cache the ALLOW only — reached iff _authorize_backend did not raise above.
         _refresh_after.pop(ck, None)
+        fresh_until = now
         if parse_checkpoint_ref(model_id) is None:
-            _cache[ck] = (now + _AUTH_CACHE_TTL_SECONDS, authorization)
+            fresh_until = now + _AUTH_CACHE_TTL_SECONDS
+            _cache[ck] = (fresh_until, authorization)
             _prune(now)
+        stale.approve(ck, fresh_until, authorization)
         return authorization
 
     def refresh(ck, api_key, model_id, scope):
         task = _inflight.get(ck)
         if task is None:
+            stale.begin(ck)
             task = asyncio.ensure_future(_authorize_and_cache(ck, api_key, model_id, scope))
             task.add_done_callback(lambda t: t.cancelled() or t.exception())
             _inflight[ck] = task
@@ -848,8 +863,9 @@ def _build_chat_authorizer(settings: Any) -> Any:
         ).hexdigest()
         ck = (hashlib.sha256(api_key.encode("utf-8")).hexdigest(), model_id, scope_digest)
         if parse_checkpoint_ref(model_id) is not None:
-            # Coalesce simultaneous generation checks only; never reuse a completed approval.
-            return await asyncio.shield(refresh(ck, api_key, model_id, scope))
+            # Coalesce simultaneous generation checks only; reuse a completed approval only
+            # while the backend cannot answer (stale-if-error).
+            return await stale.await_lookup(ck, refresh(ck, api_key, model_id, scope))
         cached = _cache.get(ck)
         now = time.monotonic()
         if cached is not None:
@@ -863,7 +879,7 @@ def _build_chat_authorizer(settings: Any) -> Any:
                 return cached[1]
             _cache.pop(ck, None)
             _refresh_after.pop(ck, None)
-        return await asyncio.shield(refresh(ck, api_key, model_id, scope))
+        return await stale.await_lookup(ck, refresh(ck, api_key, model_id, scope))
 
     async def close():
         tasks = list(_inflight.values())

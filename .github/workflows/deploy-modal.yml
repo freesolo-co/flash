@@ -100,6 +100,9 @@ jobs:
       DEEPINFER_PROXY_SECRET: ${{ secrets.DEEPINFER_PROXY_SECRET }}
       # Billing drainer concurrency per router (usage_outbox.py, 1..64). Unset/empty keeps the default 16.
       FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY: ${{ vars.FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY }}
+      # Router stale-if-error window for authorization (authorization_transport.py, 0..300 s, 0 = off).
+      # Unset/empty keeps the default 120; an invalid value fails the deploy and router boot.
+      FLASH_SERVING_AUTH_STALE_IF_ERROR_SECONDS: ${{ vars.FLASH_SERVING_AUTH_STALE_IF_ERROR_SECONDS }}
       # Reserved H100 routing load bound (reserved_routing.py). Unset/empty keeps the defaults
       # (epsilon 0.1, floor 4); an invalid value fails the deploy and router boot.
       FLASH_RESERVED_LOAD_EPSILON: ${{ vars.FLASH_RESERVED_LOAD_EPSILON }}
