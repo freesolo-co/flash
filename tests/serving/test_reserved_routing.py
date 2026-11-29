@@ -189,7 +189,7 @@ def _adapter_copies(v, n_checkpoints, concurrent):
 
 
 def test_small_bursts_keep_adapter_copies_bounded(default_bound, monkeypatch):
-    """20 checkpoints with 3 concurrent requests each (60 in flight on 10 slots). With the
+    """20 checkpoints with 3 concurrent requests each (60 in flight on the 8-slot fleet). With the
     floor most bursts share one slot; without it nearly every request loads its own copy."""
     copies, per_slot = _adapter_copies(view(), 20, 3)
     assert copies <= 40
@@ -205,9 +205,9 @@ def test_a_hot_checkpoint_spills_along_its_order_and_cold_ones_stay(default_boun
     order = wd.affinity_order("org/hot/step-1", FLEET)
     held, stack = _hold(v, BASE, hot, 60)
     per_slot = {s: held.count(s) for s in set(held)}
-    # 60 in flight over 10 slots: bound ceil(1.1 * 61 / 10) = 7 -> spread over 9+ slots,
-    # filled in the checkpoint's own hash order, none over the bound.
-    assert len(per_slot) >= 9
+    # 60 in flight over the fleet: bound ceil(1.1 * 61 / N) -> spread over all but at most one
+    # slot, filled in the checkpoint's own hash order, none over the bound.
+    assert len(per_slot) >= len(FLEET) - 1
     assert max(per_slot.values()) <= math.ceil(1.1 * 60 / len(FLEET))
     assert held[: rr.LOAD_FLOOR] == [order[0]] * rr.LOAD_FLOOR
     assert held[rr.LOAD_FLOOR] == order[1]  # the spill goes to the next slot in its order
@@ -240,7 +240,7 @@ def test_base_model_requests_go_to_the_least_loaded_slot(default_bound):
     held, stack = _hold(v, BASE, ckpt("hot/step-1"), 4)  # 4 on the hot checkpoint's slot
     assert len(set(held)) == 1
     hot_slot = held[0]
-    base, base_stack = _hold(v, BASE, None, 36)  # 40 in flight in total
+    base, base_stack = _hold(v, BASE, None, 4 * len(FLEET) - 4)  # 4 per slot in total
     counts = {s: base.count(s) + held.count(s) for s in FLEET}
     assert set(counts.values()) == {4}  # perfectly even, the hot slot got no base requests
     assert hot_slot not in base
@@ -265,13 +265,15 @@ def test_routing_skips_quarantined_slots_and_fails_open(default_bound):
     assert asyncio.run(every.route(BASE)) in FLEET
 
 
-def test_routing_keeps_the_27b_preferred_slot_semantics(default_bound):
+def test_routing_keeps_the_27b_preferred_slot_semantics(default_bound, reserved_27b_slot):
+    # Production declares no 27B slot; the fixture adds one so the preferred path stays covered.
+    slot = reserved_27b_slot
     ok, down = wd.SlotState().dump(), wd.SlotState(healthy=False, failures=2).dump()
     record = ckpt("flash-27b/step-5")
-    v = view({11: ok}, configured=[*FLEET, 11])
-    assert asyncio.run(v.route(LARGE, record)) == 11
-    assert asyncio.run(v.route(LARGE)) == 11
-    v = view({11: down}, configured=[*FLEET, 11])
+    v = view({slot: ok}, configured=[*FLEET, slot])
+    assert asyncio.run(v.route(LARGE, record)) == slot
+    assert asyncio.run(v.route(LARGE)) == slot
+    v = view({slot: down}, configured=[*FLEET, slot])
     assert asyncio.run(v.route(LARGE, record)) is None  # its on-demand pool, never fail open
 
 
