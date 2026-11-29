@@ -52,6 +52,36 @@ def _is_canary(body):
     return True
 
 
+def _engine_unfinished(engine):
+    """Requests the vLLM engine has not finished (queued or running); None if unavailable."""
+    try:
+        return int(engine.engine.output_processor.get_num_unfinished_requests())
+    except Exception:  # a diagnostic only: never fail /health over it
+        return None
+
+
+def _load(engine, active, waiting, capacity):
+    """Admission load for routing observability: admitted to the engine, queued for admission,
+    their sum, and the admission capacity, each counting the canary lane's one sequence too;
+    plus vLLM's unfinished requests."""
+    return {
+        "running": len(active),
+        "waiting": waiting[0],
+        "in_flight": len(active) + waiting[0],
+        "capacity": capacity,
+        "engine_unfinished": _engine_unfinished(engine),
+    }
+
+
+async def _acquire(lane, waiting):
+    """Acquire an admission slot, counted in ``waiting[0]`` until admitted, cancelled or failed."""
+    waiting[0] += 1
+    try:
+        await lane.acquire()
+    finally:
+        waiting[0] -= 1
+
+
 def create_app(engine, token):
     if not token:
         raise ValueError("worker bearer token is required")
@@ -61,6 +91,7 @@ def create_app(engine, token):
     slots = asyncio.Semaphore(max(1, max_num_seqs - 1))
     canary_slots = asyncio.Semaphore(1)
     active = set()
+    waiting = [0]  # generations queued for an admission slot
     leases = GenerationLeases(
         2 * int(engine_overrides_for(engine.base_model).get("max_num_seqs", 64))
     )
@@ -98,6 +129,7 @@ def create_app(engine, token):
             "deployment_sha": os.environ.get("FREESOLO_DEPLOYMENT_SHA", ""),
             # The watchdog judges a canary timeout as a hang only on workers with this lane.
             "canary_lane": True,
+            **_load(engine, active, waiting, max(1, max_num_seqs - 1) + 1),
         }
 
     @app.post("/register")
@@ -130,7 +162,9 @@ def create_app(engine, token):
         generation_id = body.get("generation_id")
         if not isinstance(generation_id, str) or not generation_id:
             raise ValueError("generation id is required")
-        async with canary_slots if _is_canary(body) else slots:
+        lane = canary_slots if _is_canary(body) else slots
+        await _acquire(lane, waiting)
+        try:
             if generation_id in active:
                 raise ValueError("generation id is already running")
             await leases.check(generation_id)
@@ -151,6 +185,8 @@ def create_app(engine, token):
                 await asyncio.gather(watcher, return_exceptions=True)
                 active.discard(generation_id)
                 leases.finish(generation_id)
+        finally:
+            lane.release()
 
     @app.post("/generate")
     async def generate(request: Request):

@@ -340,8 +340,8 @@ def test_reserved_requests_rotate_over_the_9b_base_slots(monkeypatch):
 
 
 def test_checkpoints_route_and_register_only_on_their_home_slots(monkeypatch):
-    """A checkpoint's requests and registration stay on its 3 home slots; base-model requests
-    spread over every slot; unregister still clears every slot."""
+    """Idle, a checkpoint's requests stay on its first home slot and its registration goes to
+    its 3 home slots; base-model requests spread over every slot; unregister clears every slot."""
     from types import SimpleNamespace
 
     _clear_deployment_environment(monkeypatch)
@@ -380,10 +380,14 @@ def test_checkpoints_route_and_register_only_on_their_home_slots(monkeypatch):
     async def picks(record, n):
         return [(await pool._engine_for(base, record)).slot for _ in range(n)]
 
-    home_a = set(asyncio.run(picks(a, 30)))
-    home_b = set(asyncio.run(picks(b, 30)))
-    assert len(home_a) == len(home_b) == module.reserved_watchdog.AFFINITY_SLOTS == 3
-    assert home_a != home_b
+    wd = module.reserved_watchdog
+    home_a = set(wd.home_slots("org/flash-1/step-10", tuple(sorted(slots)), sorted(slots)))
+    first_a = set(asyncio.run(picks(a, 30)))
+    first_b = set(asyncio.run(picks(b, 30)))
+    assert len(first_a) == len(first_b) == 1  # nothing in flight: never spills
+    assert first_a < home_a
+    assert len(home_a) == wd.HOME_SLOTS == 3
+    assert first_a != first_b
     assert set(asyncio.run(picks(served, 2 * len(slots)))) == slots
     assert set(asyncio.run(picks(None, 2 * len(slots)))) == slots
 
@@ -509,3 +513,68 @@ def test_27b_without_its_slots_in_the_secret_never_touches_a_reserved_engine(
     assert {asyncio.run(pool._engine_for(module.reserved.MODEL)).tag for _ in range(16)} == set(
         nine_b
     )
+
+
+def test_reserved_generations_count_in_flight_and_always_release(monkeypatch):
+    """The router's per-slot in-flight count covers each generation and stream, and drops back
+    on a worker error and on a stream the client abandons."""
+    from types import SimpleNamespace
+
+    from flash.serving.src.io import cache_namespace
+    from flash.serving.src.stream_channel import client as stream_client
+
+    _clear_deployment_environment(monkeypatch)
+    module = _import_modal_app(monkeypatch, is_local=False, environment="main")
+    monkeypatch.setattr(cache_namespace, "internal_generation_payload", lambda payload: {})
+    seen = []
+
+    class Engine:
+        def __init__(self, slot):
+            async def generate(*args):
+                seen.append(pool._reserved_health.loads.snapshot())
+                raise RuntimeError("worker failed")
+
+            self.generate = SimpleNamespace(remote=SimpleNamespace(aio=generate))
+            self.stream_generate_call = object()
+
+    class Channel:
+        def __init__(self, **kwargs):
+            self.closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            seen.append(pool._reserved_health.loads.snapshot())
+            return {"type": "delta"}
+
+        async def aclose(self):
+            self.closed = True
+
+    monkeypatch.setattr(stream_client, "CancellableStreamChannel", Channel)
+    monkeypatch.setattr(
+        module,
+        "RESERVED_ENGINES",
+        tuple(lambda *, base_model, slot=s: Engine(slot) for s in module.reserved.SLOT_MODELS),
+    )
+    pool = module._ModalEnginePool.__new__(module._ModalEnginePool)
+    pool._provider_selection = SimpleNamespace(choose=AsyncMock())
+    pool._record_payload = lambda record: {}
+    pool._reserved_health = module.reserved_watchdog.HealthView(
+        SimpleNamespace(get=AsyncMock(return_value=None)), module.reserved.SLOT_MODELS
+    )
+    base = "Qwen/Qwen3.5-9B-Base"
+    payload = SimpleNamespace(generation_id="g1")
+    with pytest.raises(RuntimeError, match="worker failed"):
+        asyncio.run(pool.generate(base, payload, None))
+    assert seen == [{1: 1}]
+    assert pool._reserved_health.loads.snapshot() == {}
+
+    async def abandon():
+        stream = pool.stream_generate(base, payload, None)
+        await stream.__anext__()
+        await stream.aclose()  # client disconnect
+
+    asyncio.run(abandon())
+    assert seen[-1] == {2: 1}  # least-loaded, tie rotated to slot 2, counted while streaming
+    assert pool._reserved_health.loads.snapshot() == {}

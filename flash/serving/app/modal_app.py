@@ -118,38 +118,11 @@ HOSTING_CACHE_MOUNT = "/vol/hosting-cache"
 # doesn't; there is nothing to tune at deploy time. Every value is the proven default. (The wiring
 # below — HF/internal key, backend + Supabase URLs — stays env-configured because it is per-deploy
 # credentials, not tuning.)
-# Hosted models use their qualified GPU tier from the catalog. The slowest measured
-# cold boot is 1821s (27b); retain
-# its 2100s idle window so warm replicas survive normal gaps between requests.
-SCALEDOWN_WINDOW_SECONDS_BY_GPU: dict[str, int] = {
-    "L4": 2100,
-    "L40S": 2100,
-    "H100": 2100,
-    "H200": 2100,
-    "A10G": 2100,
-    "A100-80GB": 2100,
-}
-# The tiers this app is allowed to run an engine on. `gpu` in the serving catalog is a plain string,
-# so a typo ("b200", "B2OO") or an unvalidated new card used to fall through `dict.get` to a default
-# window and deploy anyway, at that card's real hourly rate. Membership here is the one gate.
-SUPPORTED_GPUS: frozenset[str] = frozenset(SCALEDOWN_WINDOW_SECONDS_BY_GPU)
-
-
-def scaledown_window_for(gpu: str) -> int:
-    """Idle seconds before ``gpu``'s engine containers scale down (see the table above).
-
-    Raises ``ValueError`` for a tier this app has no window for, rather than silently applying a
-    default to an unrecognized card.
-    """
-    try:
-        return SCALEDOWN_WINDOW_SECONDS_BY_GPU[gpu]
-    except KeyError:
-        supported = ", ".join(sorted(SUPPORTED_GPUS))
-        raise ValueError(
-            f"Unsupported serving GPU tier {gpu!r}; supported tiers: {supported}. "
-            "Add the tier to SCALEDOWN_WINDOW_SECONDS_BY_GPU with its measured cold-boot window."
-        ) from None
-
+from flash.serving.app.gpu_tiers import (  # noqa: E402, F401  (re-exported)
+    SCALEDOWN_WINDOW_SECONDS_BY_GPU,
+    SUPPORTED_GPUS,
+    scaledown_window_for,
+)
 
 # A spare GPU per active model doubles the allocation for lightly loaded pools, then
 # remains billable through the 35-minute idle window. Scale GPUs from actual demand;
@@ -200,6 +173,9 @@ _RUNTIME_SECRET_NAMES = (
     "DEEPINFER_PROXY_SECRET",
     # credentials and wiring, plus the billing drainer's concurrency override (usage_outbox.py).
     "FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY",
+    # reserved H100 routing load bound (reserved_routing.py, validated at import).
+    "FLASH_RESERVED_LOAD_EPSILON",
+    "FLASH_RESERVED_LOAD_FLOOR",
 )
 
 
@@ -590,15 +566,19 @@ class _ModalEnginePool:
         await reserved_watchdog.each_slot(RESERVED_ENGINES, model, slots, label, call)
 
     async def _engine_for(self, model, record=None, *, slots=True):
+        return (await self._routed(model, record, slots=slots))[0]
+
+    async def _routed(self, model, record=None, *, slots=True):
+        """(engine, reserved slot or None); a generation counts in flight on that slot."""
         health = self._reserved_health if slots else None  # slots=False: the on-demand pool
         if health and (slot := await health.route(model, record)):
-            return RESERVED_ENGINES[slot - 1](base_model=model)
+            return RESERVED_ENGINES[slot - 1](base_model=model), slot
         if (
             model in MODAL_FALLBACK_BY_MODEL
             and await self._provider_selection.choose(model) == "modal"
         ):
-            return MODAL_FALLBACK_BY_MODEL[model](base_model=model)
-        return _engine_cls_for(model)(base_model=model)
+            return MODAL_FALLBACK_BY_MODEL[model](base_model=model), None
+        return _engine_cls_for(model)(base_model=model), None
 
     async def start(self):
         await self._fleet.activate.remote.aio(os.environ["FREESOLO_DEPLOYMENT_SHA"])
@@ -633,13 +613,14 @@ class _ModalEnginePool:
         generation_id = payload.generation_id
         if not generation_id:
             raise RuntimeError("generation id is required before modal dispatch")
-        engine = await self._engine_for(base_model, record)
-        return await engine.generate.remote.aio(
-            internal_generation_payload(payload),
-            self._record_payload(record),
-            expected_checkpoint,
-            generation_id,
-        )
+        engine, slot = await self._routed(base_model, record)
+        with reserved_watchdog.in_flight(self._reserved_health, slot):
+            return await engine.generate.remote.aio(
+                internal_generation_payload(payload),
+                self._record_payload(record),
+                expected_checkpoint,
+                generation_id,
+            )
 
     async def stream_generate(
         self,
@@ -666,7 +647,7 @@ class _ModalEnginePool:
         generation_id = payload.generation_id
         if not generation_id:
             raise RuntimeError("generation id is required before modal dispatch")
-        engine = await self._engine_for(base_model, record)
+        engine, slot = await self._routed(base_model, record)
         from flash.serving.src.stream_channel.client import CancellableStreamChannel
 
         remote_stream = CancellableStreamChannel(
@@ -678,13 +659,14 @@ class _ModalEnginePool:
             dispatch_deadline_unix=time.time() + ROUTER_TIMEOUT_SECONDS,
             invocation_nonce=uuid.uuid4().hex,
         )
-        try:
-            async for event in remote_stream:
-                yield event
-        finally:
-            close = getattr(remote_stream, "aclose", None)
-            if close is not None:
-                await close()
+        with reserved_watchdog.in_flight(self._reserved_health, slot):
+            try:
+                async for event in remote_stream:
+                    yield event
+            finally:
+                close = getattr(remote_stream, "aclose", None)
+                if close is not None:
+                    await close()
 
     async def register(self, base_model: str, record: Any) -> None:
         payload = self._record_payload(record)

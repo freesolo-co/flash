@@ -14,13 +14,16 @@ the Lambda API (same instance, IP, certificate and token; Docker restarts the wo
 readmitted after it passes a probe again. Routing picks among the healthy slots of the
 requested model and fails open within that model's slots if all are quarantined.
 
-Adapter affinity: each checkpoint has a stable set of AFFINITY_SLOTS home slots (rendezvous
-hashing of the checkpoint key against the slot numbers). Its registration and requests go only
-to the healthy home slots, so each engine keeps a small set of adapters loaded instead of
-swapping every deployed adapter through its 16 GPU/CPU LoRA slots. If no home slot is healthy,
-the next healthy slots in the same hash order serve it (they load the adapter on first use).
-A quarantined slot only moves its own checkpoints. Base-model requests have no key and spread
-round-robin over every healthy slot.
+Routing is load-aware (``reserved_routing``). Each checkpoint has a stable order of slots
+(rendezvous hashing of the checkpoint key against the slot numbers); a request goes to the
+first healthy slot in that order that is under the in-flight bound, so a checkpoint stays on
+its first slot until that slot holds the floor (4 by default) and a hot one spills along its
+own order across as many slots as it needs. Each engine therefore keeps a small set of
+adapters loaded instead of swapping every deployed adapter through its 16 GPU/CPU LoRA slots.
+A quarantined slot only moves its own checkpoints. Base-model requests have no key and go to
+the least-loaded healthy slot. Load is this router's own in-flight generations per slot,
+logged every ``ROUTING_LOG_SECONDS``. Registration goes to the checkpoint's HOME_SLOTS home
+slots (the first of its order); a slot it spills to loads the adapter on first use.
 
 Preferred models (27B) never fail open: their requests and registrations go to a slot only
 while it is configured and its last probe passed, and otherwise to the model's on-demand pool.
@@ -33,11 +36,14 @@ import asyncio
 import contextlib
 import hashlib
 import itertools
+import json
 import os
 import time
 import uuid
-from collections import OrderedDict
+from collections import Counter
 from dataclasses import asdict, dataclass
+
+from . import reserved_routing
 
 HEALTH_DICT_NAME = "flash-reserved-h100-health-20261127"
 WATCHDOG_PERIOD_SECONDS = 120
@@ -51,10 +57,12 @@ RESTART_AFTER_UNHEALTHY_SECONDS = 10 * 60
 RESTART_COOLDOWN_SECONDS = 30 * 60
 ROUTER_CACHE_SECONDS = 15
 ROUTER_REFRESH_TIMEOUT_SECONDS = 1.0
-# Home slots per checkpoint. 0 disables affinity (every request round-robins over all slots).
-AFFINITY_SLOTS = int(os.environ.get("FLASH_RESERVED_AFFINITY_SLOTS", "3"))
-# Checkpoints whose rotation position the router remembers (least recently used dropped first).
-ROTATION_KEYS = 4096
+# Slots a checkpoint is registered on (preloaded): the first HOME_SLOTS of its hash order, so its
+# idle-load slot and its first two spill slots already hold the adapter. Routing is not limited to
+# them: a busy checkpoint spills along its whole order and later slots load it on first use.
+# Each slot is home to about HOME_SLOTS / N of the deployed checkpoints.
+HOME_SLOTS = 3
+ROUTING_LOG_SECONDS = 60  # per-router routing summary window; idle windows log nothing
 
 
 def affinity_key(record):
@@ -78,7 +86,7 @@ def affinity_order(key, slots):
 def home_slots(key, slots, usable, count=None):
     """The healthy home slots for ``key``: the first ``count`` of its hash order that are usable,
     else the next usable slots in that order. Never empty while ``usable`` is not."""
-    count = AFFINITY_SLOTS if count is None else count
+    count = HOME_SLOTS if count is None else count
     order = affinity_order(key, slots)
     usable = set(usable)
     home = [slot for slot in order[:count] if slot in usable]
@@ -181,11 +189,21 @@ def canary_request(model):
 OK, BUSY, FAILED = "ok", "busy", "failed"
 
 
-async def probe_status(transport, model):
-    """(OK | BUSY | FAILED, error), talking to the worker directly, bypassing its proxy."""
+# engine_stats: vLLM KV-cache use, prefix-cache hits and preemptions, from workers on a release
+# with engine_stats.py (absent before; logged only).
+LOAD_FIELDS = ("running", "waiting", "in_flight", "capacity", "engine_unfinished", "engine_stats")
+
+
+async def probe_status(transport, model, observed=None):
+    """(OK | BUSY | FAILED, error), talking to the worker directly, bypassing its proxy.
+
+    ``observed`` (a dict), if given, receives the worker's reported load (``LOAD_FIELDS``).
+    """
     try:
         async with asyncio.timeout(HEALTH_TIMEOUT_SECONDS):
             health = await transport.call("/health")
+        if observed is not None and isinstance(health, dict):
+            observed.update({k: health[k] for k in LOAD_FIELDS if k in health})
         if health.get("ok") is not True or health.get("engine_dead"):
             return FAILED, "health not ok"
         if health.get("base_model") != model:
@@ -207,13 +225,16 @@ async def probe_status(transport, model):
 async def run_once(workers, store, lambda_api, model_for, *, transport_factory, clock=time.time):
     """Probe every worker with its slot's model, persist states, reboot persistent failures."""
 
+    loads = {}
+
     async def check(worker):
         try:
             transport = transport_factory(worker["ip"], worker["tls"])
         except Exception as exc:  # a malformed entry must not abort the whole cycle
             return worker, (FAILED, f"transport: {type(exc).__name__}"[:200])
+        observed = loads.setdefault(worker["slot"], {})
         try:
-            return worker, await probe_status(transport, model_for(worker["slot"]))
+            return worker, await probe_status(transport, model_for(worker["slot"]), observed)
         finally:
             await transport.aclose()
 
@@ -244,10 +265,17 @@ async def run_once(workers, store, lambda_api, model_for, *, transport_factory, 
                 state.last_error = f"reboot failed: {type(exc).__name__}"[:200]
         await store.put(slot, state.dump())
         report[slot] = {"healthy": state.healthy, "restart": restart, "error": state.last_error}
-        print(f"reserved H100 slot {slot}: {status} {report[slot]}", flush=True)
+        load = loads.get(slot) or {}
+        print(f"reserved H100 slot {slot}: {status} {report[slot]} load={load}", flush=True)
     # Published after the probes, so a newly configured slot is routed only once probed.
     await store.put(CONFIGURED_KEY, sorted(w["slot"] for w in workers))
     return report
+
+
+def in_flight(view, slot):
+    """Count a generation on ``slot`` in ``view``'s router-local load; a no-op without a view
+    or for a non-reserved engine (``slot`` None)."""
+    return view.track(slot) if view is not None else contextlib.nullcontext()
 
 
 async def each_slot(engines, model, slots, label, call):
@@ -406,10 +434,13 @@ class HealthView:
         self._expires = 0.0
         self._states = {}
         self._configured = None
-        self._cycles = {}
-        self._rotation = OrderedDict()  # affinity key -> next position among its home slots
         self._loaded = False
         self._refresh = None
+        self.loads = reserved_routing.SlotLoad()  # this router's in-flight generations per slot
+        self._turn = itertools.count()  # least-loaded tie rotation
+        self._picks, self._spills = Counter(), Counter()
+        self._logged_at = None
+        self._logger = None  # periodic flush task, started by the first routed request
 
     @classmethod
     def for_engines(cls, engines):
@@ -423,10 +454,10 @@ class HealthView:
 
     async def home(self, model, record=None):
         """Slots that should hold ``record``'s checkpoint adapter; every usable slot for no
-        record, a base-model record, or with affinity off."""
+        record or a base-model record."""
         usable = await self.usable(model)
         key = affinity_key(record)
-        if key is None or AFFINITY_SLOTS <= 0:
+        if key is None:
             return usable
         return home_slots(key, self.slots_for(model), usable)
 
@@ -441,27 +472,67 @@ class HealthView:
         return None
 
     async def next_slot(self, model, record=None):
-        """Round-robin over the routable slots serving ``model``; for a checkpoint ``record``,
-        round-robin over that checkpoint's healthy home slots only."""
+        """A routable slot serving ``model``: bounded-load for a checkpoint ``record``,
+        least-loaded otherwise."""
         return self._pick(model, record, await self.usable(model))
 
+    def track(self, slot):
+        """Count one generation in flight on ``slot`` (None: not a reserved slot, no-op)."""
+        return self.loads.track(slot)
+
     def _pick(self, model, record, usable):
-        usable = set(usable)
-        key = affinity_key(record)
-        if key is not None and AFFINITY_SLOTS > 0:
-            home = home_slots(key, self.slots_for(model), usable)
-            # Per-checkpoint position: a counter shared across checkpoints pins interleaved
-            # checkpoints (e.g. three in a repeating order) to one home slot each.
-            position = self._rotation.pop(key, 0)
-            self._rotation[key] = position + 1
-            if len(self._rotation) > ROTATION_KEYS:
-                self._rotation.popitem(last=False)
-            return home[position % len(home)]
-        cycle = self._cycles.setdefault(model, itertools.cycle(self.slots_for(model)))
+        slot, spilled = self._choose(model, record, usable)
+        self._observe(slot, spilled)
+        return slot
+
+    def _choose(self, model, record, usable):
+        """(slot, spilled): bounded-load rendezvous for a checkpoint, least-loaded otherwise."""
+        usable, key = set(usable), affinity_key(record)
+        if key is None:
+            ordered = [s for s in self.slots_for(model) if s in usable]
+            return reserved_routing.least_loaded(ordered, self.loads, next(self._turn)), False
+        order = [s for s in affinity_order(key, self.slots_for(model)) if s in usable]
+        slot = reserved_routing.bounded_slot(order, order, self.loads)
+        return slot, slot != order[0]
+
+    def _observe(self, slot, spilled):
+        self._picks[slot] += 1
+        self._spills[slot] += spilled
+        if self._logged_at is None:
+            self._logged_at = self._clock()
+        if self._logger is None or self._logger.done():
+            with contextlib.suppress(RuntimeError):  # no running loop: flush() by hand
+                self._logger = asyncio.get_running_loop().create_task(self._log_loop())
+
+    async def _log_loop(self):
         while True:
-            slot = next(cycle)
-            if slot in usable:
-                return slot
+            await asyncio.sleep(ROUTING_LOG_SECONDS)
+            self.flush()
+
+    def flush(self):
+        """Log the window since the last flush if it routed or still holds traffic; every
+        flush starts a new window, so each line covers about ROUTING_LOG_SECONDS."""
+        now = self._clock()
+        start, self._logged_at = self._logged_at, now
+        if start is None or not (self._picks or self.loads.snapshot()):
+            self._picks.clear()
+            self._spills.clear()
+            return None
+        return self.log_summary(now - start)
+
+    def log_summary(self, seconds):
+        """One line: this router's per-slot in-flight, picks and spills in the window."""
+        summary = {
+            "router": os.environ.get("MODAL_TASK_ID", ""),
+            "seconds": round(seconds),
+            "in_flight": dict(sorted(self.loads.snapshot().items())),
+            "picks": dict(sorted(self._picks.items())),
+            "spills": dict(sorted((s, n) for s, n in self._spills.items() if n)),
+        }
+        print(f"reserved H100 routing: {json.dumps(summary)}", flush=True)
+        self._picks.clear()
+        self._spills.clear()
+        return summary
 
     async def configured(self, model):
         """``model``'s slots in the watchdog's published list; [] before it is known."""
@@ -491,7 +562,7 @@ class HealthView:
         """The healthy slots that should hold ``record``'s adapter; [] for the on-demand pool."""
         usable = await self.healthy(model)
         key = affinity_key(record)
-        if not usable or key is None or AFFINITY_SLOTS <= 0:
+        if not usable or key is None:
             return usable
         return home_slots(key, self.slots_for(model), usable)
 

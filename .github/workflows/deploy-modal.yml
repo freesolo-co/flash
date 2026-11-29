@@ -100,6 +100,10 @@ jobs:
       DEEPINFER_PROXY_SECRET: ${{ secrets.DEEPINFER_PROXY_SECRET }}
       # Billing drainer concurrency per router (usage_outbox.py, 1..64). Unset/empty keeps the default 16.
       FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY: ${{ vars.FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY }}
+      # Reserved H100 routing load bound (reserved_routing.py). Unset/empty keeps the defaults
+      # (epsilon 0.1, floor 4); an invalid value fails the deploy and router boot.
+      FLASH_RESERVED_LOAD_EPSILON: ${{ vars.FLASH_RESERVED_LOAD_EPSILON }}
+      FLASH_RESERVED_LOAD_FLOOR: ${{ vars.FLASH_RESERVED_LOAD_FLOOR }}
       # Branded prod serving domain. modal_app.py attaches a Modal custom_domain only when this is set
       # (empty => default *.modal.run url), so non-prod/fork/local workspaces stay deployable. This
       # domain is verified in the production Modal workspace, so prod keeps serving on serve.freesolo.co.
