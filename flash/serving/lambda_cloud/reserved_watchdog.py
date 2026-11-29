@@ -189,7 +189,9 @@ def canary_request(model):
 OK, BUSY, FAILED = "ok", "busy", "failed"
 
 
-LOAD_FIELDS = ("running", "waiting", "in_flight", "capacity", "engine_unfinished")
+# engine_stats: vLLM KV-cache use, prefix-cache hits and preemptions, from workers on a release
+# with engine_stats.py (absent before; logged only).
+LOAD_FIELDS = ("running", "waiting", "in_flight", "capacity", "engine_unfinished", "engine_stats")
 
 
 async def probe_status(transport, model, observed=None):

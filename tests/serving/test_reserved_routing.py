@@ -350,13 +350,26 @@ def test_simulated_balanced_routing_beats_round_robin_on_spread_and_queueing():
 def test_the_watchdog_records_each_workers_reported_load():
     async def call(path, body=None):
         if path == "/health":
-            return {"ok": True, "base_model": BASE, "running": 5, "waiting": 2, "in_flight": 7}
+            return {
+                "ok": True,
+                "base_model": BASE,
+                "running": 5,
+                "waiting": 2,
+                "in_flight": 7,
+                "engine_stats": {"kv_cache_usage": 0.4, "preemptions": 0},
+                "adapters": 12,  # not a load field: not copied
+            }
         return {"text": "1"}
 
     observed = {}
     status = asyncio.run(wd.probe_status(SimpleNamespace(call=call), BASE, observed))
     assert status == (wd.OK, "")
-    assert observed == {"running": 5, "waiting": 2, "in_flight": 7}
+    assert observed == {
+        "running": 5,
+        "waiting": 2,
+        "in_flight": 7,
+        "engine_stats": {"kv_cache_usage": 0.4, "preemptions": 0},
+    }
 
 
 def test_the_simulator_handles_degenerate_traces(tmp_path):
