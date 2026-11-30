@@ -317,6 +317,91 @@ def test_sft_warns_while_the_run_is_live_when_it_leaves_cards_idle(
     assert "--nproc-per-node=1" in captured["command"]
 
 
+def test_sft_heartbeat_keeps_per_step_metric_history(worker_context, monkeypatch):
+    """The console charts SFT loss from the heartbeat's metrics_last, so every step must stay in it.
+
+    sft_step is throttled: a heartbeat carrying only its own step would drop every step whose
+    heartbeat was throttled, so each one carries the whole bounded backlog (same as grpo).
+    """
+    from flash.engine.worker.train.entry import sft_train
+
+    spec, captured = _stub_sft_run(monkeypatch, worker_context=worker_context)
+    monkeypatch.setattr(
+        sft_train, "_restore_verl_resume", lambda local_dir, context=None, **_kwargs: 0
+    )
+    live_fields = []
+    monkeypatch.setattr(
+        sft_train,
+        "liveness_heartbeat",
+        lambda *args, context=None, fields=None, **kwargs: (
+            live_fields.append(fields) or contextlib.nullcontext()
+        ),
+    )
+
+    def fake_training(command, *, env, on_step, on_line, heartbeat):
+        on_line("step:1 - train/loss:1.5 - train/grad_norm:2.0 - train/lr:1e-05\n")
+        on_step(1)
+        on_line("step:2 - train/loss:1.25 - train/grad_norm:1.0 - train/lr:2e-05\n")
+        on_step(2)
+        # a reprinted step replaces its row rather than duplicating it.
+        on_line("step:2 - train/loss:1.0 - train/grad_norm:0.5 - train/lr:2e-05\n")
+        on_step(2)
+        heartbeat()
+        return 0
+
+    monkeypatch.setattr(sft_train, "run_verl_training", fake_training)
+    sft_train.run_sft_train(spec, context=worker_context)
+
+    history = [
+        {"step": 1, "loss": 1.5, "grad_norm": 2.0, "learning_rate": 1e-05},
+        {"step": 2, "loss": 1.0, "grad_norm": 0.5, "learning_rate": 2e-05},
+    ]
+    steps = [
+        fields
+        for stage, fields in captured["heartbeats"]
+        if stage == "sft_step" and not fields.get("liveness")
+    ]
+    assert [fields["metrics_last"] for fields in steps] == [
+        history[:1],
+        [history[0], {"step": 2, "loss": 1.25, "grad_norm": 1.0, "learning_rate": 2e-05}],
+        history,
+    ]
+    trained = next(fields for stage, fields in captured["heartbeats"] if stage == "sft_trained")
+    assert trained["metrics_last"] == history
+    assert captured["meta"]["heartbeat_fields"] == {"metrics_last": history}
+    # the worker's error path reports the same backlog for a run that dies mid-training.
+    assert worker_context.heartbeat_state.metrics_last == history
+    # the liveness pings during and after training carry it too.
+    assert [f() for f in live_fields if f is not None][-1] == {"metrics_last": history}
+
+
+def test_sft_metric_history_is_bounded_like_grpo(worker_context):
+    from flash.engine.worker.io.heartbeat import METRIC_HISTORY_LIMIT
+    from flash.engine.worker.train.entry.sft_train_runner import (
+        _record_sft_step_metrics,
+        _SftProgress,
+    )
+
+    progress = _SftProgress(
+        values={"step": 0, "loss": None, "grad_norm": None, "lr": None},
+        zero_grad_steps=[],
+        observed_grad_norms=[],
+        loss_curve=[],
+        train_tokens=0,
+        wandb_link={},
+    )
+    for step in range(1, METRIC_HISTORY_LIMIT + 11):
+        _record_sft_step_metrics(progress, step, 1.0 / step, None, None, context=worker_context)
+    # a step line without any of the three metrics adds no row.
+    _record_sft_step_metrics(progress, 9999, None, None, None, context=worker_context)
+
+    assert len(progress.metrics_last) == METRIC_HISTORY_LIMIT
+    assert progress.metrics_last[0] == {"step": 11, "loss": 1.0 / 11}
+    assert progress.metrics_last[-1]["step"] == METRIC_HISTORY_LIMIT + 10
+    assert worker_context.heartbeat_state.metrics_last == progress.metrics_last
+    assert progress.metrics_last_fields() == {"metrics_last": progress.metrics_last}
+
+
 def test_sft_width_never_drops_a_profiled_row():
     """The width must divide the ROW count, not just the batch.
 

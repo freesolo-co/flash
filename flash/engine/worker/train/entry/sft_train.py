@@ -435,6 +435,7 @@ def _write_sft_result(
         train_wall=train_wall,
         step=verified.final_step,
         gpu=_worker_perf.gpu_diagnostics(),
+        **progress.metrics_last_fields(),
         context=context,
     )
     _worker_finalize.write_train_meta(
@@ -446,6 +447,7 @@ def _write_sft_result(
         train_tokens=verified.train_tokens,
         generated_tokens=0,
         step=verified.final_step,
+        heartbeat_fields=progress.metrics_last_fields(),
         notes={
             "epochs": options.epochs,
             "training_dataset": data.training_dataset,
@@ -522,6 +524,7 @@ def _publish_sft_result(
     with liveness_heartbeat(
         "sft_finalizing",
         progress=lambda: final_step,
+        fields=child_progress.metrics_last_fields,
         progress_step=True,
         keepalive=True,
         context=context,
@@ -659,7 +662,14 @@ def run_sft_train(spec=None, *, context: WorkerContext) -> None:
         loss = parse_verl_metric(line, "train/loss")
         grad_norm = parse_verl_metric(line, "train/grad_norm")
         learning_rate_value = parse_verl_metric(line, "train/lr")
-        _record_sft_step_metrics(child_progress, loss, grad_norm, learning_rate_value)
+        _record_sft_step_metrics(
+            child_progress,
+            verl_step_number(line),
+            loss,
+            grad_norm,
+            learning_rate_value,
+            context=context,
+        )
 
     train_wall, device_peak_gpu_gb = _run_sft_child(
         child, model.update_horizon, child_progress, on_line, context=context

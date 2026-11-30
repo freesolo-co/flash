@@ -10,7 +10,7 @@ import math
 import os
 import shutil
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import reduce
 from math import gcd
 
@@ -24,6 +24,7 @@ from flash.adapters.fused_experts import lora_target_parameters
 from flash.adapters.targets import resolve_lora_targeting
 from flash.core.catalog import get_model
 from flash.engine.plan.steps import sft_data_parallel_cards
+from flash.engine.worker.io.heartbeat import append_step_metrics
 from flash.engine.worker.runtime.state import WorkerContext
 from flash.engine.worker.train.entry import sft_train as _sft_train
 from flash.engine.worker.verl.parallelism import ULYSSES_SEQUENCE_PARALLEL_SIZE
@@ -143,6 +144,13 @@ class _SftProgress:
     readiness_path: str = ""
     expected_components: tuple[str, ...] = ()
     runtime_verified: bool = False
+    # per-step {"step", "loss", "grad_norm", "learning_rate"} rows the heartbeat carries as
+    # `metrics_last`, so the console charts the loss curve (same bounded backlog as grpo).
+    metrics_last: list[dict] = field(default_factory=list)
+
+    def metrics_last_fields(self) -> dict:
+        """the heartbeat `metrics_last` field, omitted until a step has reported metrics."""
+        return {"metrics_last": list(self.metrics_last)} if self.metrics_last else {}
 
 
 @dataclass(frozen=True)
@@ -772,6 +780,7 @@ class _SftProgressCallbacks:
         _worker_heartbeat.heartbeat(
             "sft_step",
             **{key: value for key, value in payload.items() if value is not None},
+            **self.progress.metrics_last_fields(),
             context=self.context,
         )
 
@@ -819,9 +828,12 @@ def _consume_sft_marker_line(progress: _SftProgress, line: str) -> bool:
 
 def _record_sft_step_metrics(
     progress: _SftProgress,
+    step: int,
     loss: float | None,
     grad_norm: float | None,
     learning_rate_value: float | None,
+    *,
+    context: WorkerContext,
 ) -> None:
     """Fold one step's parsed metrics into the progress carrier, raising on a dead gradient.
 
@@ -852,6 +864,13 @@ def _record_sft_step_metrics(
             progress.zero_grad_steps.clear()
     if learning_rate_value is not None:
         values["lr"] = learning_rate_value
+    row = {"loss": loss, "grad_norm": grad_norm, "learning_rate": learning_rate_value}
+    row = {key: value for key, value in row.items() if value is not None}
+    if row:
+        append_step_metrics(progress.metrics_last, {"step": step, **row})
+        # the worker's error path reads this, so a run that dies mid-training still reports the
+        # steps it completed (entry/worker.py:_err_metrics).
+        context.heartbeat_state.metrics_last[:] = progress.metrics_last
 
 
 def _run_sft_child(
@@ -874,6 +893,7 @@ def _run_sft_child(
                 with liveness_heartbeat(
                     "sft_step",
                     progress=lambda: int(progress.values["step"] or 0),
+                    fields=progress.metrics_last_fields,
                     progress_step=True,
                     context=context,
                 ):
