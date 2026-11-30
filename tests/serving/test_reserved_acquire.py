@@ -1,4 +1,4 @@
-"""Unattended acquisition of the reserved H100s: the eight 9B Base slots by default. No 27B slot
+"""Unattended acquisition of the reserved H100s: the five 9B Base slots by default. No 27B slot
 is declared; the ``reserved_27b_slot`` fixture adds one to cover that it is bought only once
 targeted."""
 
@@ -266,8 +266,8 @@ async def test_only_h100_shapes_are_launched():
 LARGE_HEALTHY = {**HEALTHY, "base_model": reserved.LARGE_MODEL}
 
 
-def test_default_targets_are_the_eight_9b_base_slots():
-    assert tuple(range(1, 9)) == ex.DEFAULT_TARGETS
+def test_default_targets_are_the_five_9b_base_slots():
+    assert tuple(range(1, 6)) == ex.DEFAULT_TARGETS
 
 
 @pytest.mark.anyio

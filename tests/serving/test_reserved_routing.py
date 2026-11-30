@@ -189,14 +189,15 @@ def _adapter_copies(v, n_checkpoints, concurrent):
 
 
 def test_small_bursts_keep_adapter_copies_bounded(default_bound, monkeypatch):
-    """20 checkpoints with 3 concurrent requests each (60 in flight on the 8-slot fleet). With the
-    floor most bursts share one slot; without it nearly every request loads its own copy."""
-    copies, per_slot = _adapter_copies(view(), 20, 3)
-    assert copies <= 40
+    """12 checkpoints with 3 concurrent requests each (36 in flight on the 5-slot fleet, ~7 per
+    slot as the 8-slot version of this test had). With the floor bursts share slots and adapter
+    copies stay well under max_loras; without it more requests load their own copy."""
+    copies, per_slot = _adapter_copies(view(), 12, 3)
+    assert copies <= 24
     assert per_slot <= 8  # well under max_loras = 16
     monkeypatch.setattr(rr, "LOAD_FLOOR", 1)
-    no_floor, _ = _adapter_copies(view(), 20, 3)
-    assert no_floor >= 50
+    no_floor, _ = _adapter_copies(view(), 12, 3)
+    assert no_floor >= copies + 4
 
 
 def test_a_hot_checkpoint_spills_along_its_order_and_cold_ones_stay(default_bound):

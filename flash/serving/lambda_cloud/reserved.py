@@ -36,7 +36,7 @@ from .proxy import LambdaEngineProxy
 from .transport import WorkerTransport
 
 MODEL = "Qwen/Qwen3.5-9B-Base"
-SLOT_COUNT = 8  # 9B Base slots 1..8 since 2026-11-29 (was 1..10)
+SLOT_COUNT = 5  # 9B Base slots 1..5 since 2026-11-30 (was 1..8; 1..10 before 2026-11-29)
 LARGE_MODEL = "Qwen/Qwen3.8-27B"
 LARGE_SLOTS = ()  # no reserved 27B slot since 2026-11-29 (was 11, before that 11-12)
 SLOT_MODELS = {
