@@ -1,4 +1,4 @@
-"""Reserved H100 fleet: 8 x Qwen3.5-9B-Base (exclusive) and no Qwen3.8-27B slot; every other
+"""Reserved H100 fleet: 5 x Qwen3.5-9B-Base (exclusive) and no Qwen3.8-27B slot; every other
 model uses the on-demand pool. The ``reserved_27b_slot`` fixture adds a 27B slot to keep the
 preferred path (slots while healthy, on-demand pool as fallback) covered."""
 
@@ -50,21 +50,22 @@ class MemoryStore(dict):
         self[key] = value
 
 
-def test_slot_layout_is_eight_9b_base_slots_and_no_27b_slot():
-    assert reserved.SLOT_COUNT == 8
-    assert ALL == reserved.slots_for(BASE) == (1, 2, 3, 4, 5, 6, 7, 8)
+def test_slot_layout_is_five_9b_base_slots_and_no_27b_slot():
+    assert reserved.SLOT_COUNT == 5
+    assert ALL == reserved.slots_for(BASE) == (1, 2, 3, 4, 5)
     assert reserved.LARGE_SLOTS == reserved.slots_for(LARGE) == ()
     assert reserved.slots_for(DRAFTER) == ()
     assert reserved.MODELS == (BASE,)
     assert reserved.PREFERRED_MODELS == ()
-    for retired in (9, 10, 11, 13):  # slots 9-10 (9B) and 11 (27B) were cut on 2026-11-29
+    # slots 6-8 (9B) were cut on 2026-11-30; 9-10 (9B) and 11 (27B) on 2026-11-29
+    for retired in (6, 7, 8, 9, 10, 11, 13):
         with pytest.raises(ValueError, match="not declared"):
             reserved.model_for(retired)
 
 
 def test_a_27b_slot_makes_27b_preferred(reserved_27b_slot):
-    assert reserved_27b_slot == 9
-    assert reserved.slots_for(LARGE) == reserved.LARGE_SLOTS == (9,)
+    assert reserved_27b_slot == 6
+    assert reserved.slots_for(LARGE) == reserved.LARGE_SLOTS == (6,)
     assert reserved.slots_for(BASE) == ALL
     assert reserved.PREFERRED_MODELS == (LARGE,)
 
@@ -95,12 +96,12 @@ def test_the_reserved_model_places_on_a_single_h100_on_lambda():
 
 def test_parse_workers_requires_each_entry_to_name_its_slot_model():
     raw = json.dumps([worker(s) for s in ALL])
-    assert [w["slot"] for w in reserved.parse_workers(raw)] == list(range(1, 9))
+    assert [w["slot"] for w in reserved.parse_workers(raw)] == list(range(1, 6))
     for bad in (
         [worker(1, model=LARGE)],  # an entry for another model
-        [{**worker(1), "slot": 9}],  # a retired 9B Base slot
+        [{**worker(1), "slot": 6}],  # a retired 9B Base slot (cut 2026-11-30)
         [{**worker(1), "slot": 11, "model": LARGE}],  # the retired 27B slot
-        [{k: v for k, v in worker(6).items() if k != "model"}],  # model omitted
+        [{k: v for k, v in worker(5).items() if k != "model"}],  # model omitted
         [{**worker(1), "slot": 13}],  # undeclared slot
         [worker(1), {**worker(2), "instance_id": "i1"}],  # duplicate instance
         [worker(1), worker(1)],  # duplicate slot
@@ -133,8 +134,8 @@ def test_proxy_binds_its_slot_worker_after_identity_check(monkeypatch):
     [
         (2, DRAFTER, health(DRAFTER), "serves Qwen/Qwen3.5-9B-Base"),  # wrong model for the slot
         (2, BASE, health(LARGE), "identity mismatch"),  # leftover 27B worker
-        (6, BASE, health(BASE, deployment_sha="b" * 40), "identity mismatch"),
-        (6, BASE, health(BASE, configured_gpu="A100-80GB"), "identity mismatch"),
+        (5, BASE, health(BASE, deployment_sha="b" * 40), "identity mismatch"),
+        (5, BASE, health(BASE, configured_gpu="A100-80GB"), "identity mismatch"),
     ],
 )
 def test_proxy_refuses_a_worker_with_the_wrong_identity(
@@ -478,6 +479,6 @@ def test_health_body_reports_reserved_models_only_while_reserved_is_on(monkeypat
     fallback = set(body["fallback_provider_by_model"])
     assert (BASE in fallback) is (not on)
     assert {LARGE, DRAFTER} <= fallback
-    assert body["capacity_by_model"][BASE]["min"] == (8 if on else 0)
+    assert body["capacity_by_model"][BASE]["min"] == (5 if on else 0)
     assert body["capacity_by_model"][LARGE]["min"] == 0
     assert (body["gpu_by_model"][BASE] == "H100") is on

@@ -241,7 +241,7 @@ def test_deploy_decides_from_the_secret_lookup_and_bakes_the_decision(monkeypatc
         _assert_on_demand(module)
         return
     assert module._reserved_env == {"FLASH_RESERVED_H100_ACTIVE": "1"}
-    assert len(module.RESERVED_ENGINES) == 8  # 8 x 9B Base, no 27B slot
+    assert len(module.RESERVED_ENGINES) == 5  # 5 x 9B Base, no 27B slot
     assert _reserved_secret_refs(module) == {reserved.SECRET_NAME}
     assert len(_watchdog_schedules(module)) == 1
 
@@ -266,7 +266,7 @@ def test_control_app_bakes_the_same_reserved_decision(monkeypatch):
 
 
 @pytest.mark.parametrize("environment", ["main", "", "dev"])
-def test_main_serves_9b_base_only_from_eight_reserved_slots(monkeypatch, environment):
+def test_main_serves_9b_base_only_from_five_reserved_slots(monkeypatch, environment):
     _clear_deployment_environment(monkeypatch)
     module = _import_modal_app(monkeypatch, is_local=False, environment=environment)
     base = "Qwen/Qwen3.5-9B-Base"
@@ -277,10 +277,10 @@ def test_main_serves_9b_base_only_from_eight_reserved_slots(monkeypatch, environ
         return
     large = "Qwen/Qwen3.8-27B"
     engines = module.RESERVED_ENGINES
-    assert [cls.reserved_slot for cls in engines] == list(range(1, 9))
+    assert [cls.reserved_slot for cls in engines] == list(range(1, 6))
     # No 27B reserved engine class is built.
     assert [cls.__name__ for cls in engines] == [
-        module.model_engine_name(base) + f"_ReservedH100{slot}" for slot in range(1, 9)
+        module.model_engine_name(base) + f"_ReservedH100{slot}" for slot in range(1, 6)
     ]
     assert all(issubclass(cls, module.reserved.ReservedLambdaEngineProxy) for cls in engines)
     assert all(cls.pinned_gpu is None for cls in engines)
@@ -335,7 +335,7 @@ def test_reserved_requests_rotate_over_the_9b_base_slots(monkeypatch):
     async def picks(model, n):
         return [(await pool._engine_for(model))[0] for _ in range(n)]
 
-    assert asyncio.run(picks("Qwen/Qwen3.5-9B-Base", 10)) == [1, 2, 3, 4, 5, 6, 7, 8, 1, 2]
+    assert asyncio.run(picks("Qwen/Qwen3.5-9B-Base", 10)) == [1, 2, 3, 4, 5, 1, 2, 3, 4, 5]
     pool._provider_selection.choose.assert_not_awaited()
 
 
@@ -497,7 +497,7 @@ def test_27b_without_its_slots_in_the_secret_never_touches_a_reserved_engine(
     module = _import_modal_app(monkeypatch, is_local=False, environment="main")
     large = module.reserved.LARGE_MODEL
     ok = module.reserved_watchdog.SlotState().dump()
-    nine_b = list(range(1, 9))
+    nine_b = list(range(1, 6))
     # The secret holds only 9B Base workers (plus the retired slot 11 without a 27B slot).
     listed = nine_b if with_27b_slot else [*nine_b, 11]
     store = {
@@ -509,7 +509,7 @@ def test_27b_without_its_slots_in_the_secret_never_touches_a_reserved_engine(
     asyncio.run(pool.register(large, None))
     asyncio.run(pool.unregister(large, "org", "m"))
     assert all(tag in {"lambda", "modal"} for _, tag in calls)
-    # 9B Base keeps its own eight slots.
+    # 9B Base keeps its own five slots.
     assert {asyncio.run(pool._engine_for(module.reserved.MODEL)).tag for _ in range(16)} == set(
         nine_b
     )

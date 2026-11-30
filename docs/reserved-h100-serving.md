@@ -1,6 +1,6 @@
 # Reserved H100 serving
 
-> **Status (2026-11-29): 8 x `Qwen/Qwen3.5-9B-Base` (slots 1–8) and no reserved `Qwen/Qwen3.8-27B` slot; cut from 10 x 9B Base (slots 1–10) + 1 x 27B (slot 11).** 27B is served by its on-demand Lambda pool with Modal fallback, like every other non-reserved model. The earlier 5 x 27B + 3 x 0.8B Base fleet is retired and its secret deleted. `reserved_h100_acquire` launches and qualifies the 9B Base H100s on Lambda; reserved routing is on in main because the workers secret exists ("Switching on" below).
+> **Status (2026-11-30): 5 x `Qwen/Qwen3.5-9B-Base` (slots 1–5) and no reserved `Qwen/Qwen3.8-27B` slot; cut from 8 x 9B Base (slots 1–8) on 2026-11-30, and from 10 x 9B Base + 1 x 27B (slot 11) on 2026-11-29.** 27B is served by its on-demand Lambda pool with Modal fallback, like every other non-reserved model. The earlier 5 x 27B + 3 x 0.8B Base fleet is retired and its secret deleted. `reserved_h100_acquire` launches and qualifies the 9B Base H100s on Lambda; reserved routing is on in main because the workers secret exists ("Switching on" below).
 >
 > The cut followed "Removing a slot" below, in order, before the code change merged.
 
@@ -8,7 +8,7 @@
 
 | Slots | Model | Mode | Engine | Instances |
 |---|---|---|---|---|
-| 1–8 | `Qwen/Qwen3.5-9B-Base` | exclusive | BF16, one H100 80 GB each | `flash-h100-reservation-20261127-<n>` |
+| 1–5 | `Qwen/Qwen3.5-9B-Base` | exclusive | BF16, one H100 80 GB each | `flash-h100-reservation-20261127-<n>` |
 
 - **Exclusive (9B Base):** served only by its slots, with no lease pool and no Modal fallback; routing fails open within its slots.
 - **Preferred (none declared):** the code still supports preferred slots, e.g. for 27B (`reserved.LARGE_SLOTS`, empty since 2026-11-29). A preferred model keeps its on-demand Lambda pool and Modal fallback. A request, registration or score item goes to one of its slots only while that slot is in the watchdog's published `configured_slots` and its last probe passed (never fails open); otherwise it uses the on-demand pool. Registration that fails on every home slot falls back to the pool; unregister clears every configured slot (best effort) and then the pool. To re-add a 27B slot, set `LARGE_SLOTS` (e.g. `(9,)`; `SLOT_MODELS` and `PREFERRED_MODELS` follow), deploy, then list it in `target_slots`; it boots as FP8 (`Qwen/Qwen3.8-27B-FP8`) under `flash-27b-reservation-20261128-<n>`.
@@ -26,7 +26,7 @@
 | Modal Secret (main) | `flash-reserved-h100-workers-20261127` | `FLASH_RESERVED_H100_WORKERS` (the worker list) and `LAMBDA_API_KEY` (reboots only) |
 | Modal Dict (main) | `flash-reserved-h100-acquire-20261127` | acquisition records per slot (`slot-<n>`), `workers` (qualified, secret-shaped entries), `target_slots` |
 | Modal Dict (main) | `flash-reserved-h100-health-20261127` | per-slot watchdog state and `configured_slots`, written by the watchdog |
-| Lambda instances | `flash-h100-reservation-20261127-<n>` (1–8); `flash-27b-reservation-20261128-<n>` only if a 27B slot is re-added | the workers; the training provider never sweeps these name prefixes |
+| Lambda instances | `flash-h100-reservation-20261127-<n>` (1–5); `flash-27b-reservation-20261128-<n>` only if a 27B slot is re-added | the workers; the training provider never sweeps these name prefixes |
 
 **Workers secret entry**, one per slot (exactly what the acquire Dict publishes under `workers`):
 
@@ -34,17 +34,17 @@
 {"slot": 1, "model": "Qwen/Qwen3.5-9B-Base", "instance_id": "…", "ip": "…", "revision": "<40-hex release>", "tls": {"cert": "…", "token": "…"}}
 ```
 
-Every entry must name a declared slot (1–8) and that slot's model (`Qwen/Qwen3.5-9B-Base`). Otherwise the proxies and the watchdog reject the whole list, and the deploy serves nothing for 9B Base. In particular, never copy an old entry for the retired slots 9–11 into the secret; the acquire Dict drops such entries from `workers` itself.
+Every entry must name a declared slot (1–5) and that slot's model (`Qwen/Qwen3.5-9B-Base`). Otherwise the proxies and the watchdog reject the whole list, and the deploy serves nothing for 9B Base. In particular, never copy an old entry for the retired slots 6–11 into the secret; the acquire Dict drops such entries from `workers` itself.
 
 ## Acquisition (`reserved_h100_acquire`)
-Scheduled every 120 s on the main serving app, whenever the deploy has `LAMBDA_API_KEY`. For each target slot (default the eight 9B Base slots; a re-added 27B slot only when `target_slots` lists it; undeclared slots in `target_slots` are ignored; set `target_slots` to `[]` in the acquire Dict to stop) that the workers secret does not hold:
+Scheduled every 120 s on the main serving app, whenever the deploy has `LAMBDA_API_KEY`. For each target slot (default the five 9B Base slots; a re-added 27B slot only when `target_slots` lists it; undeclared slots in `target_slots` are ignored; set `target_slots` to `[]` in the acquire Dict to stop) that the workers secret does not hold:
 - **Launch:** at most one per cycle, for the lowest empty slot, only on a single-H100 US Lambda shape with capacity (the cheapest offered: `gpu_1x_h100_pcie` $3.79/h or `gpu_1x_h100_sxm5` $4.89/h as of 2026-11-28). With no capacity it retries next cycle, indefinitely. Workers boot with the standard cloud-init from `bootstrap.user_data` at the deploy's `FREESOLO_DEPLOYMENT_SHA`, mounting the region's hosting-cache filesystem. The record (with the TLS pin and token, never the private key) is written before the launch request.
 - **Reconcile:** records are matched to instances by name. An ambiguous launch is not resubmitted for 30 minutes. An instance with no record is never adopted. A record whose instance disappeared, or that names another model than its slot's (a slot renumbered to another model), is dropped and the slot reacquired.
 - **Qualify and publish:** an active worker must report `ok`, its slot's model, the record's revision and `configured_gpu == "H100"`, then answer a one-token canary. Its entry is then published under `workers`.
 - Publishing does not route anything. Nothing here terminates an instance or touches slots the secret holds.
 
 ## Switching on (operator)
-1. Wait until the deploy logs show `reserved H100 acquire: {... 'published': [1, 2, 3, 4, 5, 6, 7, 8]}`, or read `workers` from the acquire Dict and check it has the entries you want switched on. A partial list is fine: 9B Base serves on the slots present.
+1. Wait until the deploy logs show `reserved H100 acquire: {... 'published': [1, 2, 3, 4, 5]}`, or read `workers` from the acquire Dict and check it has the entries you want switched on. A partial list is fine: 9B Base serves on the slots present.
 2. Create the Secret `flash-reserved-h100-workers-20261127` in main with `FLASH_RESERVED_H100_WORKERS` = that `workers` list as JSON, and `LAMBDA_API_KEY`.
 3. Re-run the "Deploy serving Modal app" workflow on main (control app, then serving).
    - Check the deploy log for `reserved H100 serving ON in main`.
@@ -77,10 +77,10 @@ A slot that leaves `SLOT_MODELS` becomes undeclared, and `parse_workers` rejects
 3. Terminate its Lambda instance.
 4. Then merge the code change. Acquisition drops undeclared published entries by itself.
 
-The 2026-11-29 cut to slots 1–8 followed this order: `target_slots` set to `[1, ..., 8]`, the workers secret rebuilt with slots 1–8, serving redeployed, then the slot 9, 10 and 11 instances terminated, all before the code change merged.
+The 2026-11-29 cut to slots 1–8 followed this order: `target_slots` set to `[1, ..., 8]`, the workers secret rebuilt with slots 1–8, serving redeployed, then the slot 9, 10 and 11 instances terminated, all before the code change merged. The 2026-11-30 cut to slots 1–5 (load had dropped to ~2% KV usage per slot) did the same for slots 6, 7 and 8.
 
 ## Ownership (ongoing)
-- **Billing:** the instances are plain on-demand Lambda VMs. They run, and bill, until an operator terminates them, so treat them as a fixed monthly cost (8 x H100, all 9B Base).
+- **Billing:** the instances are plain on-demand Lambda VMs. They run, and bill, until an operator terminates them, so treat them as a fixed monthly cost (5 x H100, all 9B Base).
 - **Lost or replaced instance:** remove the slot's entry from the workers secret and redeploy (9B Base keeps serving on the other slots). Acquisition then reacquires the slot. Copy its newly published entry back into the secret and redeploy again.
 - **New release:** a proxy refuses a worker whose reported `deployment_sha` differs from its entry's `revision`. Before deploying a release that changes the worker protocol, re-bootstrap each worker: edit `/opt/flash/worker.env` (`FREESOLO_DEPLOYMENT_SHA`) and `/opt/flash/setup.sh` (revision and `RUNTIME_IMAGE`), then `sudo docker rm -f flash-worker && sudo rm -rf /opt/flash-source/* && sudo bash /opt/flash/setup.sh`. Then update each entry's `revision` in the secret. SSH as `ubuntu@<ip>` with key `freesolo-serving`.
 
