@@ -31,9 +31,31 @@ MAX_KEEPALIVE_CONNECTIONS = 32
 
 
 class WorkerError(RuntimeError):
-    def __init__(self, message, status_code=502):
+    """A worker call failed.
+
+    ``connect_failed``: no connection to the worker could be opened (refused, reset or a TLS
+    failure during the handshake, or the connect timed out), so the request was never sent.
+    ``retryable``: the request may run again on another worker (``reserved_retry``): it was never
+    sent, or the worker failed it (HTTP 5xx other than 504, its engine failed, or the connection
+    broke) before producing any output. Never set for timeouts, 4xx or after a streamed event.
+    """
+
+    def __init__(self, message, status_code=502, connect_failed=False, retryable=False):
         self.status_code = status_code
+        self.connect_failed = connect_failed
+        self.retryable = retryable or connect_failed
         super().__init__(message)
+
+    def __reduce__(self):
+        # Explicit, so the kind and status survive pickling across the Modal call to the router.
+        args = (str(self), self.status_code, self.connect_failed, self.retryable)
+        return type(self), args
+
+
+# httpx raises these only while opening a new connection (TCP connect plus TLS handshake), before
+# any byte of the request is written; a pooled connection that dies mid-request raises
+# ReadError/WriteError/RemoteProtocolError instead. PoolTimeout (a local wait) is not one.
+CONNECT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout)
 
 
 _SAFE_KIND = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -62,6 +84,8 @@ def check_response(response):
         raise WorkerError(
             f"Lambda worker request failed ({detail})",
             504 if response.status_code == 504 else 502,
+            # The worker failed the request (e.g. its engine died); a 504 is its own timeout.
+            retryable=response.status_code >= 500 and response.status_code != 504,
         )
 
 
@@ -123,12 +147,14 @@ class WorkerTransport:
             if path == "/generate" and result.get("request_id") != body["generation_id"]:
                 raise WorkerError("Lambda returned a mismatched generation id")
             return result
+        except CONNECT_ERRORS as exc:
+            raise WorkerError("Lambda worker connection failed", connect_failed=True) from exc
         except httpx.TimeoutException as exc:
             if isinstance(exc, httpx.PoolTimeout):
                 logger.warning("Lambda worker pool exhausted: %s", self.pool_stats())
             raise WorkerError("Lambda worker request timed out", 504) from exc
-        except httpx.HTTPError as exc:
-            raise WorkerError("Lambda worker connection failed") from exc
+        except httpx.HTTPError as exc:  # the connection broke before a full response arrived
+            raise WorkerError("Lambda worker connection failed", retryable=True) from exc
         finally:
             if lease_task is not None:
                 lease_task.cancel()
@@ -150,7 +176,7 @@ class WorkerTransport:
 
     async def stream(self, body):
         response = lines = None
-        terminal = False
+        terminal = yielded = False
         await self.call("/lease", {"generation_id": body["generation_id"]})
         lease_task = asyncio.create_task(self._renew_lease(body["generation_id"]))
         try:
@@ -165,13 +191,23 @@ class WorkerTransport:
                 if terminal:
                     raise WorkerError("Lambda returned data after completion")
                 terminal = event.get("type") == "final"
+                yielded = True
                 yield event
             if not terminal:
-                raise WorkerError("Lambda stream ended without completion")
+                raise WorkerError("Lambda stream ended without completion", retryable=True)
+        except CONNECT_ERRORS as exc:  # raised only by the send, before any event
+            raise WorkerError("Lambda stream connection failed", connect_failed=True) from exc
         except httpx.HTTPError as exc:
             if isinstance(exc, httpx.PoolTimeout):
                 logger.warning("Lambda worker pool exhausted: %s", self.pool_stats())
-            raise WorkerError("Lambda stream connection failed") from exc
+            timeout = isinstance(exc, httpx.TimeoutException)
+            raise WorkerError(
+                "Lambda stream connection failed", retryable=not (timeout or yielded)
+            ) from exc
+        except WorkerError as exc:
+            if exc.retryable and yielded:  # output already left the worker: never run it again
+                raise WorkerError(str(exc), exc.status_code) from exc
+            raise
         finally:
             # Release the connection first, and even when a second cancellation interrupts the
             # lease cleanup below: an unclosed streamed response holds its pool slot forever.
@@ -229,8 +265,9 @@ def _event(line):
     if event.get("lambda_error") == "value_error":
         raise ValueError(event["message"])
     if event.get("lambda_error"):
+        timeout = event["lambda_error"] == "timeout"
+        # An engine error retries elsewhere only before any event (``stream`` clears it after).
         raise WorkerError(
-            "Lambda generation failed",
-            504 if event["lambda_error"] == "timeout" else 502,
+            "Lambda generation failed", 504 if timeout else 502, retryable=not timeout
         )
     return event
