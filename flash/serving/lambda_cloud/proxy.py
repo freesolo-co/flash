@@ -94,7 +94,9 @@ class LambdaEngineProxy:
     async def _health(self):
         async with asyncio.timeout(10):
             self._health_cache = await self._transport.call("/health")
-        return self._health_cache
+        # This proxy's own pools: connections stuck in use here starve every request with
+        # PoolTimeout while the worker itself looks idle and healthy.
+        return {**self._health_cache, "proxy_pool": self._transport.pool_stats()}
 
     async def _register(self, record, deployment_generation=None):
         return await self._transport.call(
