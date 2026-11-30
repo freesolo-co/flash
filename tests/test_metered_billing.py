@@ -147,7 +147,12 @@ def test_sft_runner_meters_from_first_update_to_child_exit(worker_context, monke
 
     watcher = SimpleNamespace(start=lambda: None, stop=drain)
     child = SimpleNamespace(resume_step=0, watcher=watcher)
-    progress = SimpleNamespace(values={"step": 0}, expected_components=(), runtime_verified=True)
+    progress = SimpleNamespace(
+        values={"step": 0},
+        expected_components=(),
+        runtime_verified=True,
+        metrics_last_fields=dict,
+    )
     sft_train_runner._run_sft_child(child, 10, progress, lambda line: None, context=worker_context)
     assert worker_context.phase_timings.snapshot()["billable_train_s"] == pytest.approx(3600.0)
     now[0] = 99999.0

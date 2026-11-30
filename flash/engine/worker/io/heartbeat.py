@@ -124,8 +124,32 @@ _HB_CRITICAL_UPLOAD_LOCK_TIMEOUT_S = 120.0
 # back when the commit fails, and the rollback has to decide whether a NEWER heartbeat already
 # moved the clock (the reason the old code carried a claim sequence). This says only "a commit is
 # in flight right now", is cleared in a finally, and so cannot strand the throttle on a failure.
-# retain at least one metric row per second across the 900s training heartbeat throttle window.
-GRPO_METRIC_HISTORY_LIMIT = 1024
+
+# per-step metric history (`metrics_last`) kept by every trainer -- grpo, sft and custom -- so the
+# console charts the whole run rather than its latest step. retain at least one metric row per second
+# across the 900s training heartbeat throttle window; run status persists the same tail
+# (`status._STATUS_METRICS_HISTORY_LIMIT`).
+METRIC_HISTORY_LIMIT = 1024
+# run status keeps only the first 64 keys of any heartbeat dict (`status._sanitize_status_value`),
+# so a metric row built from caller-supplied keys must fit its step inside them.
+STATUS_ROW_KEYS = 64
+
+
+def append_step_metrics(
+    backlog: list[dict], metrics: dict, *, limit: int = METRIC_HISTORY_LIMIT
+) -> None:
+    """record one step in a bounded, de-duplicated backlog, latest wins.
+
+    verl reprints a step on a validation pass, and a resumed run replays its resume step, so a
+    repeat must replace rather than append -- otherwise the CLI renders the same step twice. the
+    heartbeat thread reads ``backlog`` while the stdout loop writes it, so the new contents are
+    published in ONE slice assignment: a filter/append/truncate sequence would let that reader
+    observe a torn intermediate state with the step momentarily missing.
+    """
+    step = metrics.get("step")
+    kept = [item for item in backlog if item.get("step") != step]
+    kept.append(metrics)
+    backlog[:] = kept[-limit:]
 
 
 def _dump_thread_stacks(reason: str) -> None:
@@ -227,7 +251,6 @@ def heartbeat(
     context: WorkerContext,
     **kw,
 ):
-
     genuine_progress = not liveness
     with context.heartbeat_state.lock:
         if stage == "checkpoint_upload_failed":

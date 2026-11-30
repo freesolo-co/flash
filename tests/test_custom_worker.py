@@ -6,6 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from flash.engine.worker.io.heartbeat import HeartbeatState
+
 
 def test_slow_restore_does_not_consume_controller_idle_allowance(tmp_path, monkeypatch):
     from flash.custom import worker
@@ -20,7 +22,9 @@ def test_slow_restore_does_not_consume_controller_idle_allowance(tmp_path, monke
     )
     spec = replace(spec, custom={**spec.custom, "resolved_resume": {"path": "saved"}})
     context = SimpleNamespace(
-        config=SimpleNamespace(spec=spec, attempt=0), remaining_wall_seconds=lambda: 3600
+        config=SimpleNamespace(spec=spec, attempt=0),
+        heartbeat_state=HeartbeatState(),
+        remaining_wall_seconds=lambda: 3600,
     )
     clock = [100.0]
     monkeypatch.setattr(worker.time, "monotonic", lambda: clock[0])
@@ -70,7 +74,9 @@ def test_warm_start_downloads_verified_source_before_loading_backend(monkeypatch
     )
     spec = replace(spec, train=replace(spec.train, lora_rank=32, lora_alpha=64))
     context = SimpleNamespace(
-        config=SimpleNamespace(spec=spec, attempt=0), remaining_wall_seconds=lambda: 3600
+        config=SimpleNamespace(spec=spec, attempt=0),
+        heartbeat_state=HeartbeatState(),
+        remaining_wall_seconds=lambda: 3600,
     )
     calls = []
 
@@ -134,7 +140,9 @@ def test_resume_builds_the_lora_from_the_checkpoint_adapter(monkeypatch):
     }
     spec = replace(spec, custom={**spec.custom, "resolved_resume": resolved})
     context = SimpleNamespace(
-        config=SimpleNamespace(spec=spec, attempt=0), remaining_wall_seconds=lambda: 3600
+        config=SimpleNamespace(spec=spec, attempt=0),
+        heartbeat_state=HeartbeatState(),
+        remaining_wall_seconds=lambda: 3600,
     )
     store = Mock()
     store.download_adapter.return_value = "/tmp/resume/adapter"
@@ -164,7 +172,9 @@ def _managed_worker(tmp_path, monkeypatch, *, wall=3600, remaining=50_000.0):
         }
     )
     context = SimpleNamespace(
-        config=SimpleNamespace(spec=spec, attempt=0), remaining_wall_seconds=lambda: remaining
+        config=SimpleNamespace(spec=spec, attempt=0),
+        heartbeat_state=HeartbeatState(),
+        remaining_wall_seconds=lambda: remaining,
     )
     backend = Mock()
     backend.algorithm_state = {"cursor": 7}
@@ -295,3 +305,105 @@ def test_attach_is_reported_promptly_and_a_lost_session_persists_its_time(tmp_pa
     final = beats.call_args_list[-1]
     assert final.args[0] == "custom_waiting"
     assert final.kwargs["session_seconds"] == 25
+
+
+def _commit_steps(worker, context, monkeypatch, operations):
+    """Run a session whose controller performs ``operations`` through the commit hook."""
+
+    def serve(session, *args, **kwargs):
+        session.attach()
+        for operation, output in operations:
+            if operation == "optim_step":
+                session.step += 1
+            session.on_commit(session, operation, output)
+        session.closed = True
+        return "ended"
+
+    monkeypatch.setattr(worker, "serve_session", serve)
+    worker.run(context=context)
+
+
+def test_custom_steps_accumulate_metric_history_in_the_heartbeat(tmp_path, monkeypatch):
+    worker, context, _, beats = _managed_worker(tmp_path, monkeypatch)
+    _commit_steps(
+        worker,
+        context,
+        monkeypatch,
+        [
+            ("forward_backward", {"metrics": {"surrogate_loss": 2.0, "reward": 0.1}}),
+            ("optim_step", {"metrics": {"grad_norm": 1.5, "learning_rate": 1e-5}}),
+            ("forward_backward", {"metrics": {"surrogate_loss": 1.0, "reward": 0.2}}),
+            ("forward_backward", {"metrics": {"surrogate_loss": 0.5, "reward": 0.3}}),
+            ("optim_step", {"metrics": {"grad_norm": 1.0, "learning_rate": 1e-5}}),
+            ("optim_step", {"metrics": {"grad_norm": 0.5, "learning_rate": 1e-5}}),
+        ],
+    )
+    steps = [c for c in beats.call_args_list if c.args[0] == "custom_step"]
+    # every step heartbeat carries the whole history, not just its own row: custom_step is
+    # throttled, so a dropped heartbeat must not drop its step from the chart.
+    assert [len(c.kwargs["metrics_last"]) for c in steps] == [1, 2, 3]
+    assert steps[-1].kwargs["metrics_last"] == [
+        {"surrogate_loss": 2.0, "reward": 0.1, "grad_norm": 1.5, "learning_rate": 1e-5, "step": 1},
+        # the latest accumulation call's value wins for a repeated key.
+        {"surrogate_loss": 0.5, "reward": 0.3, "grad_norm": 1.0, "learning_rate": 1e-5, "step": 2},
+        # a step with no forward_backward does not inherit the previous step's metrics.
+        {"grad_norm": 0.5, "learning_rate": 1e-5, "step": 3},
+    ]
+    done = next(c for c in beats.call_args_list if c.args[0] == "done")
+    assert done.kwargs["metrics_last"] == steps[-1].kwargs["metrics_last"]
+    # the worker's error path reads the same backlog.
+    assert context.heartbeat_state.metrics_last == steps[-1].kwargs["metrics_last"]
+
+
+def test_custom_metric_history_dedupes_steps_and_is_bounded(tmp_path, monkeypatch):
+    from flash.engine.worker.io.heartbeat import METRIC_HISTORY_LIMIT
+
+    worker, context, _, beats = _managed_worker(tmp_path, monkeypatch)
+    operations = [("forward_backward", {"metrics": {"reward": 1.0}}), ("zero_grad", {})]
+    operations += [("optim_step", {"metrics": {"grad_norm": float(i)}}) for i in range(1030)]
+    _commit_steps(worker, context, monkeypatch, operations)
+    history = [c for c in beats.call_args_list if c.args[0] == "custom_step"][-1].kwargs[
+        "metrics_last"
+    ]
+    # the same cap grpo uses; the oldest steps fall off.
+    assert len(history) == METRIC_HISTORY_LIMIT
+    assert [row["step"] for row in history] == list(range(1031 - METRIC_HISTORY_LIMIT, 1031))
+    # zero_grad discarded the abandoned accumulation's metrics.
+    assert all("reward" not in row for row in history)
+
+
+def test_custom_metric_rows_keep_their_step_through_status_persistence(tmp_path, monkeypatch):
+    """A controller may report 64 metrics per call; the persisted row must still carry its step."""
+    from flash.runner.lifecycle.status import _sanitize_status_value
+
+    worker, context, _, beats = _managed_worker(tmp_path, monkeypatch)
+    many = {f"m{i:02d}": float(i) for i in range(64)}
+    _commit_steps(
+        worker,
+        context,
+        monkeypatch,
+        [
+            ("forward_backward", {"metrics": many}),
+            ("forward_backward", {"metrics": {"other": 1.0}}),
+            ("optim_step", {"metrics": {"grad_norm": 1.0, "learning_rate": 1e-5}}),
+        ],
+    )
+    hb = next(c for c in beats.call_args_list if c.args[0] == "custom_step").kwargs
+    (row,) = _sanitize_status_value({"metrics_last": hb["metrics_last"]})["metrics_last"]
+    assert "truncated" not in row
+    assert row["step"] == 1
+    assert row["grad_norm"] == 1.0
+    assert row["learning_rate"] == 1e-5
+    assert len(row) == 64
+    # controller metrics fill the remaining keys in the order they were reported.
+    assert row["m00"] == 0.0
+    assert "other" not in row
+
+
+def test_custom_replayed_step_replaces_its_row(tmp_path, monkeypatch):
+    worker, context, _, beats = _managed_worker(tmp_path, monkeypatch)
+    # a backlog that already holds step 1 (e.g. a session restored at step 0 replaying it).
+    context.heartbeat_state.metrics_last[:] = [{"step": 1, "grad_norm": 9.0}]
+    _commit_steps(worker, context, monkeypatch, [("optim_step", {"metrics": {"grad_norm": 1.0}})])
+    step = next(c for c in beats.call_args_list if c.args[0] == "custom_step")
+    assert step.kwargs["metrics_last"] == [{"grad_norm": 1.0, "step": 1}]

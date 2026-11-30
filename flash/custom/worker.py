@@ -13,7 +13,12 @@ from flash.custom.checkpoints import RunCheckpoints
 from flash.custom.server import serve_session
 from flash.custom.session import TrainingSession
 from flash.engine.worker.io import artifacts as hf
-from flash.engine.worker.io.heartbeat import heartbeat, liveness_heartbeat
+from flash.engine.worker.io.heartbeat import (
+    STATUS_ROW_KEYS,
+    append_step_metrics,
+    heartbeat,
+    liveness_heartbeat,
+)
 from flash.engine.worker.train.core.child.checkpoint_schedule import CheckpointClock
 
 
@@ -81,6 +86,39 @@ class SessionMeter:
         if self.started_at is not None:
             fields["session_started_at"] = self.started_at
         return fields
+
+
+class StepMetricHistory:
+    """Per-step metric rows for the heartbeat's `metrics_last`, kept across steps.
+
+    One row per optimizer step (a repeated step replaces its row), so the console charts the
+    run's history rather than its latest step: optim_step's own metrics, plus those the controller
+    reported through forward_backward since the previous step (surrogate_loss plus its own; a key
+    reported by several accumulation calls keeps its latest value) as far as the row's key bound
+    allows. The backlog is
+    the heartbeat state's, so the worker's error path reports it too (entry/worker.py:_err_metrics).
+    """
+
+    def __init__(self, backlog):
+        self.backlog = backlog
+        self.pending = {}
+
+    def observe(self, operation, output, step):
+        if operation == "forward_backward":
+            self.pending.update(output.get("metrics", {}))
+        elif operation == "zero_grad":
+            self.pending.clear()
+        elif operation == "optim_step":
+            # step and optim_step's own metrics first: run status keeps only a row's first
+            # STATUS_ROW_KEYS entries, and a row without its step is dropped by every reader.
+            row = {"step": step, **output.get("metrics", {})}
+            extra = [item for item in self.pending.items() if item[0] not in row]
+            row.update(extra[: max(0, STATUS_ROW_KEYS - len(row))])
+            self.pending.clear()
+            append_step_metrics(self.backlog, row)
+
+    def fields(self):
+        return {"metrics_last": list(self.backlog)} if self.backlog else {}
 
 
 def unfinished_session_error(session, reason, saved):
@@ -221,7 +259,10 @@ def run(*, context):
     session.last_activity = time.monotonic()
     meter = SessionMeter()
     session.on_attach = meter.attach
-    session_fields = meter.fields
+    history = StepMetricHistory(context.heartbeat_state.metrics_last)
+
+    def session_fields():
+        return {**meter.fields(), **history.fields()}
 
     def save():
         if session.step not in checkpoints.published:
@@ -235,6 +276,7 @@ def run(*, context):
     clock = CheckpointClock() if spot else None
 
     def committed(current, operation, output):
+        history.observe(operation, output, current.step)
         if operation == "optim_step":
             if checkpoint_due(spec.train, clock, current.step, current.max_steps):
                 output["checkpoint_ref"] = save()
@@ -244,7 +286,6 @@ def run(*, context):
                 "custom_step",
                 step=current.step,
                 total_steps=current.max_steps,
-                metrics_last=[{"step": current.step, **output.get("metrics", {})}],
                 metrics=output.get("metrics", {}),
                 **session_fields(),
                 context=context,
