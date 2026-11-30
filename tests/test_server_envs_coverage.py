@@ -395,7 +395,7 @@ def test_recover_deployments_selects_busy_and_skips_missing(monkeypatch):
         {"run_id": "r-held"},
         {"run_id": "r-missing"},
     ]
-    monkeypatch.setattr(serving.db, "all_runs", lambda: rows)
+    monkeypatch.setattr(serving_completion.db, "all_runs", lambda: rows)
 
     statuses = {
         # busy with no timestamp
@@ -479,7 +479,7 @@ def test_recover_deployments_rechecks_busy_state_under_lock(monkeypatch):
             spec={"run_id": run_id, "model": "Qwen/Qwen3.5-9B", "algorithm": "sft"},
         )
 
-    monkeypatch.setattr(serving.db, "all_runs", lambda: [{"run_id": "r-settled"}])
+    monkeypatch.setattr(serving_completion.db, "all_runs", lambda: [{"run_id": "r-settled"}])
     monkeypatch.setattr(run_status, "get_status", get_status)
     assert serving_completion.recover_deployments() == 0
 
@@ -491,7 +491,7 @@ def test_recover_deployments_retires_a_ready_deployment_this_build_cannot_serve(
     # as active, and only BUSY states were recovered at startup. the record therefore survived
     # every restart as a deployment that looks live and can never respond.
     rows = [{"run_id": "r-retired"}, {"run_id": "r-servable"}]
-    monkeypatch.setattr(serving.db, "all_runs", lambda: rows)
+    monkeypatch.setattr(serving_completion.db, "all_runs", lambda: rows)
 
     project = "11111111-1111-4111-8111-111111111111"
     statuses = {
@@ -561,7 +561,7 @@ def test_recovery_removes_only_unfinished_checkpoint_and_reports_inventory(monke
         },
     )
     before = run_status.get_status("r-stale").deployments["r-stale/final"]
-    monkeypatch.setattr(serving.db, "all_runs", lambda: [{"run_id": "r-stale"}])
+    monkeypatch.setattr(serving_completion.db, "all_runs", lambda: [{"run_id": "r-stale"}])
     monkeypatch.setattr(serving_completion, "_spec_is_unservable", lambda _status: False)
     monkeypatch.setenv("FLASH_DEPLOY_SYNC", "1")
     monkeypatch.setattr(serving_completion, "run_serving_org_id", lambda _status: "org-1")

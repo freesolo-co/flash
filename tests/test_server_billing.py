@@ -829,7 +829,7 @@ def test_record_run_failure_does_not_submit(api, monkeypatch):
     """If ``db.record_run`` fails (e.g. SQLite locked/full), submit_job is not reached."""
     import flash.server.platform.db as db_mod
 
-    def failing_record(run_id, key_id):
+    def failing_record(run_id, key_id, **_kwargs):
         raise RuntimeError("database is locked")
 
     monkeypatch.setattr(db_mod, "record_run", failing_record)

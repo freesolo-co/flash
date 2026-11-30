@@ -31,6 +31,7 @@ from flash.server.platform.deps import (
     _parse_spec,
     _require_bool,
     _runtime_secrets,
+    listed_runs,
     require_key,
     require_owned_or_manageable_run,
     require_owned_run,
@@ -440,7 +441,12 @@ def _create_run(
             )
         owner = db.run_owner(run_id)
         if owner is None:
-            db.record_run(run_id, key["id"])
+            # the org the status will persist (billing org, else platform org): the listing index.
+            db.record_run(
+                run_id,
+                key["id"],
+                org_id=affordability_org_id or platform_context.get("org_id"),
+            )
         elif owner != key["id"] or not reserved_identity:
             raise HTTPException(409, "run ownership conflict")
         submission_started = True
@@ -497,13 +503,7 @@ def _create_run(
 
 @router.get("/v1/runs")
 def list_runs(key: Annotated[dict, Depends(require_key)]):
-    out = []
-    for row in db.runs_for_key(key["id"]):
-        try:
-            out.append(runner_status.get_status(row["run_id"]).to_dict())
-        except FileNotFoundError:
-            continue
-    return {"runs": out}
+    return {"runs": [status.to_dict() for status in listed_runs(key)]}
 
 
 @router.get("/v1/runs/{run_id}")

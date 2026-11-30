@@ -31,9 +31,10 @@ from flash.runner.supervise.transitions import (
 )
 from flash.serve.contract.errors import ServingError
 from flash.serve.deployment.readiness import DEPLOYMENT_TIMEOUT_SECONDS
-from flash.server.platform import auth, db
+from flash.server.platform import auth
 from flash.server.platform.deps import (
     _require_bool,
+    listed_runs,
     require_key,
     require_manageable_run,
     require_owned_or_manageable_run,
@@ -546,8 +547,9 @@ def _deployment_listing_scope(
     Mirrors ``deps.require_manageable_run``: on a managed plane the internal key is the platform proxy
     and owns the runs it submitted on every org's behalf, so an unscoped listing would cross
     orgs. It must name the org AND project it lists for, exactly as it must to manage a single
-    deployment. The headers are honored only for the internal key; a user key can only ever see
-    its own runs, and a standalone plane is single-tenant and keeps the exact-key listing.
+    deployment. The headers are honored only for the internal key; a user key sees the user-submitted
+    runs of its own org (``deps.listed_runs``), and a standalone plane is single-tenant and keeps
+    the exact-key listing.
     """
     if key.get("auth_kind") != "internal" or auth.standalone():
         return None
@@ -588,11 +590,7 @@ def deployments(
 ):
     scope = _deployment_listing_scope(key, x_freesolo_org_id, x_freesolo_project_id)
     out = []
-    for row in db.runs_for_key(key["id"]):
-        try:
-            status = run_status.get_status(row["run_id"])
-        except FileNotFoundError:
-            continue
+    for status in listed_runs(key):
         if scope is not None and not _in_deployment_listing_scope(status, *scope):
             continue
         for record in status.deployments.values():
