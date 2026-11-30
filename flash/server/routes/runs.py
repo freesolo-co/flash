@@ -32,6 +32,7 @@ from flash.server.platform.deps import (
     _require_bool,
     _runtime_secrets,
     require_key,
+    require_owned_or_manageable_run,
     require_owned_run,
     require_readable_run,
 )
@@ -570,8 +571,14 @@ def run_worker_output(
 
 
 @router.post("/v1/runs/{run_id}/cancel")
-def cancel(run_id: str, request: Request, key: Annotated[dict, Depends(require_key)]):
-    require_owned_run(run_id, key)
+def cancel(
+    run_id: str,
+    request: Request,
+    key: Annotated[dict, Depends(require_key)],
+    x_freesolo_org_id: Annotated[str | None, Header()] = None,
+    x_freesolo_project_id: Annotated[str | None, Header()] = None,
+):
+    require_owned_or_manageable_run(run_id, key, x_freesolo_org_id, x_freesolo_project_id)
     try:
         status = cancel_run(run_id)
         if status.state == "cancelled":

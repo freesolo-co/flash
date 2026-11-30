@@ -36,7 +36,7 @@ from flash.server.platform.deps import (
     _require_bool,
     require_key,
     require_manageable_run,
-    require_owned_run,
+    require_owned_or_manageable_run,
 )
 from flash.server.platform.internal_client import run_org_id, run_serving_org_id
 
@@ -439,10 +439,16 @@ def undeploy(
 
 
 @router.post("/v1/runs/{run_id}/export")
-def export(run_id: str, key: Annotated[dict, Depends(require_key)], payload: dict | None = None):
+def export(
+    run_id: str,
+    key: Annotated[dict, Depends(require_key)],
+    payload: dict | None = None,
+    x_freesolo_org_id: Annotated[str | None, Header()] = None,
+    x_freesolo_project_id: Annotated[str | None, Header()] = None,
+):
     """Copy a run's trained adapter into a user-owned HuggingFace repo."""
     payload = payload or {}
-    require_owned_run(run_id, key)
+    require_owned_or_manageable_run(run_id, key, x_freesolo_org_id, x_freesolo_project_id)
     repository = str(payload.get("repository") or "").strip()
     if not repository:
         raise HTTPException(
@@ -465,7 +471,9 @@ def export(run_id: str, key: Annotated[dict, Depends(require_key)], payload: dic
     private = _require_bool(payload, "private", True)
 
     with deployment_locks._deploy_lock(run_id):
-        status = require_owned_run(run_id, key)
+        status = require_owned_or_manageable_run(
+            run_id, key, x_freesolo_org_id, x_freesolo_project_id
+        )
         try:
             effective_spec = effective_spec_from_status(status)
         except ValueError as exc:
