@@ -30,6 +30,9 @@ while it is configured and its last probe passed, and otherwise to the model's o
 
 The watchdog also publishes the configured slots (the workers secret); the router never
 routes to a declared slot outside them.
+
+A request whose worker fails it before any output runs once more on another slot
+(``reserved_retry``), which covers the minutes before the watchdog quarantines a dead worker.
 """
 
 import asyncio
@@ -272,12 +275,6 @@ async def run_once(workers, store, lambda_api, model_for, *, transport_factory, 
     return report
 
 
-def in_flight(view, slot):
-    """Count a generation on ``slot`` in ``view``'s router-local load; a no-op without a view
-    or for a non-reserved engine (``slot`` None)."""
-    return view.track(slot) if view is not None else contextlib.nullcontext()
-
-
 async def each_slot(engines, model, slots, label, call):
     """Run ``call(engine)`` on each slot with a bound; succeed if any slot succeeds.
 
@@ -439,6 +436,7 @@ class HealthView:
         self.loads = reserved_routing.SlotLoad()  # this router's in-flight generations per slot
         self._turn = itertools.count()  # least-loaded tie rotation
         self._picks, self._spills = Counter(), Counter()
+        self.retries, self.retry_ok = Counter(), Counter()  # per failed slot (reserved_retry)
         self._logged_at = None
         self._logger = None  # periodic flush task, started by the first routed request
 
@@ -461,20 +459,38 @@ class HealthView:
             return usable
         return home_slots(key, self.slots_for(model), usable)
 
-    async def route(self, model, record=None):
-        """The reserved slot for a request; None sends it to the model's on-demand pool."""
+    async def route(self, model, record=None, avoid=None):
+        """The reserved slot for a request; None sends it to the model's on-demand pool.
+        ``avoid``: the slot that just failed this request (its retry goes elsewhere)."""
         from . import reserved
 
         if model in reserved.MODELS:
-            return await self.next_slot(model, record)
+            return await self.next_slot(model, record, avoid)
         if model in reserved.PREFERRED_MODELS:
-            return await self.preferred_slot(model, record)
+            return await self.preferred_slot(model, record, avoid)
         return None
 
-    async def next_slot(self, model, record=None):
-        """A routable slot serving ``model``: bounded-load for a checkpoint ``record``,
-        least-loaded otherwise."""
-        return self._pick(model, record, await self.usable(model))
+    async def next_slot(self, model, record=None, avoid=None):
+        """A routable slot serving ``model`` other than ``avoid`` (unless it is the only one):
+        bounded-load for a checkpoint ``record``, least-loaded otherwise."""
+        usable = await self.usable(model)
+        return self._pick(model, record, [s for s in usable if s != avoid] or usable)
+
+    async def can_retry(self, model, slot):
+        """Whether a request that failed on ``slot`` has somewhere else to go: another routable
+        slot of a slot-only model; for a preferred model, another healthy slot or its pool."""
+        from . import reserved
+
+        if model in reserved.PREFERRED_MODELS:
+            return True
+        return model in reserved.MODELS and any(s != slot for s in await self.usable(model))
+
+    def note_retry(self, failed, slot, exc):
+        """Count and log one retry off ``failed`` (to ``slot``; None: the on-demand pool)."""
+        self.retries[failed] += 1
+        target = f"slot {slot}" if slot is not None else "the on-demand pool"
+        reason = f"{type(exc).__name__}: {exc}"[:200]
+        print(f"reserved H100 retry: slot {failed} -> {target} after {reason}", flush=True)
 
     def track(self, slot):
         """Count one generation in flight on ``slot`` (None: not a reserved slot, no-op)."""
@@ -514,24 +530,30 @@ class HealthView:
         flush starts a new window, so each line covers about ROUTING_LOG_SECONDS."""
         now = self._clock()
         start, self._logged_at = self._logged_at, now
-        if start is None or not (self._picks or self.loads.snapshot()):
+        if start is None or not (self._picks or self.loads.snapshot() or self.retries):
             self._picks.clear()
             self._spills.clear()
+            self.retry_ok.clear()
             return None
         return self.log_summary(now - start)
 
     def log_summary(self, seconds):
-        """One line: this router's per-slot in-flight, picks and spills in the window."""
+        """One line: this router's per-slot in-flight, picks and spills in the window, and the
+        requests retried off each slot (``retries``) and how many of those succeeded."""
         summary = {
             "router": os.environ.get("MODAL_TASK_ID", ""),
             "seconds": round(seconds),
             "in_flight": dict(sorted(self.loads.snapshot().items())),
             "picks": dict(sorted(self._picks.items())),
             "spills": dict(sorted((s, n) for s, n in self._spills.items() if n)),
+            "retries": dict(sorted(self.retries.items())),
+            "retry_ok": dict(sorted(self.retry_ok.items())),
         }
         print(f"reserved H100 routing: {json.dumps(summary)}", flush=True)
         self._picks.clear()
         self._spills.clear()
+        self.retries.clear()
+        self.retry_ok.clear()
         return summary
 
     async def configured(self, model):
@@ -553,9 +575,10 @@ class HealthView:
             and SlotState.load(state).failures == 0
         ]
 
-    async def preferred_slot(self, model, record=None):
-        """A healthy slot for a preferred model's request, or None for its on-demand pool."""
-        usable = await self.healthy(model)
+    async def preferred_slot(self, model, record=None, avoid=None):
+        """A healthy slot for a preferred model's request other than ``avoid``, or None for its
+        on-demand pool."""
+        usable = [s for s in await self.healthy(model) if s != avoid]
         return self._pick(model, record, usable) if usable else None
 
     async def preferred_home(self, model, record=None):
