@@ -87,10 +87,15 @@ def register_control(app, secret, image, module_name):
     async def reap_lambda_workers():
         return await control().reap.remote.aio()
 
+    rechecks = []  # One BackgroundRefresh per container: a single in-flight recheck per model.
+
     async def choose_provider(model):
         # Routing reads leases independently of the serialized VM mutation queue.
         # A slow cloud launch must not hold incoming requests behind it.
-        from .pool_capacity import SharedCapacity, modal_pools
+        from .pool_capacity import BackgroundRefresh, SharedCapacity, modal_pools
+
+        if not rechecks:
+            rechecks.append(BackgroundRefresh(lambda m: control().refresh_capacity.remote.aio(m)))
 
         environment = os.environ["FLASH_LAMBDA_ENVIRONMENT"]
         fleet = Fleet(None, Ledger(), environment)
@@ -99,7 +104,7 @@ def register_control(app, secret, image, module_name):
             modal_pools(environment),
             Ledger(LEDGER_NAME + "-pools"),
             "",
-            refresh=control().refresh_capacity.remote.aio,
+            refresh=rechecks[0],
         )
         return await capacity.choose(model)
 

@@ -1,5 +1,6 @@
 """One replica budget shared by Lambda and its scale-to-zero Modal fallback."""
 
+import asyncio
 import logging
 import math
 import time
@@ -16,10 +17,44 @@ logger = logging.getLogger(__name__)
 # A replacement boots before the old GPU drains. Never start a second handoff
 # until the first has completed and the shared pool is back within its budget.
 HANDOFF_SURGE = 1
+# Routing waits this long for the serialized controller to recheck a pool, well
+# under the router's provider-selection timeout. A slower recheck keeps running.
+REFRESH_WAIT_SECONDS = 1
 
 
 def sequence_capacity(model):
     return int(engine_overrides_for(model).get("max_num_seqs", 64))
+
+
+class BackgroundRefresh:
+    """Single-flight controller recheck that routing waits on only briefly.
+
+    The controller serializes VM launches behind the same queue, so a recheck can
+    take minutes while Lambda VMs boot. Routing then decides from the allocation
+    the controller last published; the recheck still lands for later requests.
+    """
+
+    def __init__(self, refresh, *, wait=REFRESH_WAIT_SECONDS, clock=time.monotonic):
+        self.refresh, self.wait, self.clock = refresh, wait, clock
+        self.tasks = {}
+
+    async def __call__(self, model):
+        task = self.tasks.get(model)
+        if task is None:
+            task = self.tasks[model] = asyncio.create_task(self._run(model))
+        await asyncio.wait({task}, timeout=self.wait)  # Never cancels the recheck.
+
+    async def _run(self, model):
+        started = self.clock()
+        try:
+            await self.refresh(model)
+        except Exception:
+            logger.warning("Capacity recheck failed for %s; routing on last allocation", model)
+        finally:
+            del self.tasks[model]
+        elapsed = self.clock() - started
+        if elapsed > self.wait:
+            logger.warning("Capacity recheck for %s took %.1fs; routed without it", model, elapsed)
 
 
 class SharedCapacity:
@@ -166,7 +201,9 @@ class SharedCapacity:
             # A healthy pool may have filled every slot at the last minute tick.
             # Recheck the allocation budget before routing to a now-unhealthy
             # primary; the handoff surge may already be occupied, so do not
-            # blindly start a fallback GPU.
+            # blindly start a fallback GPU. Routing waits on the serialized
+            # controller only briefly (BackgroundRefresh); a slow recheck keeps
+            # the last published allocation, as the minute tick would.
             if self.refresh is None:
                 await self.reconcile_model(model)
             else:
