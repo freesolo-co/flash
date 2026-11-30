@@ -2203,9 +2203,10 @@ def test_org_header_is_ignored_for_non_internal_keys(api):
 
 
 def test_internal_org_header_does_not_widen_owner_only_endpoints(api):
-    # require_readable_run only governs the read-only /logs and /worker endpoints. /status, /cancel, and
-    # /checkpoints stay owner-only via require_owned_run, so the internal key plus a matching org header
-    # must NOT grant access to them.
+    # require_readable_run only governs the read-only /logs and /worker endpoints. /status and
+    # /checkpoints stay owner-only via require_owned_run, and /cancel needs the matching project too
+    # (require_owned_or_manageable_run), so the internal key plus only a matching org header must NOT
+    # grant access to them.
     owner = _new_user_token()
     org = f"org-{owner.removeprefix(_USER_PREFIX)}"
     run_id = api.post(
@@ -8090,7 +8091,9 @@ def test_deployment_operation_rechecks_authorization_after_waiting(api, monkeypa
     authorization_attempts = []
     authorized_statuses = []
     calls = []
-    authorization_name = "require_owned_run" if operation == "export" else "require_manageable_run"
+    authorization_name = (
+        "require_owned_or_manageable_run" if operation == "export" else "require_manageable_run"
+    )
     real_authorize = getattr(serving_routes, authorization_name)
 
     def observed_authorize(*args, **kwargs):
@@ -8460,3 +8463,110 @@ def test_removed_algorithm_is_rejected_before_preparation(api, monkeypatch, algo
 def test_removed_teacher_route_is_not_registered(api, path):
     response = api.post(path, headers=_bearer("fslo-internal-test"), json={})
     assert response.status_code == 404
+
+
+def _scoped_run(api, owner: str, project: str) -> tuple[str, str]:
+    """A finished CLI-started run in ``project``; returns (run_id, the owner's persisted org)."""
+    org = f"org-{owner.removeprefix(_USER_PREFIX)}"
+    run_id = api.post(
+        "/v1/runs",
+        json={"spec": {**SPEC, "project": project}, "dry_run": True},
+        headers=_bearer(owner),
+    ).json()["run_id"]
+    status = runner_status.get_status(run_id)
+    status.state = "done"
+    runner_state._save_status(status)
+    return run_id, org
+
+
+def _run_control_rejections(owner: str, org: str, project: str) -> tuple[dict, ...]:
+    """Callers that must 404 on /cancel and /export: same matrix as deployment management."""
+    internal = _bearer("fslo-internal-test")
+    other_owner = _new_user_token()
+    return (
+        internal,
+        {**internal, "X-Freesolo-Org-Id": org},
+        {**internal, "X-Freesolo-Project-Id": project},
+        {**internal, "X-Freesolo-Org-Id": "org-wrong", "X-Freesolo-Project-Id": project},
+        {
+            **internal,
+            "X-Freesolo-Org-Id": org,
+            "X-Freesolo-Project-Id": "44444444-4444-4444-8444-444444444444",
+        },
+        _bearer(other_owner),
+        {**_bearer(other_owner), "X-Freesolo-Org-Id": org, "X-Freesolo-Project-Id": project},
+    )
+
+
+def test_cancel_accepts_owner_or_internal_scope_like_deploy(api):
+    # The web app cancels CLI-started runs with the internal key plus the run's org/project, the
+    # same way it deploys them. Wrong org or project, a missing header, or a non-owner user key is
+    # 404, and nothing is cancelled.
+    project = "22222222-2222-4222-8222-222222222222"
+    owner = _new_user_token()
+
+    run_id, org = _scoped_run(api, owner, project)
+    for headers in _run_control_rejections(owner, org, project):
+        response = api.post(f"/v1/runs/{run_id}/cancel", headers=headers)
+        assert response.status_code == 404, headers
+        assert response.json() == {"detail": f"unknown run_id: {run_id}"}
+    assert runner_status.get_status(run_id).state == "done"
+
+    scoped = {
+        **_bearer("fslo-internal-test"),
+        "X-Freesolo-Org-Id": org,
+        "X-Freesolo-Project-Id": project,
+    }
+    response = api.post(f"/v1/runs/{run_id}/cancel", headers=scoped)
+    assert response.status_code == 200, response.text
+    assert response.json()["run_id"] == run_id
+
+    owned_id, _ = _scoped_run(api, owner, project)
+    response = api.post(f"/v1/runs/{owned_id}/cancel", headers=_bearer(owner))
+    assert response.status_code == 200, response.text
+    assert response.json()["run_id"] == owned_id
+
+
+def test_internal_owner_still_cancels_without_scope_headers(api):
+    # An internal-key-submitted run never needed scope headers to be cancelled by its creator; the
+    # exact-owner path is unchanged.
+    run_id = api.post(
+        "/v1/runs", json={"spec": SPEC, "dry_run": True}, headers=_bearer("fslo-internal-test")
+    ).json()["run_id"]
+    response = api.post(f"/v1/runs/{run_id}/cancel", headers=_bearer("fslo-internal-test"))
+    assert response.status_code == 200, response.text
+
+
+def test_export_accepts_owner_or_internal_scope_like_deploy(api, monkeypatch):
+    project = "22222222-2222-4222-8222-222222222222"
+    owner = _new_user_token()
+    run_id, org = _scoped_run(api, owner, project)
+    calls: list[dict] = []
+
+    def capture(**kwargs):
+        calls.append(kwargs)
+        return "https://huggingface.co/me/adapters"
+
+    monkeypatch.setattr(serving_export, "export_adapter", capture)
+    payload = {
+        "repository": "me/adapters",
+        "hf_token": "hf_user",
+        "checkpoint_id": f"{run_id}/final",
+    }
+
+    for headers in _run_control_rejections(owner, org, project):
+        response = api.post(f"/v1/runs/{run_id}/export", json=payload, headers=headers)
+        assert response.status_code == 404, headers
+        assert response.json() == {"detail": f"unknown run_id: {run_id}"}
+    assert calls == []
+
+    scoped = {
+        **_bearer("fslo-internal-test"),
+        "X-Freesolo-Org-Id": org,
+        "X-Freesolo-Project-Id": project,
+    }
+    for headers in (scoped, _bearer(owner)):
+        response = api.post(f"/v1/runs/{run_id}/export", json=payload, headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.json()["source"] == f"{run_id}/final"
+    assert len(calls) == 2

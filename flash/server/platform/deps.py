@@ -120,6 +120,25 @@ def require_manageable_run(
     return require_owned_run(run_id, key)
 
 
+def require_owned_or_manageable_run(
+    run_id: str,
+    key: dict,
+    org_id: str | None = None,
+    project_id: str | None = None,
+):
+    """Load a run for run-control endpoints (``/cancel``, ``/export``).
+
+    The exact creator key keeps its unconditional access (the CLI path, and an internal key that
+    submitted the run itself, which never had to name a scope here). Any other caller goes through
+    ``require_manageable_run``, so the platform web proxy -- internal key plus the run's org AND
+    project headers, exactly as for deploy/undeploy -- can control a CLI-started run. A wrong org
+    or project, or a non-owner user key, is still 404.
+    """
+    if db.run_owner(run_id) == key["id"]:
+        return _load_status(run_id)
+    return require_manageable_run(run_id, key, org_id, project_id)
+
+
 def _require_bool(payload: dict, field: str, default: bool) -> bool:
     """Read ``payload[field]`` as a real JSON boolean; 400 on non-bool. Never coerce — "false" (str) is truthy."""
     value = payload.get(field, default)
