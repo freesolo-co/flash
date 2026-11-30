@@ -106,6 +106,7 @@ def _initialize_database(path: str) -> None:
                 conn = sqlite3.connect(path, timeout=remaining)
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.executescript(_SCHEMA)
+                _migrate_runs_org(conn)
                 conn.commit()
                 # Record the identity of the file the schema actually ran on while
                 # the connection is still open, so a file replaced at the same path
@@ -147,6 +148,22 @@ def _initialize_database(path: str) -> None:
         _INITIALIZED_DATABASES[database] = schema_identity
     finally:
         _INITIALIZATION_LOCK.release()
+
+
+def _migrate_runs_org(conn: sqlite3.Connection) -> None:
+    """Add ``runs.org_id`` (the org-wide listing index) to a store created before it existed.
+
+    NULL means "not yet known": ``deps.listed_runs`` backfills it from the persisted status. Two
+    processes can both see the column missing; the loser's duplicate-column error is a no-op.
+    """
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+    if "org_id" not in columns:
+        try:
+            conn.execute("ALTER TABLE runs ADD COLUMN org_id TEXT")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc).lower():
+                raise
+    conn.execute("CREATE INDEX IF NOT EXISTS runs_org_idx ON runs(org_id)")
 
 
 def _connect() -> sqlite3.Connection:
@@ -202,11 +219,11 @@ def ensure_internal_key(api_key: str) -> dict:
         conn.execute(
             "INSERT OR IGNORE INTO api_keys (key_hash, key_prefix, email, created_at) "
             "VALUES (?, ?, ?, ?)",
-            (hash_key(api_key), "internal", internal_email, now),
+            (hash_key(api_key), INTERNAL_KEY_PREFIX, internal_email, now),
         )
         conn.execute(
             "UPDATE api_keys SET email = ? WHERE key_hash = ? AND key_prefix = ?",
-            (internal_email, hash_key(api_key), "internal"),
+            (internal_email, hash_key(api_key), INTERNAL_KEY_PREFIX),
         )
     row = lookup_key(api_key)
     if row is None:  # pragma: no cover - the row was just inserted
@@ -320,13 +337,13 @@ def lookup_key(api_key: str) -> dict | None:
         return dict(row)
 
 
-def record_run(run_id: str, key_id: int, *, kind: str = "train") -> None:
+def record_run(run_id: str, key_id: int, *, kind: str = "train", org_id: str | None = None) -> None:
     if kind != "train":
         raise ValueError("run kind must be 'train'")
     with _connect() as conn:
         conn.execute(
-            "INSERT INTO runs (run_id, key_id, kind, created_at) VALUES (?, ?, ?, ?)",
-            (run_id, key_id, kind, time.time()),
+            "INSERT INTO runs (run_id, key_id, kind, created_at, org_id) VALUES (?, ?, ?, ?, ?)",
+            (run_id, key_id, kind, time.time(), org_id or None),
         )
 
 
@@ -344,10 +361,57 @@ def run_owner(run_id: str) -> int | None:
 def runs_for_key(key_id: int) -> list[dict]:
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT run_id, kind, created_at FROM runs WHERE key_id = ? ORDER BY created_at",
+            "SELECT run_id, key_id, kind, created_at FROM runs WHERE key_id = ? ORDER BY created_at",
             (key_id,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+# The internal/platform service key's row (see ensure_internal_key). Runs it owns were submitted
+# by the platform -- the Agent Training worker acting for a training job -- not by a user key.
+INTERNAL_KEY_PREFIX = "internal"
+
+
+def run_submitted_by_user_key(run_id: str) -> bool:
+    """Whether the run exists and its owner is not the internal/platform service key."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM runs r JOIN api_keys k ON k.id = r.key_id "
+            "WHERE r.run_id = ? AND k.key_prefix != ?",
+            (run_id, INTERNAL_KEY_PREFIX),
+        ).fetchone()
+    return row is not None
+
+
+def user_runs_missing_org() -> list[str]:
+    """User-submitted runs whose ``org_id`` has not been recorded yet (pre-column rows)."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT r.run_id FROM runs r JOIN api_keys k ON k.id = r.key_id "
+            "WHERE r.org_id IS NULL AND k.key_prefix != ?",
+            (INTERNAL_KEY_PREFIX,),
+        ).fetchall()
+    return [row["run_id"] for row in rows]
+
+
+def set_run_org(run_id: str, org_id: str) -> None:
+    """Record a run's org once; ``""`` marks a run with no org so it is not re-read."""
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE runs SET org_id = ? WHERE run_id = ? AND org_id IS NULL", (org_id, run_id)
+        )
+
+
+def user_runs_for_org(org_id: str) -> list[dict]:
+    """Runs any user key in ``org_id`` submitted, newest first (internal-key runs excluded)."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT r.run_id, r.key_id, r.kind, r.created_at FROM runs r "
+            "JOIN api_keys k ON k.id = r.key_id "
+            "WHERE r.org_id = ? AND k.key_prefix != ? ORDER BY r.created_at DESC",
+            (org_id, INTERNAL_KEY_PREFIX),
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def all_runs() -> list[dict]:

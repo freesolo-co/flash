@@ -2,6 +2,12 @@
 
 Only import lazily from ``create_app()`` — never at ``flash.server.asgi.app`` import time.
 ``require_owned_run`` reads persisted run status through the lifecycle service.
+
+User API keys are org-wide: a ``freesolo_api_key`` whose verified identity carries an org may read
+and act on every run its org's user keys submitted (teammates, CLI, API), not only the runs that exact
+key created. Runs the internal/platform key submitted -- the Agent Training worker acting for a
+training job -- stay hidden from user keys; the platform proxy reaches them through the internal
+key's org/project-scoped path below.
 """
 
 from __future__ import annotations
@@ -44,11 +50,77 @@ def _load_status(run_id: str):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+def _same_org_user_run(run_id: str, key: dict):
+    """A user key's org-wide view: the run's status iff a user key in the caller's org submitted it.
+
+    Only a verified Freesolo user key carrying an org qualifies (never the internal key, whose org
+    header is caller-supplied). The run must be USER-submitted -- runs the internal key submitted on
+    a training job's behalf stay invisible to user keys -- and its PERSISTED org (billing, then
+    platform context; see ``_status_org_id``) must equal the key's org. None otherwise.
+    """
+    org = _user_key_org(key)
+    if not org or not db.run_submitted_by_user_key(run_id):
+        return None
+    from flash.runner.lifecycle.preparation import _status_org_id
+
+    try:
+        status = run_status.get_status(run_id)
+    except FileNotFoundError:
+        return None
+    return status if _status_org_id(status) == org else None
+
+
+def _user_key_org(key: dict) -> str:
+    """The org a verified Freesolo user key belongs to; ``""`` for the internal key or none."""
+    if key.get("auth_kind") != "freesolo_api_key":
+        return ""
+    return str(key.get("org_id") or "").strip()
+
+
+def listed_runs(key: dict) -> list:
+    """Run statuses for the list endpoints, newest first.
+
+    Every caller lists the runs its exact key created. An org-carrying user key additionally lists
+    every user-submitted run in its org (internal-key runs excluded). ``runs.org_id`` predates some
+    rows, so those are backfilled from their persisted status first, and every org-listed run is
+    re-checked against its persisted org, so the index can only narrow the listing, never widen it.
+    """
+    from flash.runner.lifecycle.preparation import _status_org_id
+
+    own = db.runs_for_key(key["id"])
+    rows = {row["run_id"]: row for row in own}
+    org = _user_key_org(key)
+    if org:
+        for run_id in db.user_runs_missing_org():
+            try:
+                db.set_run_org(run_id, _status_org_id(run_status.get_status(run_id)))
+            except FileNotFoundError:
+                continue  # not persisted yet (or gone); retried on the next listing
+        for row in db.user_runs_for_org(org):
+            rows.setdefault(row["run_id"], row)
+    out = []
+    for row in sorted(rows.values(), key=lambda r: r["created_at"], reverse=True):
+        try:
+            status = run_status.get_status(row["run_id"])
+        except FileNotFoundError:
+            continue
+        if row["key_id"] != key["id"] and _status_org_id(status) != org:
+            continue
+        out.append(status)
+    return out
+
+
 def require_owned_run(run_id: str, key: dict):
-    """Load a run's status iff `key` owns it; 404 otherwise (don't leak existence)."""
-    if db.run_owner(run_id) != key["id"]:
+    """Load a run's status iff `key` created it or a user key in `key`'s org did; 404 otherwise.
+
+    404 (never 403) so a run's existence never leaks across orgs.
+    """
+    if db.run_owner(run_id) == key["id"]:
+        return _load_status(run_id)
+    status = _same_org_user_run(run_id, key)
+    if status is None:
         raise HTTPException(status_code=404, detail=f"unknown run_id: {run_id}")
-    return _load_status(run_id)
+    return status
 
 
 def _internal_org_run(run_id: str, key: dict, org_id: str | None = None):
@@ -68,16 +140,21 @@ def require_readable_run(run_id: str, key: dict, org_id: str | None = None):
     Mirrors the env-delete posture (a user key carries its own identity; the org-agnostic
     internal key is the trusted platform caller):
       * exact-key owner -- the API key that created the run. This is the `flash runs log` CLI path.
+      * same-org user key -- any user key in the org of a user-submitted run (``_same_org_user_run``).
       * internal/service key + matching ``X-Freesolo-Org-Id`` -- the platform web proxy. The
         browser has no per-run API key, so the platform authenticates the user, checks org
         membership on the mirror row, then calls with the internal key and the run's org here.
         The header is honored only for the internal key and only when it matches the run's
-        PERSISTED org, so a proxy bug can never cross orgs. A non-owner user key does reach this
-        check but fails the ``auth_kind == "internal"`` gate, so its org header is never honored.
+        PERSISTED org, so a proxy bug can never cross orgs. A user key outside the run's org does
+        reach this check but fails the ``auth_kind == "internal"`` gate, so its org header is never
+        honored.
     404 (never 403) on every failure so we never leak whether a run exists.
     """
     if db.run_owner(run_id) == key["id"]:
         return _load_status(run_id)
+    status = _same_org_user_run(run_id, key)
+    if status is not None:
+        return status
     return _internal_org_run(run_id, key, org_id)
 
 
@@ -87,7 +164,7 @@ def require_manageable_run(
     org_id: str | None = None,
     project_id: str | None = None,
 ):
-    """Load a run for deployment management by its exact owner or matching internal scope.
+    """Load a run for deployment management by its owner/same-org user key or matching internal scope.
 
     A STANDALONE plane resolves its single operator credential to ``auth_kind == "internal"``
     against the key-independent standalone-owner row, so the internal branch below sent the plane's
@@ -131,8 +208,9 @@ def require_owned_or_manageable_run(
     The exact creator key keeps its unconditional access (the CLI path, and an internal key that
     submitted the run itself, which never had to name a scope here). Any other caller goes through
     ``require_manageable_run``, so the platform web proxy -- internal key plus the run's org AND
-    project headers, exactly as for deploy/undeploy -- can control a CLI-started run. A wrong org
-    or project, or a non-owner user key, is still 404.
+    project headers, exactly as for deploy/undeploy -- can control a CLI-started run, and a user
+    key reaches ``require_owned_run``'s org-wide check. A wrong org or project, a user key from
+    another org, or a user key on an internal-key (Agent Training) run is still 404.
     """
     if db.run_owner(run_id) == key["id"]:
         return _load_status(run_id)
