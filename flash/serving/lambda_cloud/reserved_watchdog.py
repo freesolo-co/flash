@@ -46,7 +46,7 @@ import uuid
 from collections import Counter
 from dataclasses import asdict, dataclass
 
-from . import reserved_routing
+from . import reserved_retry, reserved_routing
 
 HEALTH_DICT_NAME = "flash-reserved-h100-health-20261127"
 WATCHDOG_PERIOD_SECONDS = 120
@@ -471,10 +471,13 @@ class HealthView:
         return None
 
     async def next_slot(self, model, record=None, avoid=None):
-        """A routable slot serving ``model`` other than ``avoid`` (unless it is the only one):
-        bounded-load for a checkpoint ``record``, least-loaded otherwise."""
-        usable = await self.usable(model)
-        return self._pick(model, record, [s for s in usable if s != avoid] or usable)
+        """A routable slot serving ``model``: bounded-load for a checkpoint ``record``,
+        least-loaded otherwise. Never ``avoid`` (a retry's failed slot): ``NoRetrySlot`` when
+        no other slot is routable any more, e.g. it was quarantined since ``can_retry``."""
+        usable = [s for s in await self.usable(model) if s != avoid]
+        if not usable:
+            raise reserved_retry.NoRetrySlot(avoid)
+        return self._pick(model, record, usable)
 
     async def can_retry(self, model, slot):
         """Whether a request that failed on ``slot`` has somewhere else to go: another routable
@@ -530,7 +533,8 @@ class HealthView:
         flush starts a new window, so each line covers about ROUTING_LOG_SECONDS."""
         now = self._clock()
         start, self._logged_at = self._logged_at, now
-        if start is None or not (self._picks or self.loads.snapshot() or self.retries):
+        active = self._picks or self.loads.snapshot() or self.retries or self.retry_ok
+        if start is None or not active:
             self._picks.clear()
             self._spills.clear()
             self.retry_ok.clear()

@@ -47,6 +47,10 @@ def retry_on_failure(environ):
 RETRY_ON_FAILURE = retry_on_failure(os.environ)
 
 
+class NoRetrySlot(LookupError):
+    """No routable slot other than the failed one is left for a retry."""
+
+
 def retryable(exc):
     """Whether ``exc`` is a worker failure before any output. Duck-typed: the WorkerError
     arrives unpickled from the proxy's Modal call."""
@@ -71,7 +75,11 @@ async def _retries(view, model, slot, exc):
 
 
 async def _rerouted(view, routed, model, record, failed, exc):
-    engine, slot = await routed(model, record, avoid=failed)
+    """(engine, slot) for the retry; re-raises ``exc`` when only the failed slot is left."""
+    try:
+        engine, slot = await routed(model, record, avoid=failed)
+    except NoRetrySlot:
+        raise exc from None
     view.note_retry(failed, slot, exc)
     return engine, slot
 

@@ -574,3 +574,60 @@ def test_an_invalid_retry_knob_fails_router_boot(monkeypatch, value):
     finally:
         monkeypatch.delenv(rt.RETRY_ENV)
         importlib.reload(rt)
+
+
+# --- review fixes -----------------------------------------------------------------------------
+
+
+def test_a_retry_never_goes_back_to_the_failed_slot(monkeypatch):
+    """The last alternative leaves the routable set between ``can_retry`` and the reroute (the
+    watchdog stops publishing it): the original error stands, never a retry on the failed slot."""
+    record = ckpt("g/step-1")
+    first, other = order_of("g/step-1")[:2]
+    v = view(configured=[first, other])
+    fleet = Fleet(v, down={first})
+    can_retry = v.can_retry
+
+    async def racing_can_retry(model, slot):
+        allowed = await can_retry(model, slot)
+        v._store[wd.CONFIGURED_KEY] = [first]  # ``other`` is no longer configured
+        v._expires = 0.0  # the reroute reads the new view
+        return allowed
+
+    monkeypatch.setattr(v, "can_retry", racing_can_retry)
+    with pytest.raises(WorkerError) as failure:
+        fleet.call(BASE, record)
+    assert failure.value is REFUSED
+    assert fleet.tried == [first]
+    assert v.log_summary(60)["retries"] == {}
+
+
+def test_a_stream_retry_never_goes_back_to_the_failed_slot(monkeypatch):
+    record = ckpt("h/step-1")
+    first, other = order_of("h/step-1")[:2]
+    v = view(configured=[first, other])
+    fleet = Fleet(v, down={first}, error=ENGINE_DIED)
+    can_retry = v.can_retry
+
+    async def racing_can_retry(model, slot):
+        allowed = await can_retry(model, slot)
+        v._store[other] = wd.SlotState(healthy=False, failures=2).dump()  # quarantined meanwhile
+        v._store[first] = wd.SlotState(healthy=False, failures=2).dump()
+        v._store[wd.CONFIGURED_KEY] = [first]
+        v._expires = 0.0
+        return allowed
+
+    monkeypatch.setattr(v, "can_retry", racing_can_retry)
+    with pytest.raises(WorkerError) as failure:
+        fleet.stream(BASE, record)
+    assert failure.value is ENGINE_DIED
+    assert fleet.tried == [first]
+
+
+def test_a_window_with_only_successful_retries_still_logs():
+    v = view()
+    v._logged_at = 0.0
+    v.retry_ok[3] += 1  # a stream retried in the previous window produced its first event now
+    summary = v.flush()
+    assert summary is not None
+    assert summary["retry_ok"] == {3: 1}
