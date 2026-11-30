@@ -112,10 +112,18 @@ async def reap(client):
     except AttributeError:  # an httpcore without these internals: nothing to reap
         logger.warning("httpcore pool internals changed; orphaned connections are not reaped")
         return 0
-    for connection in orphans:
-        with contextlib.suppress(Exception):
-            await run(connection.aclose, cancellable=False)
+    if orphans:
+        # One non-cancellable operation for the whole batch: the orphans are already out of the
+        # pool, so if a cancelled caller stopped this loop part-way, nothing would ever close the
+        # rest. ``run`` keeps the batch running to completion after the caller gives up.
+        await run(_close_all, orphans, cancellable=False)
     return len(orphans)
+
+
+async def _close_all(connections):
+    for connection in connections:
+        with contextlib.suppress(Exception):
+            await connection.aclose()
 
 
 def stats(client):

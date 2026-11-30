@@ -242,3 +242,48 @@ async def test_proxy_reports_and_logs_its_pool(tls, tmp_path, monkeypatch, capsy
         await asyncio.sleep(0.05)
         await proxy._shutdown()
     assert 'reserved slot 3 worker pool: {"client": {"connections": 1' in capsys.readouterr().out
+
+
+def test_cancelled_reap_still_closes_every_orphan():
+    """A caller cancelled while reaping several orphans must not strand the rest: they are
+    already out of the pool, so nothing else would ever close them (Codex review P2)."""
+    import asyncio
+    import contextlib
+    from types import SimpleNamespace
+
+    from flash.serving.lambda_cloud import http_pool
+
+    class Orphan:
+        def __init__(self):
+            self.closed = False
+
+        def is_idle(self):
+            return False
+
+        def is_closed(self):
+            return self.closed
+
+        async def aclose(self):
+            await asyncio.sleep(0.05)
+            self.closed = True
+
+    orphans = [Orphan() for _ in range(4)]
+    pool = SimpleNamespace(
+        _connections=list(orphans), _requests=[], _optional_thread_lock=contextlib.nullcontext()
+    )
+    client = SimpleNamespace(_transport=SimpleNamespace(_pool=pool))
+
+    async def scenario():
+        reaping = asyncio.ensure_future(http_pool.reap(client))
+        await asyncio.sleep(0.01)  # inside the first orphan's close
+        reaping.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await reaping
+        for _ in range(100):  # the protected close keeps going after the caller is gone
+            if all(o.closed for o in orphans):
+                break
+            await asyncio.sleep(0.02)
+
+    asyncio.run(scenario())
+    assert pool._connections == []
+    assert all(o.closed for o in orphans)
