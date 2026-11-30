@@ -107,6 +107,10 @@ jobs:
       # (epsilon 0.1, floor 4); an invalid value fails the deploy and router boot.
       FLASH_RESERVED_LOAD_EPSILON: ${{ vars.FLASH_RESERVED_LOAD_EPSILON }}
       FLASH_RESERVED_LOAD_FLOOR: ${{ vars.FLASH_RESERVED_LOAD_FLOOR }}
+      # Router-local exclusion of a reserved slot whose worker refused a connection, plus one retry
+      # elsewhere (reserved_failover.py, 0..300 s, 0 = off). Unset/empty keeps the default 30; an
+      # invalid value fails the deploy and router boot.
+      FLASH_RESERVED_FAILOVER_SECONDS: ${{ vars.FLASH_RESERVED_FAILOVER_SECONDS }}
       # Branded prod serving domain. modal_app.py attaches a Modal custom_domain only when this is set
       # (empty => default *.modal.run url), so non-prod/fork/local workspaces stay deployable. This
       # domain is verified in the production Modal workspace, so prod keeps serving on serve.freesolo.co.

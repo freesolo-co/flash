@@ -181,6 +181,7 @@ _RUNTIME_SECRET_NAMES = (
     # reserved H100 routing load bound (reserved_routing.py, validated at import).
     "FLASH_RESERVED_LOAD_EPSILON",
     "FLASH_RESERVED_LOAD_FLOOR",
+    "FLASH_RESERVED_FAILOVER_SECONDS",  # router exclusion window (reserved_failover.py)
 )
 
 
@@ -210,6 +211,7 @@ engine_secrets = [engine_secret] if engine_secret is not None else []
 
 # Reserved serving is decided once here and baked into every image (see reserved.active).
 from flash.serving.lambda_cloud import reserved, reserved_acquire, reserved_watchdog  # noqa: E402
+from flash.serving.lambda_cloud import reserved_failover as failover  # noqa: E402
 
 _reserved_env = reserved.baked_env(MODAL_ENVIRONMENT)
 
@@ -573,10 +575,10 @@ class _ModalEnginePool:
     async def _engine_for(self, model, record=None, *, slots=True):
         return (await self._routed(model, record, slots=slots))[0]
 
-    async def _routed(self, model, record=None, *, slots=True):
-        """(engine, reserved slot or None); a generation counts in flight on that slot."""
+    async def _routed(self, model, record=None, *, slots=True, avoid=None):
+        """(engine, reserved slot or None, never ``avoid``'s); counts in flight on that slot."""
         health = self._reserved_health if slots else None  # slots=False: the on-demand pool
-        if health and (slot := await health.route(model, record)):
+        if health and (slot := await health.route(model, record, avoid)):
             return RESERVED_ENGINES[slot - 1](base_model=model), slot
         if (
             model in MODAL_FALLBACK_BY_MODEL
@@ -618,14 +620,12 @@ class _ModalEnginePool:
         generation_id = payload.generation_id
         if not generation_id:
             raise RuntimeError("generation id is required before modal dispatch")
-        engine, slot = await self._routed(base_model, record)
-        with reserved_watchdog.in_flight(self._reserved_health, slot):
-            return await engine.generate.remote.aio(
-                internal_generation_payload(payload),
-                self._record_payload(record),
-                expected_checkpoint,
-                generation_id,
-            )
+        args = (internal_generation_payload(payload), self._record_payload(record))
+
+        def run(engine):  # retried once on another slot if the worker refused the connection
+            return engine.generate.remote.aio(*args, expected_checkpoint, generation_id)
+
+        return await failover.call(self._reserved_health, self._routed, base_model, record, run)
 
     async def stream_generate(
         self,
@@ -652,26 +652,27 @@ class _ModalEnginePool:
         generation_id = payload.generation_id
         if not generation_id:
             raise RuntimeError("generation id is required before modal dispatch")
-        engine, slot = await self._routed(base_model, record)
         from flash.serving.src.stream_channel.client import CancellableStreamChannel
 
-        remote_stream = CancellableStreamChannel(
-            spawn_method=engine.stream_generate_call,
-            payload_dict=internal_generation_payload(payload),
-            record_dict=self._record_payload(record),
-            expected_checkpoint=expected_checkpoint,
-            generation_id=generation_id,
-            dispatch_deadline_unix=time.time() + ROUTER_TIMEOUT_SECONDS,
-            invocation_nonce=uuid.uuid4().hex,
-        )
-        with reserved_watchdog.in_flight(self._reserved_health, slot):
-            try:
-                async for event in remote_stream:
-                    yield event
-            finally:
-                close = getattr(remote_stream, "aclose", None)
-                if close is not None:
-                    await close()
+        deadline = time.time() + ROUTER_TIMEOUT_SECONDS
+
+        def channel(engine):  # a fresh channel per attempt (failover retries before any event)
+            return CancellableStreamChannel(
+                spawn_method=engine.stream_generate_call,
+                payload_dict=internal_generation_payload(payload),
+                record_dict=self._record_payload(record),
+                expected_checkpoint=expected_checkpoint,
+                generation_id=generation_id,
+                dispatch_deadline_unix=deadline,
+                invocation_nonce=uuid.uuid4().hex,
+            )
+
+        stream = failover.stream(self._reserved_health, self._routed, base_model, record, channel)
+        try:
+            async for event in stream:
+                yield event
+        finally:
+            await stream.aclose()
 
     async def register(self, base_model: str, record: Any) -> None:
         payload = self._record_payload(record)

@@ -31,9 +31,24 @@ MAX_KEEPALIVE_CONNECTIONS = 32
 
 
 class WorkerError(RuntimeError):
-    def __init__(self, message, status_code=502):
+    """A worker call failed. ``connect_failed``: no connection to the worker could be opened
+    (refused, reset or a TLS failure during the handshake, or the connect timed out), so the
+    request was never sent; the router fails it over (``reserved_failover``)."""
+
+    def __init__(self, message, status_code=502, connect_failed=False):
         self.status_code = status_code
+        self.connect_failed = connect_failed
         super().__init__(message)
+
+    def __reduce__(self):
+        # Explicit, so the kind and status survive pickling across the Modal call to the router.
+        return type(self), (str(self), self.status_code, self.connect_failed)
+
+
+# httpx raises these only while opening a new connection (TCP connect plus TLS handshake), before
+# any byte of the request is written; a pooled connection that dies mid-request raises
+# ReadError/WriteError/RemoteProtocolError instead. PoolTimeout (a local wait) is not one.
+CONNECT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout)
 
 
 _SAFE_KIND = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -123,6 +138,8 @@ class WorkerTransport:
             if path == "/generate" and result.get("request_id") != body["generation_id"]:
                 raise WorkerError("Lambda returned a mismatched generation id")
             return result
+        except CONNECT_ERRORS as exc:
+            raise WorkerError("Lambda worker connection failed", connect_failed=True) from exc
         except httpx.TimeoutException as exc:
             if isinstance(exc, httpx.PoolTimeout):
                 logger.warning("Lambda worker pool exhausted: %s", self.pool_stats())
@@ -168,6 +185,8 @@ class WorkerTransport:
                 yield event
             if not terminal:
                 raise WorkerError("Lambda stream ended without completion")
+        except CONNECT_ERRORS as exc:  # raised only by the send, before any event
+            raise WorkerError("Lambda stream connection failed", connect_failed=True) from exc
         except httpx.HTTPError as exc:
             if isinstance(exc, httpx.PoolTimeout):
                 logger.warning("Lambda worker pool exhausted: %s", self.pool_stats())

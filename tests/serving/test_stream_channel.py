@@ -13,6 +13,7 @@ from typing import Any
 import modal
 import pytest
 
+from flash.serving.lambda_cloud.transport import WorkerError
 from flash.serving.src.stream_channel import _tasks, client
 from flash.serving.src.stream_channel import engine as channel_engine
 from flash.serving.src.stream_channel.engine import stream_generate_call
@@ -1762,6 +1763,8 @@ def test_router_channel_faults_fail_closed_cancel_once_and_never_respawn(
         ValueError("Unknown adapter id: adapter-1"),
         ValueError("checkpoint mismatch: expected immutable revision"),
         RuntimeError("remote infrastructure failure"),
+        # reserved_failover retries a stream on another slot only on this exact kind
+        WorkerError("Lambda worker connection failed", connect_failed=True),
     ],
 )
 def test_router_channel_preserves_original_function_exception(failure: Exception) -> None:
@@ -1800,9 +1803,12 @@ def test_router_channel_preserves_original_function_exception(failure: Exception
             invocation_nonce="nonce-1",
             queue_context=lambda: _QueueContext(queue),
         )
-        with pytest.raises(type(failure), match=str(failure)):
+        with pytest.raises(type(failure), match=str(failure)) as raised:
             async for _ in channel:
                 pass
+        assert getattr(raised.value, "connect_failed", None) == getattr(
+            failure, "connect_failed", None
+        )
         return call.cancel_count, method.spawn_count
 
     assert asyncio.run(scenario()) == (0, 1)

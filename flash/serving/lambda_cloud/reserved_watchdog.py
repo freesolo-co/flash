@@ -30,6 +30,9 @@ while it is configured and its last probe passed, and otherwise to the model's o
 
 The watchdog also publishes the configured slots (the workers secret); the router never
 routes to a declared slot outside them.
+
+Between probes each router also excludes, for a short window, a slot whose worker refused its
+connection, and retries that request once elsewhere (``reserved_failover``).
 """
 
 import asyncio
@@ -43,7 +46,7 @@ import uuid
 from collections import Counter
 from dataclasses import asdict, dataclass
 
-from . import reserved_routing
+from . import reserved_failover, reserved_routing
 
 HEALTH_DICT_NAME = "flash-reserved-h100-health-20261127"
 WATCHDOG_PERIOD_SECONDS = 120
@@ -272,12 +275,6 @@ async def run_once(workers, store, lambda_api, model_for, *, transport_factory, 
     return report
 
 
-def in_flight(view, slot):
-    """Count a generation on ``slot`` in ``view``'s router-local load; a no-op without a view
-    or for a non-reserved engine (``slot`` None)."""
-    return view.track(slot) if view is not None else contextlib.nullcontext()
-
-
 async def each_slot(engines, model, slots, label, call):
     """Run ``call(engine)`` on each slot with a bound; succeed if any slot succeeds.
 
@@ -426,7 +423,7 @@ def warm_names(model, environment, engine_name):
 class HealthView:
     """Router-side cached read of slot states; never blocks routing on the store."""
 
-    def __init__(self, store, slot_models, *, clock=time.monotonic):
+    def __init__(self, store, slot_models, *, clock=time.monotonic, wall=time.time, failover=None):
         self._store = store
         self._slot_models = dict(slot_models)  # slot -> model
         self._slots = tuple(self._slot_models)
@@ -441,6 +438,8 @@ class HealthView:
         self._picks, self._spills = Counter(), Counter()
         self._logged_at = None
         self._logger = None  # periodic flush task, started by the first routed request
+        # Slots this router saw refuse a connection; ``failover`` overrides the window (seconds).
+        self.exclusions = reserved_failover.Exclusions(failover, clock=clock, wall=wall)
 
     @classmethod
     def for_engines(cls, engines):
@@ -461,20 +460,37 @@ class HealthView:
             return usable
         return home_slots(key, self.slots_for(model), usable)
 
-    async def route(self, model, record=None):
-        """The reserved slot for a request; None sends it to the model's on-demand pool."""
+    async def route(self, model, record=None, avoid=None):
+        """The reserved slot for a request; None sends it to the model's on-demand pool.
+        ``avoid``: a slot that just failed this request (its retry goes elsewhere)."""
         from . import reserved
 
         if model in reserved.MODELS:
-            return await self.next_slot(model, record)
+            return await self.next_slot(model, record, avoid)
         if model in reserved.PREFERRED_MODELS:
-            return await self.preferred_slot(model, record)
+            return await self.preferred_slot(model, record, avoid)
         return None
 
-    async def next_slot(self, model, record=None):
+    async def next_slot(self, model, record=None, avoid=None):
         """A routable slot serving ``model``: bounded-load for a checkpoint ``record``,
         least-loaded otherwise."""
-        return self._pick(model, record, await self.usable(model))
+        return self._pick(model, record, self._admitted(await self.usable(model), avoid))
+
+    def _admitted(self, usable, avoid=None):
+        """``usable`` without ``avoid`` and this router's excluded slots; fails open to
+        ``usable`` without ``avoid``, then to ``usable``."""
+        rest = [s for s in usable if s != avoid] or list(usable)
+        excluded = self.exclusions.active(self._states)
+        return [s for s in rest if s not in excluded] or rest
+
+    async def has_failover(self, model, slot):
+        """Whether a request that ``slot`` refused can be retried elsewhere: another routable
+        slot of a slot-only model, or for a preferred model another slot or its pool."""
+        from . import reserved
+
+        if model in reserved.PREFERRED_MODELS:
+            return True
+        return model in reserved.MODELS and any(s != slot for s in await self.usable(model))
 
     def track(self, slot):
         """Count one generation in flight on ``slot`` (None: not a reserved slot, no-op)."""
@@ -514,24 +530,30 @@ class HealthView:
         flush starts a new window, so each line covers about ROUTING_LOG_SECONDS."""
         now = self._clock()
         start, self._logged_at = self._logged_at, now
-        if start is None or not (self._picks or self.loads.snapshot()):
+        failovers, excluded = self.exclusions.failovers, self.exclusions.active(self._states)
+        if start is None or not (self._picks or self.loads.snapshot() or failovers or excluded):
             self._picks.clear()
             self._spills.clear()
+            failovers.clear()
             return None
         return self.log_summary(now - start)
 
     def log_summary(self, seconds):
-        """One line: this router's per-slot in-flight, picks and spills in the window."""
+        """One line: this router's per-slot in-flight, picks and spills in the window, the slots
+        it excludes now and the requests it failed over off each slot in the window."""
         summary = {
             "router": os.environ.get("MODAL_TASK_ID", ""),
             "seconds": round(seconds),
             "in_flight": dict(sorted(self.loads.snapshot().items())),
             "picks": dict(sorted(self._picks.items())),
             "spills": dict(sorted((s, n) for s, n in self._spills.items() if n)),
+            "excluded": sorted(self.exclusions.active(self._states)),
+            "failovers": dict(sorted(self.exclusions.failovers.items())),
         }
         print(f"reserved H100 routing: {json.dumps(summary)}", flush=True)
         self._picks.clear()
         self._spills.clear()
+        self.exclusions.failovers.clear()
         return summary
 
     async def configured(self, model):
@@ -553,9 +575,12 @@ class HealthView:
             and SlotState.load(state).failures == 0
         ]
 
-    async def preferred_slot(self, model, record=None):
-        """A healthy slot for a preferred model's request, or None for its on-demand pool."""
+    async def preferred_slot(self, model, record=None, avoid=None):
+        """A healthy slot for a preferred model's request, or None for its on-demand pool: never
+        ``avoid`` or a slot this router excluded."""
         usable = await self.healthy(model)
+        excluded = self.exclusions.active(self._states)
+        usable = [s for s in usable if s != avoid and s not in excluded]
         return self._pick(model, record, usable) if usable else None
 
     async def preferred_home(self, model, record=None):
