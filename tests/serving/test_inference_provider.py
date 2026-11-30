@@ -70,10 +70,71 @@ async def test_selects_by_capacity_and_caches_concurrent_lookups():
 
 
 @pytest.mark.anyio
-async def test_provider_api_failure_is_not_treated_as_missing_capacity():
-    capacity = AsyncMock(side_effect=RuntimeError("provider unavailable"))
-    with pytest.raises(RuntimeError, match="provider unavailable"):
-        await ProviderSelection(capacity).choose("model")
+@pytest.mark.parametrize("failure", [RuntimeError("provider unavailable"), "gpu"])
+async def test_failed_first_decision_routes_to_modal_fallback(failure, caplog):
+    capacity = AsyncMock(side_effect=failure) if isinstance(failure, Exception) else None
+    capacity = capacity or AsyncMock(return_value=failure)  # An invalid choice is a failure too.
+    now = 100
+    selection = ProviderSelection(capacity, clock=lambda: now)
+    assert await asyncio.gather(*(selection.choose("model") for _ in range(5))) == ["modal"] * 5
+    capacity.assert_awaited_once_with("model")
+    # A failure retries after the freshness window, not on every request.
+    assert await selection.choose("model") == "modal"
+    capacity.assert_awaited_once()
+    assert len(caplog.records) == 1
+
+
+@pytest.mark.anyio
+async def test_slow_decision_keeps_last_choice_without_queueing_requests(caplog):
+    now = 100
+    release = asyncio.Event()
+    capacity = AsyncMock(return_value="lambda")
+    selection = ProviderSelection(capacity, clock=lambda: now, timeout=0.5, revalidate=0.05)
+    assert await selection.choose("model") == "lambda"
+
+    async def slow(model):
+        await release.wait()  # The serialized controller is busy booting a VM.
+        return "modal"
+
+    capacity.side_effect = slow
+    now += 2
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    # Requests during the slow refresh wait at most the revalidation window, together.
+    choices = await asyncio.gather(*(selection.choose("model") for _ in range(50)))
+    assert choices == ["lambda"] * 50
+    assert loop.time() - started < 0.2
+    assert capacity.await_count == 2  # One single-flight refresh, not one per request.
+    started = loop.time()
+    assert await asyncio.gather(*(selection.choose("model") for _ in range(50))) == ["lambda"] * 50
+    assert loop.time() - started < 0.01  # Past the window: the stale choice at once.
+    await asyncio.sleep(0.6)  # The refresh times out: no exception, last choice kept.
+    assert await selection.choose("model") == "lambda"
+    assert "TimeoutError" in caplog.text
+    now += 2
+    capacity.side_effect = None
+    capacity.return_value = "modal"
+    assert await selection.choose("model") == "modal"  # A fast refresh is used at once.
+    assert capacity.await_count == 3
+
+
+@pytest.mark.anyio
+async def test_slow_first_decision_times_out_to_default(caplog):
+    async def hung(model):
+        await asyncio.sleep(10)
+
+    now = 100
+    selection = ProviderSelection(hung, clock=lambda: now, timeout=0.05)
+    assert await asyncio.gather(*(selection.choose(m) for m in ("a", "a", "b"))) == ["modal"] * 3
+    now += 30  # Still within a minute: repeated failures are not logged again.
+    for model in ("a", "b"):
+        assert await selection.choose(model) == "modal"
+    await asyncio.sleep(0.1)
+    assert len(caplog.records) == 2
+    now += 31
+    assert await selection.choose("a") == "modal"
+    await asyncio.sleep(0.1)
+    assert len(caplog.records) == 3
 
 
 @pytest.mark.parametrize("removed_mode", ["modal", "lambda", "all"])
