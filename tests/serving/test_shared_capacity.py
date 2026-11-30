@@ -1,5 +1,6 @@
 """Lambda takes over a shared pool only after its workers are ready."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -7,7 +8,11 @@ import pytest
 
 from flash.serving.app.inference_provider import lambda_models, policy_for
 from flash.serving.lambda_cloud.config import NoCapacityError
-from flash.serving.lambda_cloud.pool_capacity import SharedCapacity, sequence_capacity
+from flash.serving.lambda_cloud.pool_capacity import (
+    BackgroundRefresh,
+    SharedCapacity,
+    sequence_capacity,
+)
 
 MODEL = "Qwen/Qwen3.5-9B-Base"
 REVISION = "a" * 40
@@ -220,6 +225,66 @@ async def test_health_loss_refreshes_zero_slots_without_exceeding_handoff_budget
     control.refresh.assert_awaited_once_with(MODEL)
     assert state[MODEL]["modal_slots"] == 5 - allocated
     assert fallback.update_autoscaler.aio.await_args.kwargs["min_containers"] == 0
+
+
+def health_loss(allocated):
+    control, _, _ = controller()
+    control.fleet.allocated_count.return_value = allocated
+    state = {MODEL: {"modal_slots": 0}}
+
+    async def get(key):
+        return state.get(key)
+
+    async def put(key, value):
+        state[key] = value
+
+    control.state = SimpleNamespace(get=get, put=put)
+    return control, state
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("allocated", "expected"), [(4, "modal"), (5, "lambda")])
+async def test_prompt_background_recheck_keeps_health_loss_routing(allocated, expected):
+    control, state = health_loss(allocated)
+    control.refresh = BackgroundRefresh(control.reconcile_model, wait=1)
+    assert await control.choose(MODEL) == expected
+    assert state[MODEL]["modal_slots"] == 5 - allocated
+    assert not control.refresh.tasks
+
+
+@pytest.mark.anyio
+async def test_slow_controller_recheck_does_not_block_routing(caplog):
+    control, state = health_loss(4)
+    release = asyncio.Event()
+    calls = []
+
+    async def busy_controller(model):
+        calls.append(model)
+        await release.wait()  # Serialized behind a slow Lambda VM launch.
+        await control.reconcile_model(model)
+
+    control.refresh = BackgroundRefresh(busy_controller, wait=0.05)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    # Route on the last published allocation: never blindly start a fallback GPU.
+    assert await asyncio.gather(*(control.choose(MODEL) for _ in range(20))) == ["lambda"] * 20
+    assert loop.time() - started < 0.5
+    assert calls == [MODEL]  # One in-flight recheck shared by every request.
+    release.set()
+    await asyncio.sleep(0.01)
+    assert state[MODEL]["modal_slots"] == 1  # The recheck still lands for later requests.
+    assert await control.choose(MODEL) == "modal"
+    assert calls == [MODEL]  # Slots are open again: no further recheck.
+    assert "took" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_failed_controller_recheck_routes_on_last_allocation(caplog):
+    control, state = health_loss(4)
+    control.refresh = BackgroundRefresh(AsyncMock(side_effect=RuntimeError("superseded")))
+    assert await control.choose(MODEL) == "lambda"
+    assert state[MODEL] == {"modal_slots": 0}
+    assert "Capacity recheck failed" in caplog.text
 
 
 class ReleaseState:
