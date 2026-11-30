@@ -130,6 +130,9 @@ _HB_CRITICAL_UPLOAD_LOCK_TIMEOUT_S = 120.0
 # across the 900s training heartbeat throttle window; run status persists the same tail
 # (`status._STATUS_METRICS_HISTORY_LIMIT`).
 METRIC_HISTORY_LIMIT = 1024
+# run status keeps only the first 64 keys of any heartbeat dict (`status._sanitize_status_value`),
+# so a metric row built from caller-supplied keys must fit its step inside them.
+STATUS_ROW_KEYS = 64
 
 
 def append_step_metrics(

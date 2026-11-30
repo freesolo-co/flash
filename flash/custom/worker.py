@@ -13,7 +13,12 @@ from flash.custom.checkpoints import RunCheckpoints
 from flash.custom.server import serve_session
 from flash.custom.session import TrainingSession
 from flash.engine.worker.io import artifacts as hf
-from flash.engine.worker.io.heartbeat import append_step_metrics, heartbeat, liveness_heartbeat
+from flash.engine.worker.io.heartbeat import (
+    STATUS_ROW_KEYS,
+    append_step_metrics,
+    heartbeat,
+    liveness_heartbeat,
+)
 from flash.engine.worker.train.core.child.checkpoint_schedule import CheckpointClock
 
 
@@ -87,9 +92,10 @@ class StepMetricHistory:
     """Per-step metric rows for the heartbeat's `metrics_last`, kept across steps.
 
     One row per optimizer step (a repeated step replaces its row), so the console charts the
-    run's history rather than its latest step: the metrics the controller reported through
-    forward_backward since the previous step (surrogate_loss plus its own; a key reported by
-    several accumulation calls keeps its latest value), then optim_step's own. The backlog is
+    run's history rather than its latest step: optim_step's own metrics, plus those the controller
+    reported through forward_backward since the previous step (surrogate_loss plus its own; a key
+    reported by several accumulation calls keeps its latest value) as far as the row's key bound
+    allows. The backlog is
     the heartbeat state's, so the worker's error path reports it too (entry/worker.py:_err_metrics).
     """
 
@@ -103,7 +109,11 @@ class StepMetricHistory:
         elif operation == "zero_grad":
             self.pending.clear()
         elif operation == "optim_step":
-            row = {**self.pending, **output.get("metrics", {}), "step": step}
+            # step and optim_step's own metrics first: run status keeps only a row's first
+            # STATUS_ROW_KEYS entries, and a row without its step is dropped by every reader.
+            row = {"step": step, **output.get("metrics", {})}
+            extra = [item for item in self.pending.items() if item[0] not in row]
+            row.update(extra[: max(0, STATUS_ROW_KEYS - len(row))])
             self.pending.clear()
             append_step_metrics(self.backlog, row)
 
