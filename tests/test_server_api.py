@@ -8747,3 +8747,26 @@ def test_org_index_cannot_widen_a_listing_past_the_persisted_org(org_api):
         conn.execute("UPDATE runs SET org_id = ?", (_TEAM_ORG,))
 
     assert run_id not in _listed(org_api, _bearer(_TEAMMATE_A))[0]
+
+
+def test_unreadable_legacy_status_cannot_break_org_listings(org_api):
+    good = _submit(org_api, _bearer(_TEAMMATE_A))
+    bad = _submit(org_api, _bearer(_TEAMMATE_A))
+    elsewhere = _submit(org_api, _bearer(_OUTSIDER))
+    with sqlite3.connect(_db_mod.DB_PATH) as conn:
+        conn.execute("UPDATE runs SET org_id = NULL")
+    with open(os.path.join(runner_state.RUNS_DIR, f"{bad}.json"), "w") as f:
+        f.write("{not json")
+
+    # no org's listing fails; the good rows are backfilled and listed.
+    assert _listed(org_api, _bearer(_TEAMMATE_B)) == ([good], [])
+    assert _listed(org_api, _bearer(_OUTSIDER))[0] == [elsewhere]
+    with sqlite3.connect(_db_mod.DB_PATH) as conn:
+        orgs = dict(conn.execute("SELECT run_id, org_id FROM runs").fetchall())
+    assert orgs == {good: _TEAM_ORG, bad: None, elsewhere: "org-elsewhere"}
+
+    # the unreadable run stays invisible to same-org and other-org keys (never widened).
+    for token in (_TEAMMATE_B, _OUTSIDER):
+        response = org_api.get(f"/v1/runs/{bad}", headers=_bearer(token))
+        assert response.status_code == 404
+        assert response.json() == {"detail": f"unknown run_id: {bad}"}

@@ -12,6 +12,8 @@ key's org/project-scoped path below.
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import Header, HTTPException
 
 import flash.runner.lifecycle.status as run_status
@@ -21,6 +23,7 @@ from flash.schema import ConfigError, spec_from_dict
 from flash.server.platform import auth, db
 
 _RUNTIME_SECRET_KEYS = DEFAULT_RUNTIME_SECRET_KEYS
+_LOG = logging.getLogger("flash.server.deps")
 
 
 def require_key(authorization: str | None = Header(default=None)) -> dict:
@@ -63,11 +66,23 @@ def _same_org_user_run(run_id: str, key: dict):
         return None
     from flash.runner.lifecycle.preparation import _status_org_id
 
+    status = _readable_status(run_id)
+    return status if status is not None and _status_org_id(status) == org else None
+
+
+def _readable_status(run_id: str):
+    """A run's persisted status, or None when it is missing or unreadable.
+
+    For the org-wide paths only: one malformed record (bad JSON, failed validation, I/O) must not
+    fail another caller's request, and an unreadable run's org is unknown, so it stays invisible.
+    """
     try:
-        status = run_status.get_status(run_id)
+        return run_status.get_status(run_id)
     except FileNotFoundError:
         return None
-    return status if _status_org_id(status) == org else None
+    except Exception:
+        _LOG.warning("skipping unreadable status for run %s", run_id, exc_info=True)
+        return None
 
 
 def _user_key_org(key: dict) -> str:
@@ -84,6 +99,10 @@ def listed_runs(key: dict) -> list:
     every user-submitted run in its org (internal-key runs excluded). ``runs.org_id`` predates some
     rows, so those are backfilled from their persisted status first, and every org-listed run is
     re-checked against its persisted org, so the index can only narrow the listing, never widen it.
+
+    A missing or unreadable status is skipped, never fatal: its row keeps a NULL org (retried on
+    the next listing, so a transient read error heals) and so matches no org, and the listing
+    itself omits it. One bad legacy record therefore cannot break any org's listing.
     """
     from flash.runner.lifecycle.preparation import _status_org_id
 
@@ -92,17 +111,15 @@ def listed_runs(key: dict) -> list:
     org = _user_key_org(key)
     if org:
         for run_id in db.user_runs_missing_org():
-            try:
-                db.set_run_org(run_id, _status_org_id(run_status.get_status(run_id)))
-            except FileNotFoundError:
-                continue  # not persisted yet (or gone); retried on the next listing
+            status = _readable_status(run_id)
+            if status is not None:
+                db.set_run_org(run_id, _status_org_id(status))
         for row in db.user_runs_for_org(org):
             rows.setdefault(row["run_id"], row)
     out = []
     for row in sorted(rows.values(), key=lambda r: r["created_at"], reverse=True):
-        try:
-            status = run_status.get_status(row["run_id"])
-        except FileNotFoundError:
+        status = _readable_status(row["run_id"])
+        if status is None:
             continue
         if row["key_id"] != key["id"] and _status_org_id(status) != org:
             continue
