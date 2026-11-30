@@ -56,6 +56,7 @@ WORKERS_ENV = "FLASH_RESERVED_H100_WORKERS"
 ACTIVE_ENV = "FLASH_RESERVED_H100_ACTIVE"
 _decisions: dict[str, bool] = {}
 REGISTER_TIMEOUT_SECONDS = 10 * 60  # a hung worker must not hold every adapter promotion
+POOL_LOG_SECONDS = 60
 
 
 def model_for(slot):
@@ -180,8 +181,23 @@ class ReservedLambdaEngineProxy(LambdaEngineProxy):
             raise
         self._transport = transport
         self.engine, self._owner, self._health_cache = transport, worker["instance_id"], health
+        self._pool_log_task = asyncio.create_task(self._log_pool())
+
+    async def _log_pool(self):
+        """One line a minute, so connections leaking in use show long before PoolTimeouts."""
+        while True:
+            await asyncio.sleep(POOL_LOG_SECONDS)
+            try:
+                stats = json.dumps(self._transport.pool_stats(), sort_keys=True)
+            except Exception as exc:  # observability must never stop the proxy
+                stats = f"unavailable ({type(exc).__name__})"
+            print(f"reserved slot {self.reserved_slot} worker pool: {stats}", flush=True)
 
     async def _shutdown(self):
+        task = getattr(self, "_pool_log_task", None)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         transport = getattr(self, "_transport", None)
         if transport is not None:
             await transport.aclose()

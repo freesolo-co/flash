@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import json
+import logging
 import re
 import ssl
 
@@ -11,11 +12,22 @@ import httpx
 from flash.serving.app.timeouts import REQUEST_TIMEOUT_SECONDS
 from flash.serving.src.stream_channel.protocol import HEARTBEAT_INTERVAL_SECONDS, LEASE_SECONDS
 
+from . import http_pool
 from .config import PORT, SERVER_NAME
+
+logger = logging.getLogger(__name__)
 
 # The next renewal starts one heartbeat after the last success; splitting the rest of the lease
 # in two leaves a full retry before it lapses when that first attempt stalls.
 LEASE_RENEW_TIMEOUT_SECONDS = (LEASE_SECONDS - HEARTBEAT_INTERVAL_SECONDS) / 2
+# The worker's uvicorn closes an idle keep-alive connection after 5 s (its default). Retiring ours
+# sooner means a pooled connection is never reused just as the worker closes it, and one the worker
+# did close is dropped instead of waiting in CLOSE_WAIT for the next request.
+KEEPALIVE_EXPIRY_SECONDS = 2.0
+# One proxy admits at most 64 inputs (modal_app MAX_INPUTS), each holding at most one generation
+# connection plus a renewal on the lease pool; the rest is headroom for health and abort.
+MAX_CONNECTIONS = 128
+MAX_KEEPALIVE_CONNECTIONS = 32
 
 
 class WorkerError(RuntimeError):
@@ -63,13 +75,20 @@ class WorkerTransport:
         context = ssl.create_default_context(cadata=tls["cert"])
 
         def client(timeout):
+            limits = httpx.Limits(
+                max_connections=MAX_CONNECTIONS,
+                max_keepalive_connections=MAX_KEEPALIVE_CONNECTIONS,
+                keepalive_expiry=KEEPALIVE_EXPIRY_SECONDS,
+            )
             return httpx.AsyncClient(
                 base_url=f"https://{address}:{PORT}",
-                verify=context,
                 headers={"Authorization": f"Bearer {tls['token']}"},
                 follow_redirects=False,
                 timeout=timeout,
-                transport=transport,
+                # One retry, for connection failures only: nothing was sent, so it is safe for
+                # every route (httpx never retries once a request reached the worker).
+                transport=transport
+                or httpx.AsyncHTTPTransport(verify=context, limits=limits, retries=1),
             )
 
         self.client = client(httpx.Timeout(REQUEST_TIMEOUT_SECONDS, connect=10))
@@ -77,6 +96,7 @@ class WorkerTransport:
         # generations must never make a renewal wait for a connection until its lease lapses,
         # which makes the worker abort a healthy generation.
         self.lease_client = client(httpx.Timeout(LEASE_RENEW_TIMEOUT_SECONDS))
+        self.reaped = 0  # orphaned connections closed so far (see http_pool)
 
     def request(self, method, path, body=None):
         return self._client_for(path).build_request(
@@ -92,8 +112,11 @@ class WorkerTransport:
             await self.call("/lease", {"generation_id": body["generation_id"]})
             lease_task = asyncio.create_task(self._renew_lease(body["generation_id"]))
         try:
-            response = await self._client_for(path).send(
-                self.request("GET" if body is None else "POST", path, body)
+            await self._reap(self._client_for(path))
+            # send() reads the body and releases the connection before it returns.
+            response = await http_pool.run(
+                self._client_for(path).send,
+                self.request("GET" if body is None else "POST", path, body),
             )
             check_response(response)
             result = response.json()
@@ -101,6 +124,8 @@ class WorkerTransport:
                 raise WorkerError("Lambda returned a mismatched generation id")
             return result
         except httpx.TimeoutException as exc:
+            if isinstance(exc, httpx.PoolTimeout):
+                logger.warning("Lambda worker pool exhausted: %s", self.pool_stats())
             raise WorkerError("Lambda worker request timed out", 504) from exc
         except httpx.HTTPError as exc:
             raise WorkerError("Lambda worker connection failed") from exc
@@ -124,26 +149,19 @@ class WorkerTransport:
                     await self.call("/lease", {"generation_id": generation_id})
 
     async def stream(self, body):
-        response = None
+        response = lines = None
         terminal = False
         await self.call("/lease", {"generation_id": body["generation_id"]})
         lease_task = asyncio.create_task(self._renew_lease(body["generation_id"]))
         try:
-            response = await self.client.send(self.request("POST", "/stream", body), stream=True)
-            if response.status_code != 200:
-                await response.aread()  # check_response parses the error body
-            check_response(response)
-            async for line in response.aiter_lines():
+            await self._reap(self.client)
+            response = await http_pool.run(self._send_stream, body, discard=_close_stream)
+            lines = response.aiter_lines()
+            # Each line is read without exposing httpx to the consumer's cancellation.
+            while (line := await http_pool.run(anext, lines, None)) is not None:
                 if not line:
                     continue
-                event = json.loads(line)
-                if event.get("lambda_error") == "value_error":
-                    raise ValueError(event["message"])
-                if event.get("lambda_error"):
-                    raise WorkerError(
-                        "Lambda generation failed",
-                        504 if event["lambda_error"] == "timeout" else 502,
-                    )
+                event = _event(line)
                 if terminal:
                     raise WorkerError("Lambda returned data after completion")
                 terminal = event.get("type") == "final"
@@ -151,12 +169,44 @@ class WorkerTransport:
             if not terminal:
                 raise WorkerError("Lambda stream ended without completion")
         except httpx.HTTPError as exc:
+            if isinstance(exc, httpx.PoolTimeout):
+                logger.warning("Lambda worker pool exhausted: %s", self.pool_stats())
             raise WorkerError("Lambda stream connection failed") from exc
         finally:
-            lease_task.cancel()
-            await asyncio.gather(lease_task, return_exceptions=True)
-            if response is not None:
-                await response.aclose()
+            # Release the connection first, and even when a second cancellation interrupts the
+            # lease cleanup below: an unclosed streamed response holds its pool slot forever.
+            try:
+                if response is not None:
+                    await http_pool.run(_close_stream, response, lines, cancellable=False)
+            finally:
+                lease_task.cancel()
+                await asyncio.gather(lease_task, return_exceptions=True)
+
+    async def _send_stream(self, body):
+        response = await self.client.send(self.request("POST", "/stream", body), stream=True)
+        try:
+            if response.status_code != 200:
+                await response.aread()  # check_response parses the error body
+            check_response(response)
+        except BaseException:
+            await response.aclose()
+            raise
+        return response
+
+    async def _reap(self, client):
+        reaped = await http_pool.reap(client)
+        if reaped:
+            self.reaped += reaped
+            logger.warning("Closed %d orphaned Lambda worker connection(s)", reaped)
+
+    def pool_stats(self):
+        """Connections per pool, so a leak shows before it exhausts one (see ``http_pool``)."""
+        return {
+            "client": http_pool.stats(self.client),
+            "lease_client": http_pool.stats(self.lease_client),
+            "releasing": http_pool.releasing(),
+            "reaped": self.reaped,
+        }
 
     async def abort(self, generation_id):
         await self.call("/abort", {"generation_id": generation_id})
@@ -164,3 +214,23 @@ class WorkerTransport:
     async def aclose(self):
         await self.client.aclose()
         await self.lease_client.aclose()
+
+
+async def _close_stream(response, lines=None):
+    try:
+        if lines is not None:
+            await lines.aclose()
+    finally:
+        await response.aclose()
+
+
+def _event(line):
+    event = json.loads(line)
+    if event.get("lambda_error") == "value_error":
+        raise ValueError(event["message"])
+    if event.get("lambda_error"):
+        raise WorkerError(
+            "Lambda generation failed",
+            504 if event["lambda_error"] == "timeout" else 502,
+        )
+    return event
