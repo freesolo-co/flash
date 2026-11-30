@@ -167,18 +167,3 @@ def parse_verl_step_metrics(line: str) -> dict | None:
     if not metrics:
         return None
     return {"step": int(match.group(1)), **metrics}
-
-
-def append_step_metrics(backlog: list[dict], metrics: dict, *, limit: int) -> None:
-    """record one step in a bounded, de-duplicated backlog, mirroring the trl callback.
-
-    verl reprints a step on a validation pass, and a resumed run replays its resume step, so a
-    repeat must replace rather than append -- otherwise the CLI renders the same step twice. the
-    heartbeat thread reads ``backlog`` while the stdout loop writes it, so the new contents are
-    published in ONE slice assignment: a filter/append/truncate sequence would let that reader
-    observe a torn intermediate state with the step momentarily missing.
-    """
-    step = metrics.get("step")
-    kept = [item for item in backlog if item.get("step") != step]
-    kept.append(metrics)
-    backlog[:] = kept[-limit:]

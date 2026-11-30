@@ -961,7 +961,6 @@ from flash.engine.worker.verl.checkpoints import (  # noqa: E402,F401
     undiscovered_checkpoint_dirs,
 )
 from flash.engine.worker.verl.child_io import (  # noqa: E402,F401
-    append_step_metrics,
     parse_verl_metric,
     parse_verl_step_metrics,
     parse_wandb_link,

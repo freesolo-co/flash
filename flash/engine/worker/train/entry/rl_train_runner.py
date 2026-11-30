@@ -29,8 +29,8 @@ from flash.core.grpo import GRPO_NATIVE_THREAD_ENV
 from flash.engine.profiling.sft_workload import _materialize_verl_images
 from flash.engine.result.rollout_samples import sample_completion_text, sanitize_rollout_text
 from flash.engine.worker.io.heartbeat import (
-    GRPO_METRIC_HISTORY_LIMIT,
     RewardObservabilityBuffer,
+    append_step_metrics,
 )
 from flash.engine.worker.perf import gpu_diagnostics, wait_for_gpu
 from flash.engine.worker.runtime.state import WorkerContext
@@ -42,7 +42,6 @@ from flash.engine.worker.train.entry.backend_common import (
     VerlChildSilenceWatchdog,
     _ChildExitWatchdog,
     adopt_orphaned_descendants,
-    append_step_metrics,
     export_peft_adapter,
     kill_process_group,
     latest_global_step_dir,
@@ -635,7 +634,7 @@ def _ingest_step_metrics(
         # a run constant rather than a verl metric, so it is stamped here from
         # the resolved run config.
         step_metrics["max_completion_tokens"] = inp["max_completion"]
-        append_step_metrics(state.metrics_last, step_metrics, limit=GRPO_METRIC_HISTORY_LIMIT)
+        append_step_metrics(state.metrics_last, step_metrics)
         # the worker's error path reads this global, so a run that dies mid-training
         # still reports the steps it did complete (worker/__init__.py:_err_metrics).
         context.heartbeat_state.metrics_last[:] = state.metrics_last
@@ -745,7 +744,7 @@ def _execute_rl_child(
     )
     progress, last_dump_step = state.progress, state.last_dump_step
     # verl replays its resume step's metrics line before producing the first NEW step
-    # (`child_io.append_step_metrics` documents the same replay). the identity ledger only
+    # (`heartbeat.append_step_metrics` documents the same replay). the identity ledger only
     # registers steps `resume_step + 1 ..` horizon, so sealing the replayed step would raise
     # "no registered rollout identity set" and kill a resumed run at its first output line.
     # seeding the watermark at the resume boundary makes the replay a repeat of an

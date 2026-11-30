@@ -8307,7 +8307,7 @@ def test_resumed_grpo_ignores_the_replayed_resume_step_bounds(
 ):
     """A resumed child replays its resume step; those bounds belong to the previous attempt.
 
-    `child_io.append_step_metrics` documents the replay, and `_finalize_advantage_evidence`
+    `heartbeat.append_step_metrics` documents the replay, and `_finalize_advantage_evidence`
     requires exactly `resume_step + 1 .. horizon`. Admitting the replayed line therefore reports
     the resume step as an `extra` step and fails a healthy resumed run at its terminal verdict.
     """

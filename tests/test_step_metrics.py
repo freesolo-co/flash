@@ -14,8 +14,8 @@ import ast
 import inspect
 import textwrap
 
+from flash.engine.worker.io.heartbeat import append_step_metrics
 from flash.engine.worker.train.entry.backend_common import (
-    append_step_metrics,
     parse_verl_metric,
     parse_verl_step_metrics,
     verl_step_number,
