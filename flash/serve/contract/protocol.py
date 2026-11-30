@@ -81,6 +81,7 @@ ACTING_API_KEY_HEADER = "X-Freesolo-Acting-Api-Key-Id"
 
 # Whose traffic a trusted internal call is, for durable accounting. The Flash control plane sends
 # TRAINING_AGENT_TRAFFIC_SOURCE for the training agent's own chats (internal key + a live training
-# job scope); the backend settles that traffic at $0. Serving honors it only from trusted callers.
+# job scope) and for its own deployment smoke chat; the backend settles that traffic at $0 and
+# records no usage row. Serving honors it only from trusted callers.
 TRAFFIC_SOURCE_HEADER = "X-Freesolo-Traffic-Source"
 TRAINING_AGENT_TRAFFIC_SOURCE = "training_agent"

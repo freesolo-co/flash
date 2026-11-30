@@ -31,7 +31,10 @@ from flash.serve.contract.errors import (
     RetryableServingUnavailable,
     ServingError,
 )
-from flash.serve.contract.protocol import LORA_REQUEST_ATTESTATION_CAPABILITY
+from flash.serve.contract.protocol import (
+    LORA_REQUEST_ATTESTATION_CAPABILITY,
+    TRAINING_AGENT_TRAFFIC_SOURCE,
+)
 from flash.serve.deployment.preflight import (
     SERVING_PROMPT_TOKEN_ALLOWANCE,
     ExternalSchemaReference,
@@ -503,6 +506,10 @@ def _bounded_smoke_chat(
                     "timeout_s": timeout_s,
                     "retry_unavailable": True,
                     "stop": stop_sequences,
+                    # the smoke is Freesolo's own deploy check, not the customer's request: tag it
+                    # as the platform's non-billable source so it settles at $0 and never lands
+                    # in the org's usage (no new source -- the backend only zero-rates this one).
+                    "traffic_source": TRAINING_AGENT_TRAFFIC_SOURCE,
                 }
                 if structured_outputs is not None:
                     chat_kwargs["structured_outputs"] = structured_outputs
