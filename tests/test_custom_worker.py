@@ -372,6 +372,34 @@ def test_custom_metric_history_dedupes_steps_and_is_bounded(tmp_path, monkeypatc
     assert all("reward" not in row for row in history)
 
 
+def test_custom_metric_rows_keep_their_step_through_status_persistence(tmp_path, monkeypatch):
+    """A controller may report 64 metrics per call; the persisted row must still carry its step."""
+    from flash.runner.lifecycle.status import _sanitize_status_value
+
+    worker, context, _, beats = _managed_worker(tmp_path, monkeypatch)
+    many = {f"m{i:02d}": float(i) for i in range(64)}
+    _commit_steps(
+        worker,
+        context,
+        monkeypatch,
+        [
+            ("forward_backward", {"metrics": many}),
+            ("forward_backward", {"metrics": {"other": 1.0}}),
+            ("optim_step", {"metrics": {"grad_norm": 1.0, "learning_rate": 1e-5}}),
+        ],
+    )
+    hb = next(c for c in beats.call_args_list if c.args[0] == "custom_step").kwargs
+    (row,) = _sanitize_status_value({"metrics_last": hb["metrics_last"]})["metrics_last"]
+    assert "truncated" not in row
+    assert row["step"] == 1
+    assert row["grad_norm"] == 1.0
+    assert row["learning_rate"] == 1e-5
+    assert len(row) == 64
+    # controller metrics fill the remaining keys in the order they were reported.
+    assert row["m00"] == 0.0
+    assert "other" not in row
+
+
 def test_custom_replayed_step_replaces_its_row(tmp_path, monkeypatch):
     worker, context, _, beats = _managed_worker(tmp_path, monkeypatch)
     # a backlog that already holds step 1 (e.g. a session restored at step 0 replaying it).
