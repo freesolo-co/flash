@@ -3927,7 +3927,6 @@ def test_sync_deploy_execution_error_keeps_specific_persisted_outcome(api, monke
 
 
 def test_replay_status_reports_mirrors_all_persisted_outcomes_sequentially(monkeypatch):
-    from flash.server.routes import serving
 
     ready = SimpleNamespace(
         run_id="run-ready", report_sequence=1, deployments=records("run-ready", {"state": "ready"})
@@ -3937,7 +3936,9 @@ def test_replay_status_reports_mirrors_all_persisted_outcomes_sequentially(monke
     )
     reported = []
     monkeypatch.setattr(
-        serving.db, "all_runs", lambda: [{"run_id": "run-ready"}, {"run_id": "run-complete"}]
+        serving_completion.db,
+        "all_runs",
+        lambda: [{"run_id": "run-ready"}, {"run_id": "run-complete"}],
     )
     monkeypatch.setattr(
         runner_status,
@@ -3952,7 +3953,6 @@ def test_replay_status_reports_mirrors_all_persisted_outcomes_sequentially(monke
 
 
 def test_replay_status_reports_skips_unreadable_records_and_continues(monkeypatch):
-    from flash.server.routes import serving
 
     first = SimpleNamespace(run_id="run-first", report_sequence=1)
     last = SimpleNamespace(run_id="run-last", report_sequence=1)
@@ -3965,7 +3965,9 @@ def test_replay_status_reports_skips_unreadable_records_and_continues(monkeypatc
         "run-last": last,
     }
     reported = []
-    monkeypatch.setattr(serving.db, "all_runs", lambda: [{"run_id": run_id} for run_id in outcomes])
+    monkeypatch.setattr(
+        serving_completion.db, "all_runs", lambda: [{"run_id": run_id} for run_id in outcomes]
+    )
 
     def get_status(run_id):
         outcome = outcomes[run_id]
@@ -3995,7 +3997,6 @@ def test_replay_status_reports_skips_unreadable_records_and_continues(monkeypatc
 def test_replay_skips_invalid_sequences_without_rewriting_records(
     monkeypatch, tmp_path, sequence_fields
 ):
-    from flash.server.routes import serving
 
     monkeypatch.setattr(runner_state, "RUNS_DIR", str(tmp_path))
     invalid = {"run_id": "run-invalid-sequence", "state": "done", "spec": SPEC, **sequence_fields}
@@ -4006,7 +4007,9 @@ def test_replay_skips_invalid_sequences_without_rewriting_records(
     before = [path.read_bytes() for path in paths]
     delivered = []
     monkeypatch.setattr(
-        serving.db, "all_runs", lambda: [{"run_id": row["run_id"]} for row in (invalid, valid)]
+        serving_completion.db,
+        "all_runs",
+        lambda: [{"run_id": row["run_id"]} for row in (invalid, valid)],
     )
     monkeypatch.setattr(runner_status, "get_status", runner_status.get_status)
     monkeypatch.setattr(runner_reporting, "_send_status_report", delivered.append)
@@ -4026,15 +4029,15 @@ def test_replay_skips_invalid_sequences_without_rewriting_records(
 def test_replay_status_reports_stops_between_items(monkeypatch):
     from threading import Event
 
-    from flash.server.routes import serving
-
     stop = Event()
     statuses = {
         "run-a": SimpleNamespace(run_id="run-a", report_sequence=1),
         "run-b": SimpleNamespace(run_id="run-b", report_sequence=1),
     }
     reported = []
-    monkeypatch.setattr(serving.db, "all_runs", lambda: [{"run_id": key} for key in statuses])
+    monkeypatch.setattr(
+        serving_completion.db, "all_runs", lambda: [{"run_id": key} for key in statuses]
+    )
     monkeypatch.setattr(runner_status, "get_status", statuses.__getitem__)
 
     def report(status):
@@ -4048,14 +4051,13 @@ def test_replay_status_reports_stops_between_items(monkeypatch):
 
 
 def test_replay_status_reports_continues_after_report_failure(monkeypatch):
-    from flash.server.routes import serving
 
     failing = SimpleNamespace(run_id="run-failing", report_sequence=1)
     valid = SimpleNamespace(run_id="run-valid", report_sequence=2)
     statuses = {status.run_id: status for status in (failing, valid)}
     reported = []
     monkeypatch.setattr(
-        serving.db,
+        serving_completion.db,
         "all_runs",
         lambda: [{"run_id": run_id} for run_id in statuses],
     )
@@ -4160,7 +4162,6 @@ def test_save_status_repairs_wrong_typed_report_sequence(api):
 
 
 def test_replay_preserves_saved_sequence_before_next_update(api, monkeypatch):
-    from flash.server.routes import serving
 
     key = _new_user_token()
     run_id = api.post(
@@ -4176,7 +4177,7 @@ def test_replay_preserves_saved_sequence_before_next_update(api, monkeypatch):
     ):
         values.pop(run_id, None)
     reported = []
-    monkeypatch.setattr(serving.db, "all_runs", lambda: [{"run_id": run_id}])
+    monkeypatch.setattr(serving_completion.db, "all_runs", lambda: [{"run_id": run_id}])
     monkeypatch.setattr(
         runner_reporting, "_send_status_report", lambda status: reported.append(status) or True
     )
@@ -8570,3 +8571,202 @@ def test_export_accepts_owner_or_internal_scope_like_deploy(api, monkeypatch):
         assert response.status_code == 200, response.text
         assert response.json()["source"] == f"{run_id}/final"
     assert len(calls) == 2
+
+
+# --- org-wide user keys -------------------------------------------------------------------------
+# A user key reaches every run a user key in ITS org submitted (teammates, CLI, API), never a run of
+# another org, and never a run the internal/platform key submitted for an Agent Training job.
+
+_TEAM_ORG = "org-test"  # the fixture's internal-key project validation pins this org
+_TEAMMATE_A = "fslo-team-a"
+_TEAMMATE_B = "fslo-team-b"
+_OUTSIDER = "fslo-outsider"
+
+
+def _org_identity(token: str) -> dict[str, str]:
+    orgs = {_TEAMMATE_A: _TEAM_ORG, _TEAMMATE_B: _TEAM_ORG, _OUTSIDER: "org-elsewhere"}
+    org = orgs.get(token)
+    if org is None:
+        return _identity_for_token(token)
+    return {
+        "email": f"{token}@example.com",
+        "key_prefix": "fslo_test",
+        "org_id": org,
+        "org_slug": org,
+        "api_key_id": f"key-{token}",
+    }
+
+
+@pytest.fixture
+def org_api(api, monkeypatch):
+    import flash.server.platform.auth as auth_mod
+
+    monkeypatch.setattr(auth_mod, "_freesolo_verify", _org_identity)
+    monkeypatch.setattr(
+        server_runtime, "_worker_artifacts", lambda _spec: {"console_sft.txt": "worker\n"}
+    )
+    monkeypatch.setattr(run_checkpoints, "list_checkpoints", lambda *_a, **_k: [])
+    monkeypatch.setattr(serving_deploy, "undeploy_adapter", lambda *_a, **_k: {})
+    return api
+
+
+def _submit(api, headers) -> str:
+    response = api.post("/v1/runs", json={"spec": SPEC, "dry_run": True}, headers=headers)
+    assert response.status_code == 200, response.text
+    run_id = response.json()["run_id"]
+    with open(os.path.join(runner_state.RUNS_DIR, f"{run_id}.log"), "w") as f:
+        f.write("log line\n")
+    return run_id
+
+
+def _run_scoped_requests(run_id: str):
+    checkpoint = f"{run_id}/final"
+    return (
+        ("get", f"/v1/runs/{run_id}", None),
+        ("get", f"/v1/runs/{run_id}/logs", None),
+        ("get", f"/v1/runs/{run_id}/worker", None),
+        ("get", f"/v1/runs/{run_id}/checkpoints", None),
+        ("get", f"/v1/runs/{run_id}/custom", None),
+        ("get", f"/v1/runs/{run_id}/adapter?checkpoint_id={checkpoint}", None),
+        ("get", f"/v1/runs/{run_id}/deploy?checkpoint_id={checkpoint}", None),
+        ("post", f"/v1/runs/{run_id}/deploy", {"dry_run": True, "checkpoint_id": checkpoint}),
+        ("delete", f"/v1/runs/{run_id}/deploy?checkpoint_id={checkpoint}", None),
+        ("post", f"/v1/runs/{run_id}/export", {"repository": "me/adapter", "checkpoint_id": "x"}),
+        ("post", f"/v1/runs/{run_id}/chat", {"messages": [{"role": "user", "content": "hi"}]}),
+        ("post", f"/v1/runs/{run_id}/cancel", None),
+    )
+
+
+def _outcomes(api, run_id: str, headers) -> list[tuple[str, int, bool]]:
+    """(path, status, denied-as-unknown) per run-scoped endpoint; cancel last, it mutates."""
+    unknown = {"detail": f"unknown run_id: {run_id}"}
+    out = []
+    for method, path, payload in _run_scoped_requests(run_id):
+        response = api.request(method, path, headers=headers, json=payload)
+        denied = response.status_code == 404 and response.json() == unknown
+        out.append((path, response.status_code, denied))
+    return out
+
+
+def _listed(api, headers) -> tuple[list[str], list[str]]:
+    runs = api.get("/v1/runs", headers=headers)
+    deployments = api.get("/v1/deployments", headers=headers)
+    assert runs.status_code == 200, runs.text
+    assert deployments.status_code == 200, deployments.text
+    return (
+        [r["run_id"] for r in runs.json()["runs"]],
+        [d["run_id"] for d in deployments.json()["deployments"]],
+    )
+
+
+def test_teammate_key_reaches_every_run_scoped_endpoint_like_the_owner(org_api):
+    owner, teammate = _bearer(_TEAMMATE_A), _bearer(_TEAMMATE_B)
+    run_id = _submit(org_api, owner)
+    twin = _submit(org_api, owner)
+
+    by_owner = _outcomes(org_api, run_id, owner)
+    by_teammate = _outcomes(org_api, twin, teammate)
+
+    # every endpoint answers the teammate exactly as it answers the creator (same route
+    # outcomes, never "unknown run"), including cancel.
+    assert [(p.replace(run_id, "R"), s) for p, s, _ in by_owner] == [
+        (p.replace(twin, "R"), s) for p, s, _ in by_teammate
+    ]
+    assert not any(denied for *_, denied in by_owner + by_teammate)
+    assert by_teammate[-1][1] == 200  # the teammate cancelled the creator's run
+
+
+def test_other_org_key_is_denied_every_run_scoped_endpoint(org_api):
+    run_id = _submit(org_api, _bearer(_TEAMMATE_A))
+    outsider = {**_bearer(_OUTSIDER), "X-Freesolo-Org-Id": _TEAM_ORG}  # forged header is ignored
+
+    assert all(denied for *_, denied in _outcomes(org_api, run_id, outsider))
+    assert runner_status.get_status(run_id).state != "cancelled"
+    assert run_id not in _listed(org_api, outsider)[0]
+
+
+def test_user_keys_cannot_reach_agent_training_runs_in_their_org(org_api):
+    # the Agent Training worker submits with the internal key on its customer's behalf
+    # (X-Freesolo-Org-Id names the org). those runs stay platform-only for user keys.
+    agent_run = _submit(org_api, _bearer("fslo-internal-test"))
+    assert runner_status.get_status(agent_run).platform_context["org_id"] == _TEAM_ORG
+
+    for token in (_TEAMMATE_A, _TEAMMATE_B, _OUTSIDER):
+        headers = _bearer(token)
+        assert all(denied for *_, denied in _outcomes(org_api, agent_run, headers)), token
+        assert agent_run not in _listed(org_api, headers)[0]
+    assert runner_status.get_status(agent_run).state != "cancelled"
+
+    # the platform proxy path (internal key + org + project) still manages it.
+    internal = {
+        **_bearer("fslo-internal-test"),
+        "X-Freesolo-Org-Id": _TEAM_ORG,
+        "X-Freesolo-Project-Id": SPEC["project"],
+    }
+    assert org_api.get(f"/v1/runs/{agent_run}/logs", headers=internal).status_code == 200
+    deployment = org_api.get(
+        f"/v1/runs/{agent_run}/deploy?checkpoint_id={agent_run}/final", headers=internal
+    )
+    assert deployment.status_code == 200, deployment.text
+    assert org_api.post(f"/v1/runs/{agent_run}/cancel", headers=internal).status_code == 200
+
+
+def test_runs_and_deployments_list_the_whole_org_newest_first(org_api):
+    first = _submit(org_api, _bearer(_TEAMMATE_A))
+    time.sleep(0.01)
+    second = _submit(org_api, _bearer(_TEAMMATE_B))
+    agent_run = _submit(org_api, _bearer("fslo-internal-test"))
+    elsewhere = _submit(org_api, _bearer(_OUTSIDER))
+
+    for run_id in (first, second, agent_run, elsewhere):
+        status = runner_status.get_status(run_id)
+        status.deployments = records(run_id, {"state": "ready"})
+        runner_state._save_status(status)
+
+    for token in (_TEAMMATE_A, _TEAMMATE_B):
+        runs, deployments = _listed(org_api, _bearer(token))
+        assert runs == [second, first]
+        assert deployments == [second, first]
+    assert _listed(org_api, _bearer(_OUTSIDER)) == ([elsewhere], [elsewhere])
+
+
+def test_org_listing_backfills_runs_recorded_before_the_org_index(org_api):
+    run_id = _submit(org_api, _bearer(_TEAMMATE_A))
+    with sqlite3.connect(_db_mod.DB_PATH) as conn:
+        conn.execute("UPDATE runs SET org_id = NULL")
+
+    assert _listed(org_api, _bearer(_TEAMMATE_B))[0] == [run_id]
+    with sqlite3.connect(_db_mod.DB_PATH) as conn:
+        assert conn.execute("SELECT org_id FROM runs").fetchall() == [(_TEAM_ORG,)]
+    assert _listed(org_api, _bearer(_OUTSIDER))[0] == []
+
+
+def test_org_index_cannot_widen_a_listing_past_the_persisted_org(org_api):
+    run_id = _submit(org_api, _bearer(_OUTSIDER))
+    with sqlite3.connect(_db_mod.DB_PATH) as conn:
+        conn.execute("UPDATE runs SET org_id = ?", (_TEAM_ORG,))
+
+    assert run_id not in _listed(org_api, _bearer(_TEAMMATE_A))[0]
+
+
+def test_unreadable_legacy_status_cannot_break_org_listings(org_api):
+    good = _submit(org_api, _bearer(_TEAMMATE_A))
+    bad = _submit(org_api, _bearer(_TEAMMATE_A))
+    elsewhere = _submit(org_api, _bearer(_OUTSIDER))
+    with sqlite3.connect(_db_mod.DB_PATH) as conn:
+        conn.execute("UPDATE runs SET org_id = NULL")
+    with open(os.path.join(runner_state.RUNS_DIR, f"{bad}.json"), "w") as f:
+        f.write("{not json")
+
+    # no org's listing fails; the good rows are backfilled and listed.
+    assert _listed(org_api, _bearer(_TEAMMATE_B)) == ([good], [])
+    assert _listed(org_api, _bearer(_OUTSIDER))[0] == [elsewhere]
+    with sqlite3.connect(_db_mod.DB_PATH) as conn:
+        orgs = dict(conn.execute("SELECT run_id, org_id FROM runs").fetchall())
+    assert orgs == {good: _TEAM_ORG, bad: None, elsewhere: "org-elsewhere"}
+
+    # the unreadable run stays invisible to same-org and other-org keys (never widened).
+    for token in (_TEAMMATE_B, _OUTSIDER):
+        response = org_api.get(f"/v1/runs/{bad}", headers=_bearer(token))
+        assert response.status_code == 404
+        assert response.json() == {"detail": f"unknown run_id: {bad}"}
