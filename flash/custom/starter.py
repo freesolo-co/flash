@@ -6,7 +6,8 @@ env.prompt_messages(example) and env.reward(completion, example). This script sa
 per example, ranks them by the environment's reward and trains toward the better one.
 
 Run: flash train run.toml
-Install local loss dependencies: pip install 'freesolo-flash[custom]'
+Install local dependencies: pip install 'freesolo-flash[custom]' freesolo
+(freesolo is the SDK client.environment() loads your environment with).
 No torch? Use forward_backward_custom(data, loss_fn, gradients=True): loss_fn gets plain
 float lists and returns (loss, metrics, dloss_dlogprobs), one list per row shaped like its
 logprobs. forward_backward(data) minimizes -sum(weights * logprobs), so weights =

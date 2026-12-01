@@ -23,9 +23,8 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-# local custom-loss autograd, plus the Freesolo SDK client.environment() loads the run's
-# environment with; provider and artifact dependencies stay on the server.
-custom = ["torch==2.10.0", "freesolo>=0.4.2"]
+# local custom-loss autograd; provider and artifact dependencies stay on the server.
+custom = ["torch==2.10.0"]
 # heavy deps for running the fine-tuning worker locally (the deployed gpu worker installs its exact
 # stack in Dockerfile.worker, with the fallback verl venv mirrored in capabilities.py).
 gpu = [

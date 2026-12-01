@@ -87,7 +87,8 @@ class TrainingClient:
         revision the run pinned: ``env.dataset()`` (list of examples),
         ``env.prompt_messages(example)`` (chat messages to prompt with) and
         ``env.reward(completion, example)`` (float). Keyword arguments override
-        [environment.params], e.g. ``client.environment(split="eval")``. Cached per params."""
+        [environment.params], e.g. ``client.environment(split="eval")``. Cached per params.
+        Needs the Freesolo SDK in this Python environment: ``pip install freesolo``."""
         import json
 
         from flash.custom.environment import load
