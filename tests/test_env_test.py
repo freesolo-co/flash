@@ -579,6 +579,49 @@ def test_env_test_rejects_episode_suite_for_single_turn_environment(monkeypatch,
     assert "overall: FAIL" in captured.err
 
 
+class _SingleTurnImageEnv(_SingleTurnEnv):
+    def __init__(self, package_root, image):
+        super().__init__(rows=[{"input": "what color is this?", "output": "red", "picture": image}])
+        self.package_root = package_root
+
+    def prompt_messages(self, example):
+        return [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "image": example["picture"]},
+                    {"type": "text", "text": example["input"]},
+                ],
+            }
+        ]
+
+
+def test_env_test_rejects_a_single_turn_row_whose_image_cannot_be_resolved(
+    monkeypatch, tmp_path, capsys
+):
+    # SFT, GRPO and env eval resolve a row's images before tokenizing. the single-turn gate
+    # checked only the message envelope, so a row naming a missing package image passed
+    # `flash env test` and failed the first paid run instead.
+    env_dir = _environment_dir(tmp_path)
+    _patch_loader(monkeypatch, _SingleTurnImageEnv(env_dir, "dataset/missing.png"))
+
+    assert cmd_env_test(_args(env_dir)) != 0
+    captured = capsys.readouterr()
+    assert "overall: PASS" not in captured.out
+    assert "image path does not exist" in captured.out + captured.err
+
+
+def test_env_test_passes_a_single_turn_row_with_a_package_image(monkeypatch, tmp_path, capsys):
+    image_module = pytest.importorskip("PIL.Image")
+    env_dir = _environment_dir(tmp_path)
+    (env_dir / "dataset").mkdir()
+    image_module.new("RGB", (8, 8), (255, 0, 0)).save(env_dir / "dataset" / "red.png")
+    _patch_loader(monkeypatch, _SingleTurnImageEnv(env_dir, "dataset/red.png"))
+
+    assert cmd_env_test(_args(env_dir)) == 0
+    assert "overall: PASS" in capsys.readouterr().out
+
+
 def test_env_test_rejects_an_evaluation_case_whose_image_cannot_be_resolved(
     monkeypatch, tmp_path, capsys
 ):

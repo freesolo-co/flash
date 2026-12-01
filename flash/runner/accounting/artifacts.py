@@ -54,7 +54,8 @@ def stage_environment_package(
     deadline_at: float | None = None,
 ) -> JobSpec:
     """Stage or verify one exact environment package before provider allocation."""
-    if not spec.environment.id:
+    # a custom run's environment id only records what it trains for; its script loads its own data.
+    if not spec.environment.id or spec.algorithm == "custom":
         return spec
     if not spec.train.hf_repo:
         raise RuntimeError("hf_repo must be assigned before staging the environment package")
