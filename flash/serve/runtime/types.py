@@ -26,6 +26,7 @@ from flash.serve.request.validation import (
 )
 
 from .errors import RuntimeConfigurationError
+from .gdn_prefill import requested_gdn_prefill_backend
 from .sampling import (
     validate_choice_count,
     validate_logprob_token_ids,
@@ -336,6 +337,10 @@ class EngineConfig:
             raise RuntimeConfigurationError(
                 "engine_args cannot override runtime-owned keys: " + ", ".join(reserved)
             )
+        try:
+            requested_gdn_prefill_backend(engine_args)
+        except ValueError as exc:
+            raise RuntimeConfigurationError(f"engine_args: {exc}") from exc
         for name, kwargs in (
             ("tokenizer_kwargs", tokenizer_kwargs),
             ("processor_kwargs", processor_kwargs),

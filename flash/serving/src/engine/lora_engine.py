@@ -701,6 +701,7 @@ class _LoraEngineImpl(TextPromptTokenizer):
         except Exception:  # health should still return if torch probing fails
             pass
 
+        from flash.serve.runtime.gdn_prefill import DEFAULT_GDN_PREFILL_BACKEND
         from flash.serving.src.store import settings as cfg
 
         _ov = getattr(self, "_loaded_engine_overrides", None) or engine_overrides_for(
@@ -780,6 +781,8 @@ class _LoraEngineImpl(TextPromptTokenizer):
             "max_loras": _ov.get("max_loras", cfg.MAX_LORAS),
             "max_cpu_loras": _ov.get("max_cpu_loras", cfg.MAX_CPU_LORAS),
             "max_lora_rank": _ov.get("max_lora_rank", cfg.MAX_LORA_RANK),
+            # The GDN prefill kernel requested from vLLM (boot.py pins Triton unless overridden).
+            "gdn_prefill_backend": _ov.get("gdn_prefill_backend") or DEFAULT_GDN_PREFILL_BACKEND,
             # Latest vLLM scheduler stats (engine_stats.py); None before the engine is built.
             "engine_stats": (
                 stats.snapshot() if (stats := getattr(self, "engine_stats", None)) else None

@@ -108,6 +108,8 @@ def _install_vllm_stub() -> None:
         mm_processor_cache_gb: float | None = None
         enable_tower_connector_lora: bool = False
         moe_backend: str | None = None
+        # vllm 0.23.0 exposes the GDN prefill backend as its own engine arg.
+        gdn_prefill_backend: str | None = None
         reasoning_parser: str | None = None
         scheduler_cls: str | None = None
         enable_prefix_caching: bool = False

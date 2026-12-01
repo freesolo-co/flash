@@ -446,6 +446,12 @@ def build_verl_overrides(cfg: dict) -> list[str]:
     else:
         # flash default: dr-grpo with no kl term, so no reference policy.
         o.append("actor_rollout_ref.actor.use_kl_loss=False")
+    # triton gated-deltanet prefill for every rollout engine. vllm's `auto` picks flashinfer's
+    # cutlass kernel on sm90, which deadlocked serving engines in production (2026-12-01: one
+    # thread block of FlatKernelTmaWarpSpecializedDeltaRule never finished). gdn_prefill_backend is
+    # a real AsyncEngineArgs field in the pinned vllm 0.19.1 and is read only by gdn layers, so it
+    # is inert for models without them. '+' appends under the existing engine_kwargs.vllm struct.
+    o.append("+actor_rollout_ref.rollout.engine_kwargs.vllm.gdn_prefill_backend=triton")
     if cfg.get("fp8_kv"):
         # fp8 kv cache on ada/hopper+ (cc>=8.9), matching engine/vram.py's sizing; tis (above) covers
         # the extra rollout-vs-train mismatch fp8 introduces. '+' appends the key under the existing

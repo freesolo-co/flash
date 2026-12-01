@@ -14,7 +14,7 @@ from typing import Any
 from flash.content.processor import inherit_tokenizer_chat_template
 from flash.content.stop_tokens import chat_stop_token_ids
 from flash.content.structured_options import vllm_structured_kwargs
-from flash.serve.request.runtime_support import reasoning_compatibility_guard
+from flash.serve.request.runtime_support import argument_names, reasoning_compatibility_guard
 from flash.serve.request.tool_calls import tools_active
 
 from .adapters import AdapterBinding, AdapterManager
@@ -24,6 +24,7 @@ from .errors import (
     RuntimeNotReadyError,
     ServingRuntimeError,
 )
+from .gdn_prefill import with_gdn_prefill_backend
 from .prompt import (
     PreparedPrompt,
     PromptPreparer,
@@ -570,6 +571,9 @@ class VllmLoraRuntime:
             kwargs["limit_mm_per_prompt"] = {"image": self.config.image_limit}
         kwargs["mm_processor_cache_gb"] = self.config.mm_processor_cache_gb
         kwargs["enable_tower_connector_lora"] = self.config.enable_tower_connector_lora
+        # Triton GDN prefill unless engine_args choose otherwise; FlashInfer's Hopper kernel
+        # deadlocked production engines (see gdn_prefill.py).
+        kwargs = with_gdn_prefill_backend(kwargs, argument_names(AsyncEngineArgs))
         return AsyncLLMEngine.from_engine_args(AsyncEngineArgs(**kwargs))
 
     async def _ensure_started(self) -> None:
