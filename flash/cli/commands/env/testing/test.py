@@ -242,6 +242,10 @@ def _new_record() -> dict:
 def _drive_single_turn(env, example: dict, record: dict, *, force_echo: bool = False) -> None:
     prompt = _check_messages(env.prompt_messages(example), "prompt")
     record["prompt"] = prompt
+    # resolve the row's images as SFT, GRPO and env eval do before tokenizing: the envelope check
+    # alone passed a single-turn row whose package-relative image is missing, oversized or a
+    # remote URL, and the first paid run then failed on it. multi-turn rows already run this.
+    _normalize_prompt_images(env, example, prompt)
     completion = _gold_completion(env, example)
     record["completion"] = completion
     reference_turns = _reference_turns(completion)
