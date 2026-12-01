@@ -289,6 +289,13 @@ a valid first-action check. Set `grades_episodes = True` on a suite to play one 
 A scorer with the recommended `score(case, response, state)` signature receives the finished
 transcript state; otherwise the scorer receives only the episode's final response text.
 
+An environment with `tool_schemas` is evaluated the way GRPO trains it: every request sends the
+declarations as `tools`, each turn reaches `step_episode` with the parsed call in
+`messages[-1]["tool_calls"]` (and the raw call text as `assistant_response`), its `role: "tool"`
+replies go back on the next request, and the episode ends on `done` or the turn budget. A
+single-reply suite also receives the raw call text. An uploaded episode case records the whole
+transcript (calls and tool results included) as its input. Images with `tool_schemas` are refused.
+
 **It is also a three-example smoke test, not a dataset audit.** `flash env test` runs the
 contract checks against the **first 3 rows only** (`_DEFAULT_EPISODES = 3`, and it iterates
 `dataset[:episode_count]`), so a malformed prompt, a scorer that raises, or a bad episode

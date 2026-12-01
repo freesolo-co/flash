@@ -12,7 +12,9 @@ would no longer reach the episode path.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import inspect
+import json
 import sys
 
 from flash.cli.commands.env.testing.evaluations import _evaluation_example
@@ -51,6 +53,10 @@ def _drive_episode(client, target: str, environment, case: EvalCase, args) -> di
     example = _evaluation_example(case)
     state = environment.new_rollout_state(example)
     hard_cap = _effective_turn_cap(environment, state)
+    # a tool environment's declarations go out on every turn, as GRPO renders them into every
+    # prompt; the reply comes back as the raw turn text, which `record_model_turn` parses into
+    # `messages[-1]["tool_calls"]` for `env_reply` to execute -- the training turn loop exactly.
+    tools = eval_module._environment_tools(environment)
     turns = 0
     # True while the newest turn has not been through env_reply, mirroring the worker's own flag.
     env_step_pending = False
@@ -64,7 +70,7 @@ def _drive_episode(client, target: str, environment, case: EvalCase, args) -> di
         prompt = eval_module._remote_prompt_messages(
             environment, example, [dict(m) for m in messages]
         )
-        response = eval_module._generate_case(client, target, prompt, args)
+        response = eval_module._generate_case(client, target, prompt, args, tools)
         if isinstance(response, eval_module._GenerationFailure):
             return response.error
         environment.record_model_turn(state, response)
@@ -245,18 +251,46 @@ def _run_episode_cases(
             if isinstance(outcome, str):
                 results.append(eval_module._generation_error(case_id, outcome))
                 continue
-            results.append(
-                _score_episode_case(
-                    suite,
-                    case,
-                    case_id,
-                    outcome,
-                    scorer=scorer,
-                    state_style=state_style,
-                    thinking=thinking,
-                )
+            result = _score_episode_case(
+                suite,
+                case,
+                case_id,
+                outcome,
+                scorer=scorer,
+                state_style=state_style,
+                thinking=thinking,
             )
+            results.append(dataclasses.replace(result, transcript=_episode_transcript(outcome)))
     return tuple(results)
+
+
+def _episode_transcript(state: dict) -> str | None:
+    """The played-out episode as the JSON chat transcript an uploaded case records as its input.
+
+    The console's eval-case panel reads a JSON list of `{role, content}` messages and shows only
+    those two keys, so an assistant tool-call turn keeps its `tool_calls` but also carries the
+    calls in `content`, in the template's call grammar the model emitted them in. Tool results are
+    ordinary `role: "tool"` messages, and the final answer is the last assistant turn.
+    """
+    from flash.serve.request.tool_call_text import render_tool_call_text
+
+    messages = state.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return None
+    transcript = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        entry = dict(message)
+        calls = entry.get("tool_calls")
+        if entry.get("role") == "assistant" and isinstance(calls, list) and calls:
+            try:
+                rendered = "".join(render_tool_call_text(call) for call in calls)
+            except (KeyError, TypeError, ValueError):
+                rendered = json.dumps(calls, default=str)
+            entry["content"] = str(entry.get("content") or "") + rendered
+        transcript.append(entry)
+    return json.dumps(transcript, ensure_ascii=False, default=str)
 
 
 @contextlib.contextmanager
