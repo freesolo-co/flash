@@ -3280,7 +3280,7 @@ def test_env_eval_normalizes_images_on_every_episode_turn() -> None:
 
     sent: list[list[dict]] = []
 
-    def capture(client, target, messages, args):
+    def capture(client, target, messages, args, tools=None):
         sent.append(messages)
         return "a cat"
 
@@ -3362,7 +3362,7 @@ def test_env_eval_hands_the_finished_episode_to_a_suite_that_accepts_it(capsys) 
 
     replies = iter(["1", "3", "6"])
     original = env_eval._generate_case
-    env_eval._generate_case = lambda client, target, messages, args: next(replies)
+    env_eval._generate_case = lambda client, target, messages, args, tools=None: next(replies)
     try:
         suite = TranscriptSuite()
         results = episode_module._run_episode_cases(
@@ -3433,7 +3433,7 @@ def test_env_eval_keeps_the_two_argument_scorer_contract_for_episodes(capsys, mo
 
     replies = iter(["a", "b", "c", "d"])
     original = env_eval._generate_case
-    env_eval._generate_case = lambda client, target, messages, args: next(replies)
+    env_eval._generate_case = lambda client, target, messages, args, tools=None: next(replies)
     try:
         suite = TextOnlySuite()
         results = episode_module._run_episode_cases(
@@ -3581,7 +3581,7 @@ def test_env_eval_applies_the_last_model_turn_before_scoring_at_the_turn_cap() -
     replies = iter(["a", "b"])
     environment = Environment()
     original = env_eval._generate_case
-    env_eval._generate_case = lambda client, target, messages, args: next(replies)
+    env_eval._generate_case = lambda client, target, messages, args, tools=None: next(replies)
     try:
         state = episode_module._drive_episode(
             object(), "t", environment, EvalCase(id="c", input="x"), argparse.Namespace()
@@ -3641,7 +3641,7 @@ def test_env_eval_does_not_step_an_environment_that_already_reported_done() -> N
     replies = iter(["stop"])
     environment = Environment()
     original = env_eval._generate_case
-    env_eval._generate_case = lambda client, target, messages, args: next(replies)
+    env_eval._generate_case = lambda client, target, messages, args, tools=None: next(replies)
     try:
         state = episode_module._drive_episode(
             object(), "t", environment, EvalCase(id="c", input="x"), argparse.Namespace()
@@ -3700,7 +3700,7 @@ def test_env_eval_honours_a_per_example_turn_budget_below_the_env_ceiling() -> N
 
     generated = []
 
-    def _fake_generate(client, target, messages, args):
+    def _fake_generate(client, target, messages, args, tools=None):
         generated.append(messages)
         return f"turn{len(generated)}"
 
@@ -3775,7 +3775,9 @@ def test_env_eval_strips_reasoning_from_the_state_a_thinking_episode_scores() ->
 
     environment = Environment()
     original = env_eval._generate_case
-    env_eval._generate_case = lambda client, target, messages, args: "<think>2+2 is 4</think>4"
+    env_eval._generate_case = lambda client, target, messages, args, tools=None: (
+        "<think>2+2 is 4</think>4"
+    )
     try:
         results = episode_module._run_episode_cases(
             object(),

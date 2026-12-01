@@ -12,7 +12,7 @@ import math
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
 from typing import Protocol, runtime_checkable
@@ -49,6 +49,9 @@ class EvalResult:
     response: str
     reason: str | None = None
     error: str | None = None
+    # set by `flash env eval` for a played-out episode: the whole chat transcript as JSON text,
+    # uploaded as the case input. never set by a suite, and not part of the result's identity.
+    transcript: str | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.case_id, str) or not self.case_id:

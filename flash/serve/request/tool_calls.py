@@ -602,6 +602,7 @@ def _validate_template_roundtrip(
     *,
     answer_prefix: str | None = None,
 ) -> None:
+    from flash.serve.request.tool_call_text import tool_call_block
     from flash.serve.runtime.tool_calls import parse_qwen3_coder_output
 
     failure = "tool calls cannot be replayed exactly by the tool template"
@@ -616,15 +617,7 @@ def _validate_template_roundtrip(
         if size > _MAX_REPLAY_TEMPLATE_CHARS:
             raise ValueError(failure)
     for tool, decoded, rendered in probe:
-        blocks.append(
-            f"{TOOL_CALL_START}{_FUNCTION_START}{tool.name}>"
-            + "".join(
-                f"{_PARAMETER_START}{field}>\n{_render_template_argument(rendered[field])}\n"
-                f"{_PARAMETER_END}"
-                for field in decoded
-            )
-            + f"{_FUNCTION_END}{TOOL_CALL_END}"
-        )
+        blocks.append(tool_call_block(tool.name, decoded, rendered))
         size += len(blocks[-1])
         if size > _MAX_REPLAY_TEMPLATE_CHARS:
             raise ValueError(failure)
