@@ -2,7 +2,7 @@
 
 from flash.core.checkpoint_policy import is_spot_spec
 from flash.custom.types import integer
-from flash.schema.fields import ConfigError, _require_environment_ref, _train_int
+from flash.schema.fields import ConfigError, _train_int
 
 TRAIN_KEYS = {
     "max_steps",
@@ -59,23 +59,14 @@ def parse_custom_section(value, algorithm):
 
 
 def validate_custom_spec(spec):
-    # A custom run may name the environment it trains for ([environment] id, recorded on the run
-    # like sft/grpo); the script still loads its own data, so the loader options stay rejected.
-    environment = spec.to_dict()["environment"]
     if (
-        any(value for key, value in environment.items() if key != "id")
+        any(spec.to_dict()["environment"].values())
         or spec.wandb.project
         or spec.wandb.run_name
         or spec.thinking
     ):
         raise ConfigError(
-            "custom scripts own data, logging and prompt formatting; [environment] takes only id, "
-            "and omit wandb and thinking"
-        )
-    if environment.get("id"):
-        _require_environment_ref(
-            environment["id"],
-            '[environment] id must be a Freesolo environment id (for example "your-org/your-project/your-env")',
+            "custom scripts own data, logging and prompt formatting; omit environment, wandb and thinking"
         )
     try:
         integer(spec.train.max_steps, "train.max_steps", 1, 1_000_000)
