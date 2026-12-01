@@ -19,6 +19,7 @@ def custom_spec(model="Qwen/Qwen3.5-9B", **train):
         {
             "model": model,
             "algorithm": "custom",
+            "environment": {"id": "acme/support/answers"},
             "custom": {"file": "algorithm.py"},
             "train": train,
         }

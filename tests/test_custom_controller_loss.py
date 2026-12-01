@@ -65,6 +65,7 @@ def test_spot_custom_run_retries_a_lost_controller_and_classifies_it_infra():
         {
             "model": "Qwen/Qwen3.5-9B",
             "algorithm": "custom",
+            "environment": {"id": "acme/support/answers"},
             "custom": {"file": "algorithm.py", "idle_seconds": 30},
             "gpu": {"provider": "spot", "spot": True},
         }
@@ -105,7 +106,11 @@ def test_spot_address_lookup_outage_is_retryable_not_a_500(monkeypatch):
     app = FastAPI()
     app.include_router(custom.router)
     app.dependency_overrides[require_key] = lambda: {"id": 1}
-    status = SimpleNamespace(spec={"algorithm": "custom"}, state="running", remote=remote)
+    status = SimpleNamespace(
+        spec={"algorithm": "custom", "environment": {"id": "acme/support/answers"}},
+        state="running",
+        remote=remote,
+    )
     monkeypatch.setattr(custom, "require_owned_run", lambda run_id, key: status)
     monkeypatch.setattr(handles, "require_scope", lambda handle: None)
 

@@ -1575,6 +1575,7 @@ def _custom_run_status(monkeypatch, tmp_path, *, legacy_train_keys=False):
         "run_id": "custom-run",
         "model": "Qwen/Qwen3.5-9B",
         "algorithm": "custom",
+        "environment": {"id": "acme/support/answers"},
         "gpu": {"type": "H200"},
         "train": {
             "max_steps": 10,
@@ -1630,6 +1631,7 @@ def test_custom_digest_replay_drops_only_empty_omitted_train_keys():
         "run_id": "custom-run",
         "model": "Qwen/Qwen3.5-9B",
         "algorithm": "custom",
+        "environment": {"id": "acme/support/answers"},
         "train": {"max_steps": 10, "lora_rank": 32, "lora_alpha": 64},
         "custom": {"file": "loop.py"},
     }

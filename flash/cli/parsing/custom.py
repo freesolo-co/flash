@@ -23,7 +23,9 @@ def cmd_custom_init(args):
             raise ValueError("use a Python file path, such as algorithm.py, for the algorithm")
         outputs[config] = (
             f'project = {json.dumps(project)}\nmodel = "Qwen/Qwen3.5-9B"\n'
-            'algorithm = "custom"\n\n[custom]\n'
+            'algorithm = "custom"\n\n'
+            "# the environment your script trains from: client.environment() in algorithm.py\n"
+            '[environment]\nid = "your-org/your-project/your-env"\n\n[custom]\n'
             f"file = {json.dumps(destination.name)}\n\n"
             "[train]\nmax_steps = 10\nsave_every = 2\n"
         )
@@ -39,11 +41,14 @@ def cmd_custom_init(args):
             path.unlink()
         raise
     if project is not None:
-        print(f"Created {destination} and {config}. Run: {CLI_NAME} train {config}")
+        print(
+            f"Created {destination} and {config}. Set [environment] id to your environment "
+            f"(`{CLI_NAME} env list`), then run: {CLI_NAME} train {config}"
+        )
     else:
         print(
-            f'Created {destination}. Set algorithm = "custom" and [custom] file = "{destination.name}" '
-            f"in your TOML, then run: {CLI_NAME} train run.toml"
+            f'Created {destination}. Set algorithm = "custom", [environment] id and [custom] '
+            f'file = "{destination.name}" in your TOML, then run: {CLI_NAME} train run.toml'
         )
     print("Async by default. For blocking calls, use def main(client) and remove await.")
 

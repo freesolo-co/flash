@@ -70,6 +70,24 @@ def connection(run_id: str, response: Response, key: Annotated[dict, Depends(req
         raise HTTPException(409, "custom run ended; resume its durable checkpoint in a new run")
     if not status.remote:
         raise HTTPException(425, "custom GPU is provisioning")
-    if status.remote.get("provider") == "spot":
-        return _spot_connection(run_id, status.remote)
-    return _modal_connection(run_id, status.remote)
+    connection = (
+        _spot_connection(run_id, status.remote)
+        if status.remote.get("provider") == "spot"
+        else _modal_connection(run_id, status.remote)
+    )
+    return {**connection, "environment": _environment(status)}
+
+
+def _environment(status):
+    """The run's pinned environment, which client.environment() loads in the local script."""
+    from flash.runner.lifecycle.state import _internal_spec_from_status
+
+    try:
+        environment = _internal_spec_from_status(status).environment
+    except Exception:  # an unreadable spec must not block attaching; the client falls back.
+        return None
+    return {
+        "id": environment.id,
+        "revision": environment.resolved_sha,
+        "params": dict(environment.params or {}),
+    }

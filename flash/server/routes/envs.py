@@ -106,13 +106,15 @@ def list_envs(key: Annotated[dict, Depends(require_key)]):
 
 
 @router.get("/v1/envs/{env_id:path}/package")
-def download_env_package(env_id: str, key: Annotated[dict, Depends(require_key)]):
-    """Download a managed Freesolo environment package from the private managed registry."""
+def download_env_package(
+    env_id: str, key: Annotated[dict, Depends(require_key)], revision: str = ""
+):
+    """Download a managed Freesolo environment package (the head, or one pinned revision)."""
     from flash.server.domain.registry import envs
 
     try:
         env_id = envs.canonical_env_id(env_id)
-        package = envs.download_package(slug=env_id, key=key)
+        package = envs.download_package(slug=env_id, key=key, revision=revision)
     except envs.EnvPublishError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
     return Response(

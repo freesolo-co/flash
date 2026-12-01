@@ -21,6 +21,8 @@ from flash.client.streaming import _cap_socket_timeout, _read_capped_response
 from flash.schema import spec_from_dict
 
 _PROJECT_ID = "11111111-1111-4111-8111-111111111111"
+# every create_run body names the client version (custom-run [environment] gating).
+_VERSION = {"client_version": __import__("flash").__version__}
 
 
 @pytest.fixture
@@ -140,7 +142,7 @@ def test_bearer_header_and_payload(stub):
     out = client.create_run({"model": "m", "project": f" {_PROJECT_ID.upper()} "})
     assert out["run_id"] == "r1"
     assert seen["auth"] == "Bearer fslo-user-test"
-    assert seen["body"] == {"spec": {"model": "m", "project": _PROJECT_ID}}
+    assert seen["body"] == {"spec": {"model": "m", "project": _PROJECT_ID}, **_VERSION}
 
 
 def test_create_run_sends_runtime_secrets_outside_spec(stub):
@@ -151,6 +153,7 @@ def test_create_run_sends_runtime_secrets_outside_spec(stub):
         runtime_secrets={"WANDB_API_KEY": "wb-user"},
     )
     assert seen["body"] == {
+        **_VERSION,
         "spec": {"model": "m", "project": _PROJECT_ID},
         "runtime_secrets": {"WANDB_API_KEY": "wb-user"},
     }
@@ -161,12 +164,13 @@ def test_create_run_dry_run_flag_travels_in_body(stub):
     client = ApiClient(url, "fslo-user-test")
     client.create_run({"model": "m", "project": _PROJECT_ID}, dry_run=True)
     assert seen["body"] == {
+        **_VERSION,
         "spec": {"model": "m", "project": _PROJECT_ID},
         "dry_run": True,
     }
     # default omits dry_run, so live submissions keep the same validated spec payload.
     client.create_run({"model": "m", "project": _PROJECT_ID})
-    assert seen["body"] == {"spec": {"model": "m", "project": _PROJECT_ID}}
+    assert seen["body"] == {"spec": {"model": "m", "project": _PROJECT_ID}, **_VERSION}
 
 
 @pytest.mark.parametrize("project", [None, "", "   ", "not-a-uuid", 7])
@@ -240,10 +244,11 @@ def test_create_run_sends_schema_metadata_for_dry_run_and_live_submit(stub) -> N
         "spec": spec,
         "dry_run": True,
         "client_train_schema": metadata,
+        **_VERSION,
     }
 
     client.create_run(spec, client_train_schema=metadata)
-    assert seen["body"] == {"spec": spec, "client_train_schema": metadata}
+    assert seen["body"] == {"spec": spec, "client_train_schema": metadata, **_VERSION}
 
 
 def test_api_error_carries_server_detail(stub):
@@ -633,6 +638,15 @@ def test_download_env_package_uses_flash_control_plane(stub):
     assert data == b"package-bytes"
     assert seen["path"] == "/v1/envs/acme/checkout-bot/my-env/package"
     assert seen["auth"] == "Bearer fslo-user-test"
+
+
+def test_download_env_package_requests_a_pinned_revision(stub):
+    url, seen = stub
+    client = ApiClient(url, "fslo-user-test")
+
+    client.download_env_package("acme/checkout-bot/my-env", revision="d" * 40)
+
+    assert seen["path"] == f"/v1/envs/acme/checkout-bot/my-env/package?revision={'d' * 40}"
 
 
 def test_download_env_package_percent_encodes_reserved_chars(stub):

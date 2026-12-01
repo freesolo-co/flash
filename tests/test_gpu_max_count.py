@@ -90,6 +90,7 @@ def test_custom_ceiling_is_clipped_to_the_custom_spot_placement():
     raw = {
         "model": "Qwen/Qwen3.5-9B",
         "algorithm": "custom",
+        "environment": {"id": "acme/support/answers"},
         "project": "11111111-1111-4111-8111-111111111111",
         "custom": {"file": "algorithm.py"},
         "train": {"max_steps": 6},

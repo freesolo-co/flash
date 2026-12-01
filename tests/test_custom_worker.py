@@ -17,6 +17,7 @@ def test_slow_restore_does_not_consume_controller_idle_allowance(tmp_path, monke
         {
             "model": "Qwen/Qwen3.5-9B",
             "algorithm": "custom",
+            "environment": {"id": "acme/support/answers"},
             "custom": {"file": "algorithm.py", "idle_seconds": 30},
         }
     )
@@ -68,6 +69,7 @@ def test_warm_start_downloads_verified_source_before_loading_backend(monkeypatch
         {
             "model": "Qwen/Qwen3.5-0.8B",
             "algorithm": "custom",
+            "environment": {"id": "acme/support/answers"},
             "custom": {"file": "algorithm.py"},
             "train": {"init_from_adapter": "source-run/step-874"},
         }
@@ -129,6 +131,7 @@ def test_resume_builds_the_lora_from_the_checkpoint_adapter(monkeypatch):
         {
             "model": "Qwen/Qwen3.5-0.8B",
             "algorithm": "custom",
+            "environment": {"id": "acme/support/answers"},
             "custom": {"file": "algorithm.py"},
             "train": {"lora_rank": 32, "lora_alpha": 64},
         }
@@ -168,6 +171,7 @@ def _managed_worker(tmp_path, monkeypatch, *, wall=3600, remaining=50_000.0):
         {
             "model": "Qwen/Qwen3.5-9B",
             "algorithm": "custom",
+            "environment": {"id": "acme/support/answers"},
             "custom": {"file": "algorithm.py", "idle_seconds": 60, "max_wall_seconds": wall},
         }
     )

@@ -384,7 +384,7 @@ def test_custom_cli_uses_hosted_auth_project_quote_and_run_lifecycle(
     config = tmp_path / "run.toml"
     config.write_text(
         f'project = "{SPEC["project"]}"\nmodel = "{SPEC["model"]}"\n'
-        'algorithm = "custom"\n[custom]\nfile = "algorithm.py"\n[train]\nmax_steps = 2\n'
+        'algorithm = "custom"\n[environment]\nid = "acme/support/answers"\n[custom]\nfile = "algorithm.py"\n[train]\nmax_steps = 2\n'
     )
     runs, updates = [], []
 
@@ -461,3 +461,43 @@ def test_custom_cli_uses_hosted_auth_project_quote_and_run_lifecycle(
     with pytest.raises(ApiError) as denied:
         make_client().export(f"{run_id}/step-1", repository="me/custom", hf_token="hf-user-test")
     assert denied.value.status == 404
+
+
+# --- custom runs: [environment] compatibility across client versions -------------------------
+
+_CUSTOM_WITHOUT_ENVIRONMENT = {
+    "model": "Qwen/Qwen3.5-9B",
+    "project": "11111111-1111-4111-8111-111111111111",
+    "algorithm": "custom",
+    "custom": {"file": "algorithm.py", "controller_id": "a" * 32},
+    "train": {"max_steps": 2},
+}
+
+
+@pytest.mark.parametrize("client_version", [None, "1.4.64", "0+unknown"])
+def test_older_clients_custom_runs_without_environment_are_still_accepted(
+    make_client, monkeypatch, client_version
+):
+    from flash.providers.core import allocator
+
+    monkeypatch.setattr(allocator, "available_providers", lambda: ("modal",))
+    api = make_client()
+    # exactly what a pre-environment client sends: no [environment], and no client_version (or one
+    # older than the release that requires it).
+    body = {"spec": dict(_CUSTOM_WITHOUT_ENVIRONMENT), "dry_run": True}
+    if client_version is not None:
+        body["client_version"] = client_version
+    response = api._request("POST", "/v1/runs", body=body)
+    assert response["state"]
+    assert any("deprecated" in warning for warning in response["warnings"])
+
+
+def test_new_clients_custom_runs_without_environment_get_the_how_to(make_client, monkeypatch):
+    import flash
+
+    monkeypatch.setattr(flash, "__version__", "1.4.66")
+    api = make_client()
+    with pytest.raises(ApiError) as error:
+        api.create_run(dict(_CUSTOM_WITHOUT_ENVIRONMENT), dry_run=True)
+    assert error.value.status == 400
+    assert '[environment]\nid = "your-org/your-project/your-env"' in str(error.value)

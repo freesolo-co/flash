@@ -16,6 +16,7 @@ def custom_raw():
         "model": "Qwen/Qwen3.5-9B",
         "algorithm": "custom",
         "project": "11111111-1111-4111-8111-111111111111",
+        "environment": {"id": "acme/support/answers"},
         "custom": {"file": "algorithm.py"},
         "train": {"max_steps": 6},
     }
@@ -75,7 +76,7 @@ def test_custom_config_roundtrip_and_default_specs_keep_their_bytes():
 
     spec = spec_from_dict(custom_raw())
     assert spec.algorithm == "custom"
-    assert not spec.environment.id
+    assert spec.environment.id == "acme/support/answers"
     assert spec.gpu.max_retries == 0
     assert spec_from_dict(spec_payload(spec)).to_dict() == spec.to_dict()
     assert JobSpec.from_dict(spec.to_internal_dict()) == spec
@@ -101,6 +102,147 @@ def test_custom_rejects_unsupported_config_before_allocating(section, key, value
     raw.setdefault(section, {})[key] = value
     with pytest.raises(ConfigError):
         spec_from_dict(raw)
+
+
+def test_custom_runs_require_an_environment_and_say_how_to_add_one():
+    raw = custom_raw()
+    del raw["environment"]
+    with pytest.raises(ConfigError) as error:
+        spec_from_dict(raw)
+    message = str(error.value)
+    assert '[environment]\nid = "your-org/your-project/your-env"' in message
+    assert "client.environment()" in message
+    assert "https://docs.freesolo.co/guides/custom-algorithms" in message
+
+
+def test_custom_environment_params_configure_the_shared_loader():
+    raw = custom_raw()
+    raw["environment"]["params"] = {"split": "train"}
+    assert spec_from_dict(raw).environment.params == {"split": "train"}
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        {"id": "not an environment id"},
+        {"id": "acme/support/answers", "pip": ["requests"]},
+        {"id": "acme/support/answers", "secrets": ["OPENAI_API_KEY"]},
+    ],
+)
+def test_custom_environment_rejects_bad_ids_and_worker_only_options(environment):
+    raw = custom_raw()
+    raw["environment"] = environment
+    with pytest.raises(ConfigError):
+        spec_from_dict(raw)
+
+
+def test_custom_runs_stage_their_environment_like_sft_and_grpo():
+    from flash.runner.accounting.artifacts import stage_environment_package
+
+    # staging starts (and needs the run's repo) instead of skipping custom runs.
+    with pytest.raises(RuntimeError, match="hf_repo must be assigned"):
+        stage_environment_package(spec_from_dict(custom_raw()))
+
+
+def _starter_environment_archive(tmp_path):
+    import io
+    import tarfile
+
+    from flash.cli.commands.env.ops import setup
+
+    root = tmp_path / "env"
+    (root / "dataset").mkdir(parents=True)
+    (root / "environment.py").write_text(
+        setup._render_starter(setup._STARTER_ENV_PY, "acme", can_publish=False)
+    )
+    (root / "dataset" / "train.jsonl").write_text(setup._STARTER_DATASET_JSONL)
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for path in sorted(root.rglob("*")):
+            archive.add(path, arcname=str(path.relative_to(root)))
+    return buffer.getvalue()
+
+
+def test_client_environment_loads_the_pinned_package_with_the_shared_loader(tmp_path):
+    from flash.custom.environment import load
+
+    package = _starter_environment_archive(tmp_path)
+    downloads = []
+
+    class ControlPlane:
+        def download_env_package(self, env_id, revision=""):
+            downloads.append((env_id, revision))
+            return package
+
+    revision = "a" * 40
+    env = load(
+        ControlPlane(),
+        {"id": "acme/support/answers", "revision": revision, "params": {}},
+    )
+    assert downloads == [("acme/support/answers", revision)]
+    examples = env.dataset()
+    assert examples
+    example = examples[0]
+    messages = env.prompt_messages(example)
+    assert messages
+    assert all({"role", "content"} <= set(m) for m in messages)
+    expected = str(example.get("output") if isinstance(example, dict) else example.output)
+    assert env.reward(expected, example) == 1.0
+    assert env.reward("definitely not the answer", example) == 0.0
+
+
+def test_client_environment_is_cached_per_params_and_falls_back_to_the_run_config(monkeypatch):
+    from flash.custom import client as client_module
+    from flash.custom import environment as environment_module
+
+    calls = []
+    monkeypatch.setattr(
+        environment_module,
+        "load",
+        lambda api, ref, **params: calls.append((ref, params)) or object(),
+    )
+    client = object.__new__(client_module.TrainingClient)
+    client.control_plane = None
+    client.environment_ref = None
+    client.config = {"environment": {"id": "acme/support/answers", "params": {}}}
+    client._environments = {}
+    first = client.environment()
+    assert client.environment() is first
+    client.environment(split="eval")
+    assert calls == [
+        ({"id": "acme/support/answers", "params": {}}, {}),
+        ({"id": "acme/support/answers", "params": {}}, {"split": "eval"}),
+    ]
+
+
+def test_custom_connection_carries_the_pinned_environment(monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from flash.server.platform.deps import require_key
+    from flash.server.routes import custom
+
+    worker = spec_from_dict(custom_raw()).to_internal_dict()
+    worker["environment"] = {**worker["environment"], "resolved_sha": "b" * 40}
+    status = SimpleNamespace(
+        spec={"algorithm": "custom"},
+        state="running",
+        remote={"provider": "modal"},
+        effective_preparation={"worker_spec": worker},
+    )
+    monkeypatch.setattr(custom, "require_owned_run", lambda run_id, key: status)
+    monkeypatch.setattr(custom, "_modal_connection", lambda run_id, remote: {"url": "u"})
+    app = FastAPI()
+    app.include_router(custom.router)
+    app.dependency_overrides[require_key] = lambda: {"id": 1}
+    body = TestClient(app).get("/v1/runs/r/custom").json()
+    assert body["environment"] == {
+        "id": "acme/support/answers",
+        "revision": "b" * 40,
+        "params": {},
+    }
 
 
 def test_custom_resume_resolution_is_never_public():
@@ -346,7 +488,7 @@ def test_train_command_runs_local_sync_or_async_file(tmp_path, monkeypatch, asyn
     config = tmp_path / "run.toml"
     config.write_text(
         'project = "11111111-1111-4111-8111-111111111111"\n'
-        'model = "Qwen/Qwen3.5-9B"\nalgorithm = "custom"\n[custom]\nfile = "algorithm.py"\n'
+        'model = "Qwen/Qwen3.5-9B"\nalgorithm = "custom"\n[environment]\nid = "acme/support/answers"\n[custom]\nfile = "algorithm.py"\n'
     )
     api = Mock(timeout=60)
     api.create_run.return_value = {"run_id": "new-custom-run"}
@@ -435,3 +577,51 @@ def test_custom_warm_start_inherits_source_rank_and_excludes_custom_resume():
     both["custom"]["resume_from"] = "source-run/step-2"
     with pytest.raises(ConfigError, match="Set only one"):
         spec_from_dict(both)
+
+
+@pytest.mark.parametrize(
+    ("client_version", "required"),
+    [
+        (None, False),
+        ("", False),
+        ("0+unknown", False),
+        ("1.4.64", False),
+        ("1.4.65", False),
+        ("1.4.66", True),
+        ("1.4.66.dev1", True),
+        ("1.5.0", True),
+        ("2.0.0", True),
+    ],
+)
+def test_environment_requirement_is_gated_on_the_submitting_client_version(
+    client_version, required
+):
+    from flash.schema.custom import client_requires_custom_environment
+
+    assert client_requires_custom_environment(client_version) is required
+
+
+def test_server_parses_older_custom_specs_without_environment_byte_identically():
+    """A spec that never set [environment] keeps its public and persisted bytes, so stored
+    preparation digests of runs submitted by older clients still validate."""
+    import json
+
+    from flash.core.spec import JobSpec
+
+    raw = custom_raw()
+    del raw["environment"]
+    parsed = spec_from_dict(raw, require_custom_environment=False)
+    legacy = JobSpec.from_dict(parsed.to_internal_dict())
+
+    def canonical(payload):
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+    assert canonical(parsed.to_dict()) == canonical(legacy.to_dict())
+    assert canonical(parsed.to_internal_dict()) == canonical(legacy.to_internal_dict())
+    assert "environment" not in parsed.to_dict() or not any(
+        parsed.to_dict()["environment"].values()
+    )
+    from flash.runner.accounting.artifacts import stage_environment_package
+
+    # nothing to stage, so an older client's custom run is untouched by environment staging.
+    assert stage_environment_package(parsed) is parsed
