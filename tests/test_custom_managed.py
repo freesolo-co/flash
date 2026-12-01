@@ -103,6 +103,35 @@ def test_custom_rejects_unsupported_config_before_allocating(section, key, value
         spec_from_dict(raw)
 
 
+def test_custom_runs_may_name_their_environment():
+    from flash.client.specs import spec_payload
+
+    raw = custom_raw()
+    raw["environment"] = {"id": "testv10/manual/json-extract"}
+    spec = spec_from_dict(raw)
+    assert spec.environment.id == "testv10/manual/json-extract"
+    assert spec_from_dict(spec_payload(spec)).to_dict() == spec.to_dict()
+    # recorded only: the custom script loads its own data, so nothing is staged for it.
+    from flash.runner.accounting.artifacts import stage_environment_package
+
+    assert stage_environment_package(spec) is spec
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        {"id": "not an environment id"},
+        {"id": "testv10/manual/json-extract", "params": {"split": "train"}},
+        {"id": "testv10/manual/json-extract", "pip": ["requests"]},
+    ],
+)
+def test_custom_environment_takes_only_a_valid_id(environment):
+    raw = custom_raw()
+    raw["environment"] = environment
+    with pytest.raises(ConfigError):
+        spec_from_dict(raw)
+
+
 def test_custom_resume_resolution_is_never_public():
     from dataclasses import replace
 
