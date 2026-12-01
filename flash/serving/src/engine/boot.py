@@ -215,7 +215,33 @@ def engine_args_for(
         **cfg.vllm_engine_kwargs(),
     }
     kwargs.update(qwen_scheduler_args(base_model))
-    return kwargs
+    return _with_gdn_prefill(base_model, overrides, kwargs, engine_arg_names)
+
+
+def _with_gdn_prefill(
+    base_model: str, overrides: dict[str, Any], kwargs: dict[str, Any], engine_arg_names: set[str]
+) -> dict[str, Any]:
+    """Pin the Gated DeltaNet prefill kernel; Triton unless the model's overrides say otherwise.
+
+    FlashInfer's Hopper GDN prefill kernel (vLLM's ``auto`` choice on H100/H200) deadlocked the
+    9B Base FP8 engines on 2026-12-01; see ``flash.serve.runtime.gdn_prefill``. A model may set
+    ``gdn_prefill_backend`` (triton | flashinfer | auto | cutedsl) in its catalog ``engine`` block.
+    Models without GDN layers ignore the setting.
+    """
+    from flash.serve.runtime.gdn_prefill import gdn_prefill_supported, with_gdn_prefill_backend
+
+    backend = overrides.get("gdn_prefill_backend")
+    try:
+        resolved = with_gdn_prefill_backend(kwargs, engine_arg_names, backend)
+    except ValueError as exc:
+        raise ValueError(f"{base_model} engine override: {exc}") from exc
+    if not gdn_prefill_supported(engine_arg_names):
+        print(
+            f"serving: vLLM build has no gdn_prefill_backend/additional_config arg; {base_model} "
+            "keeps vLLM's default GDN prefill kernel",
+            flush=True,
+        )
+    return resolved
 
 
 def load_engine_config(

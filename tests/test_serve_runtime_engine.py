@@ -21,6 +21,7 @@ from flash.serve.runtime import (
     EngineDeadError,
     GenerationRequest,
     PromptError,
+    RuntimeConfigurationError,
     RuntimeNotReadyError,
     StaleIncarnationError,
     StreamChoiceFinished,
@@ -117,6 +118,8 @@ class _AsyncEngineArgs:
     kv_cache_dtype: str | None = None
     max_model_len: int | None = None
     scheduler_cls: str | None = None
+    gdn_prefill_backend: str | None = None
+    additional_config: Any = None
     nested: Any = None
 
 
@@ -342,6 +345,7 @@ def test_exact_engine_args_and_processor_construction() -> None:
         quantization=None,
         kv_cache_dtype="fp8",
         max_model_len=32768,
+        gdn_prefill_backend="triton",
     )
     assert _Processor.calls == [
         (
@@ -1408,3 +1412,37 @@ def test_packaged_engine_threads_logprob_token_ids_through_buffered_and_streamin
     assert delta.logprobs is not None
     assert len(delta.logprobs[0]["top_logprobs"]) == 37
     asyncio.run(runtime.close())
+
+
+def test_gdn_prefill_backend_defaults_to_triton_and_honors_engine_args(monkeypatch) -> None:
+    # FlashInfer's Hopper GDN prefill kernel deadlocked production engines (2026-12-01).
+    for engine_args, expected in (
+        ({}, "triton"),
+        ({"gdn_prefill_backend": "flashinfer"}, "flashinfer"),
+        ({"additional_config": {"gdn_prefill_backend": "cutedsl", "other": 1}}, "cutedsl"),
+    ):
+        runtime = VllmLoraRuntime(EngineConfig(model="model", engine_args=engine_args))
+        asyncio.run(runtime.start())
+        assert _Engine.args is not None
+        assert _Engine.args.gdn_prefill_backend == expected
+        if "additional_config" in engine_args:
+            # other additional_config entries survive; the dedicated arg carries the backend.
+            assert _Engine.args.additional_config == {"other": 1}
+        asyncio.run(runtime.close())
+
+    # auto passes nothing, leaving vLLM's own selection.
+    runtime = VllmLoraRuntime(
+        EngineConfig(model="model", engine_args={"gdn_prefill_backend": "auto"})
+    )
+    asyncio.run(runtime.start())
+    assert _Engine.args.gdn_prefill_backend is None
+    asyncio.run(runtime.close())
+
+
+def test_gdn_prefill_backend_invalid_engine_arg_is_rejected() -> None:
+    with pytest.raises(RuntimeConfigurationError, match="gdn_prefill_backend must be one of"):
+        EngineConfig(model="model", engine_args={"gdn_prefill_backend": "fast"})
+    with pytest.raises(RuntimeConfigurationError, match="gdn_prefill_backend must be one of"):
+        EngineConfig(
+            model="model", engine_args={"additional_config": {"gdn_prefill_backend": "fast"}}
+        )

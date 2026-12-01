@@ -8388,3 +8388,10 @@ def test_build_verl_overrides_floors_max_num_seqs_for_a_tiny_rollout_batch():
     # onto the eager path.
     o = rl_verl.build_verl_overrides(_overrides_cfg(prompts_per_step=1, group_size=1))
     assert "actor_rollout_ref.rollout.max_num_seqs=16" in o
+
+
+def test_build_verl_overrides_pins_triton_gdn_prefill():
+    # flashinfer's sm90 gdn prefill kernel deadlocked production serving engines (2026-12-01);
+    # rollout engines run the same vllm selection, so every config pins triton.
+    o = rl_verl.build_verl_overrides(_overrides_cfg())
+    assert "+actor_rollout_ref.rollout.engine_kwargs.vllm.gdn_prefill_backend=triton" in o
