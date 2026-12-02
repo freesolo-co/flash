@@ -17,6 +17,7 @@ def custom_spec(model=MOE, *, rank=64, context=4096, gpu=None):
         {
             "model": model,
             "algorithm": "custom",
+            "environment": {"id": "acme/support/answers"},
             "custom": {"file": "algorithm.py"},
             "train": {"lora_rank": rank, "max_context_tokens": context},
             "gpu": gpu or {},
@@ -161,7 +162,14 @@ def test_catalog_custom_runs_choose_cheapest_fitting_single_card(model, rank, co
 
 
 def test_custom_sizing_defaults_match_parsed_worker_defaults():
-    spec = spec_from_dict({"model": MOE, "algorithm": "custom", "custom": {"file": "algorithm.py"}})
+    spec = spec_from_dict(
+        {
+            "model": MOE,
+            "algorithm": "custom",
+            "environment": {"id": "acme/support/answers"},
+            "custom": {"file": "algorithm.py"},
+        }
+    )
     assert allocator.required_vram_gb(MOE, "custom") == allocator.required_vram_gb(
         MOE, "custom", train=spec.train
     )

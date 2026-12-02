@@ -1,8 +1,9 @@
 """Custom-only fields and constraints; common sections use the normal JobSpec parser."""
 
+from flash._internal.channel import CLI_NAME
 from flash.core.checkpoint_policy import is_spot_spec
 from flash.custom.types import integer
-from flash.schema.fields import ConfigError, _train_int
+from flash.schema.fields import ConfigError, _require_environment_ref, _train_int
 
 TRAIN_KEYS = {
     "max_steps",
@@ -58,15 +59,69 @@ def parse_custom_section(value, algorithm):
     }
 
 
-def validate_custom_spec(spec):
-    if (
-        any(spec.to_dict()["environment"].values())
-        or spec.wandb.project
-        or spec.wandb.run_name
-        or spec.thinking
-    ):
+CUSTOM_DOCS_URL = "https://docs.freesolo.co/guides/custom-algorithms"
+
+
+def missing_environment_message():
+    return (
+        "custom runs train from a Freesolo environment; add one to your TOML:\n\n"
+        "[environment]\n"
+        'id = "your-org/your-project/your-env"\n\n'
+        f"Publish one with `{CLI_NAME} env push --project <project-uuid> --name <name>`, then load "
+        "it in your script with `env = client.environment()` (dataset, prompt_messages, "
+        f"reward). See {CUSTOM_DOCS_URL}"
+    )
+
+
+# The first client release that sends client_version and requires [environment] on custom runs.
+# Older clients (and anything sending no version) never sent one, so the control plane accepts
+# their custom runs without it, with a deprecation warning, instead of breaking them.
+CUSTOM_ENVIRONMENT_REQUIRED_SINCE = (1, 5, 0)
+MISSING_ENVIRONMENT_DEPRECATION = (
+    "custom runs without [environment] are deprecated; upgrade the Flash CLI and set "
+    f"[environment] id so your script can load it with client.environment(). See {CUSTOM_DOCS_URL}"
+)
+
+
+def client_requires_custom_environment(client_version) -> bool:
+    """Whether a submitting client is new enough that a custom run must name an environment."""
+    if not isinstance(client_version, str):
+        return False
+    parts = []
+    for part in client_version.split(".")[:3]:
+        digits = "".join(ch for ch in part if ch.isdigit()) if part[:1].isdigit() else ""
+        if not digits:
+            return False
+        parts.append(int(digits))
+    return len(parts) == 3 and tuple(parts) >= CUSTOM_ENVIRONMENT_REQUIRED_SINCE
+
+
+def validate_custom_spec(spec, *, require_environment=True):
+    # A custom run trains from a Freesolo environment like sft/grpo: the id is staged like theirs
+    # and the local script loads it with client.environment(). The CLI requires it; the control
+    # plane passes require_environment=False and version-gates it (custom_environment_gate), so
+    # older clients that cannot send one keep working. params configure the same loader, so they
+    # are allowed; pip and secrets only apply on the GPU worker, while the script loads the
+    # environment in the local controller's own Python environment.
+    environment = spec.to_dict()["environment"]
+    if not environment.get("id"):
+        if require_environment:
+            raise ConfigError(missing_environment_message())
+        environment = {}
+    if environment.get("id"):
+        _require_environment_ref(
+            environment["id"],
+            '[environment] id must be a Freesolo environment id (for example "your-org/your-project/your-env")',
+        )
+    if environment.get("pip") or environment.get("secrets"):
         raise ConfigError(
-            "custom scripts own data, logging and prompt formatting; omit environment, wandb and thinking"
+            "[environment] pip and secrets apply on the GPU worker, but a custom script loads its "
+            "environment locally: install the environment's dependencies and set its secrets in "
+            f"the Python environment running `{CLI_NAME} train`"
+        )
+    if spec.wandb.project or spec.wandb.run_name or spec.thinking:
+        raise ConfigError(
+            "custom scripts own logging and prompt formatting; omit wandb and thinking"
         )
     try:
         integer(spec.train.max_steps, "train.max_steps", 1, 1_000_000)

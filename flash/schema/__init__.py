@@ -613,7 +613,11 @@ def _validate_wandb_section(raw: dict[str, Any]) -> WandbSpec:
 
 
 def spec_from_dict(
-    raw: dict[str, Any], run_id: str | None = None, *, project_required: bool = False
+    raw: dict[str, Any],
+    run_id: str | None = None,
+    *,
+    project_required: bool = False,
+    require_custom_environment: bool = True,
 ) -> JobSpec:
     model, model_revision, project, algorithm, thinking = _validate_top_level(raw, project_required)
     from flash.schema.custom import parse_custom_section
@@ -706,7 +710,7 @@ def spec_from_dict(
         project=project,
         custom=custom,
     )
-    _validate_spec(spec)
+    _validate_spec(spec, require_custom_environment=require_custom_environment)
     if spec.train.structured_outputs and thinking:
         # thinking + a constraint is supported: the rollout worker sets a reasoning parser on the vLLM
         # engine so the guided grammar is held until </think>, constraining only the answer. Surface
@@ -820,7 +824,7 @@ _ALGO_VALIDATORS = {
 }
 
 
-def _validate_spec(spec: JobSpec) -> None:
+def _validate_spec(spec: JobSpec, *, require_custom_environment: bool = True) -> None:
     # the parser builds gpu from provider/spot/max_count only (type and providers are retired
     # keys), so the provider name is the one gpu relationship left to check here.
     if spec.gpu.provider and spec.gpu.provider not in PROVIDER_NAMES:
@@ -832,7 +836,7 @@ def _validate_spec(spec: JobSpec) -> None:
     if spec.algorithm == "custom":
         from flash.schema.custom import validate_custom_spec
 
-        validate_custom_spec(spec)
+        validate_custom_spec(spec, require_environment=require_custom_environment)
         return
     if not spec.environment.id:
         raise ConfigError(

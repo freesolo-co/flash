@@ -1,7 +1,13 @@
-"""Local DPO. Select this file with algorithm = "custom" and [custom] file in run.toml.
+"""Online DPO from your environment. Select this file with algorithm = "custom", [custom] file
+and [environment] id in run.toml.
+
+client.environment() loads the run's [environment] with the loader SFT/GRPO use: env.dataset(),
+env.prompt_messages(example) and env.reward(completion, example). This script samples two answers
+per example, ranks them by the environment's reward and trains toward the better one.
 
 Run: flash train run.toml
-Install local loss dependencies: pip install 'freesolo-flash[custom]'
+Install local dependencies: pip install 'freesolo-flash[custom]' freesolo
+(freesolo is the SDK client.environment() loads your environment with).
 No torch? Use forward_backward_custom(data, loss_fn, gradients=True): loss_fn gets plain
 float lists and returns (loss, metrics, dloss_dlogprobs), one list per row shaped like its
 logprobs. forward_backward(data) minimizes -sum(weights * logprobs), so weights =
@@ -17,6 +23,12 @@ import json
 from pathlib import Path
 
 from flash.custom import Datum
+
+
+def render(messages):
+    """Qwen chat format, ending at the assistant turn the model completes (text content only)."""
+    turns = "".join(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n" for m in messages)
+    return turns + "<|im_start|>assistant\n"
 
 
 def make_dpo_loss(reference, prompt_lengths, *, beta=0.1):
@@ -58,16 +70,23 @@ async def main(client):
     else:
         if client.step:
             raise ValueError("DPO resume requires the original frozen reference in algorithm_state")
-        pairs = [
-            ("Question: What is 2 + 2?\nAnswer:", " 4.", " 9."),
-            ("Question: What is the capital of France?\nAnswer:", " Paris.", " Berlin."),
-        ]
+        env = client.environment()
         data, prompt_lengths = [], []
-        for text, chosen, rejected in pairs:
-            prompt = await client.encode(text)
+        for example in env.dataset()[:8]:
+            prompt = await client.encode(render(env.prompt_messages(example)))
+            sampled = await client.sample(prompt, max_tokens=128, num_samples=2)
+            answers = sampled["sequences"]
+            rewards = [
+                await asyncio.to_thread(env.reward, answer["text"], example) for answer in answers
+            ]
+            if rewards[0] == rewards[1]:
+                continue  # a tie says nothing about which answer to prefer.
+            chosen, rejected = answers if rewards[0] > rewards[1] else answers[::-1]
             for answer in (chosen, rejected):
-                data.append(Datum(prompt + await client.encode(answer)))
+                data.append(Datum(prompt + answer["tokens"]))
                 prompt_lengths.append(len(prompt))
+        if not data:
+            raise ValueError("every sampled pair tied on the reward; use more examples")
         scored = await client.forward(data, top_k=5)
         reference = [row["logprobs"] for row in scored["outputs"]]
         await asyncio.to_thread(

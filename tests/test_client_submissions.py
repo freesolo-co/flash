@@ -128,7 +128,15 @@ def test_dry_runs_stay_on_post(monkeypatch):
     monkeypatch.setattr(client, "_request", plane._request)
     client.create_run({"model": "m", "project": _PROJECT_ID}, dry_run=True)
     assert plane.calls == [
-        ("POST", "/v1/runs", {"spec": {"model": "m", "project": _PROJECT_ID}, "dry_run": True})
+        (
+            "POST",
+            "/v1/runs",
+            {
+                "spec": {"model": "m", "project": _PROJECT_ID},
+                "dry_run": True,
+                "client_version": __import__("flash").__version__,
+            },
+        )
     ]
 
 

@@ -29,6 +29,10 @@ class AsyncTrainingClient:
     def config(self):
         return self._client.config
 
+    def environment(self, **params):
+        """The run's [environment]; see TrainingClient.environment. Loads locally, so not async."""
+        return self._client.environment(**params)
+
     @property
     def model_version(self):
         return self._client.model_version

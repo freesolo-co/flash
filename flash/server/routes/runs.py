@@ -491,6 +491,11 @@ def _create_run(
         environment_slug, project_id=project_id, run_id=run_id, reporting_key=reporting_key
     )
     response = status.to_dict()
+    if spec.algorithm == "custom" and not spec.environment.id:
+        from flash.schema.custom import MISSING_ENVIRONMENT_DEPRECATION
+
+        _LOG.warning("custom run %s submitted without [environment] by an older client", run_id)
+        response["warnings"] = [*response.get("warnings", []), MISSING_ENVIRONMENT_DEPRECATION]
     if dry_run and schema is not None:
         response["train_schema_compatibility"] = schema["compatibility"]
     if dry_run:
