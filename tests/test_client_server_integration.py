@@ -495,7 +495,7 @@ def test_older_clients_custom_runs_without_environment_are_still_accepted(
 def test_new_clients_custom_runs_without_environment_get_the_how_to(make_client, monkeypatch):
     import flash
 
-    monkeypatch.setattr(flash, "__version__", "1.4.66")
+    monkeypatch.setattr(flash, "__version__", "1.4.68")
     api = make_client()
     with pytest.raises(ApiError) as error:
         api.create_run(dict(_CUSTOM_WITHOUT_ENVIRONMENT), dry_run=True)
