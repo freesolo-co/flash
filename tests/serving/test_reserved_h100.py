@@ -13,7 +13,7 @@ from flash.serving.lambda_cloud import reserved
 from flash.serving.lambda_cloud import reserved_watchdog as wd
 from flash.serving.lambda_cloud.config import NoCapacityError, placements
 
-pytestmark = pytest.mark.usefixtures("lambda_serving_on")
+pytestmark = pytest.mark.usefixtures("reserved_serving_on")
 
 REV = "a" * 40
 TLS = {"cert": "C", "token": "T"}

@@ -25,7 +25,6 @@ names its model, so a slot renumbered to another model never adopts the old mode
 import asyncio
 import time
 
-from . import config as lambda_config
 from . import reserved
 
 DICT_NAME = "flash-reserved-h100-acquire-20261127"
@@ -276,7 +275,7 @@ def register_acquire(app, image, secrets, environment, module_name):
 
     import modal
 
-    if (environment or "main") != "main" or not lambda_config.SERVING_ENABLED:
+    if (environment or "main") != "main" or not reserved.ENABLED:
         return None
     key = modal.Secret.from_dict({"LAMBDA_API_KEY": os.environ.get("LAMBDA_API_KEY", "")})
     workers = [modal.Secret.from_name(reserved.SECRET_NAME)] if reserved.active(environment) else []

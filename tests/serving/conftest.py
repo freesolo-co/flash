@@ -284,10 +284,10 @@ def attest(record: Any, result: dict[str, Any]) -> dict[str, Any]:
 
 
 @pytest.fixture(scope="module")
-def lambda_serving_on() -> Iterator[None]:
-    """Lambda serving is off in production (2026-12-02); these tests cover it switched back on."""
-    from flash.serving.lambda_cloud import config as lambda_config
+def reserved_serving_on() -> Iterator[None]:
+    """Reserved H100 serving is off in production (2026-12-02); these tests cover it switched on."""
+    from flash.serving.lambda_cloud import reserved
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(lambda_config, "SERVING_ENABLED", True)
+        patch.setattr(reserved, "ENABLED", True)
         yield

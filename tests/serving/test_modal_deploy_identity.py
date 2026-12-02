@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-pytestmark = pytest.mark.usefixtures("lambda_serving_on")
+pytestmark = pytest.mark.usefixtures("reserved_serving_on")
 
 _DEPLOYMENT_ENV_VARS = (
     "SERVING_DEPLOYMENT_MODE",
