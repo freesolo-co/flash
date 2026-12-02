@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import queue
 import tempfile
 import threading
@@ -98,7 +99,87 @@ def _remote_prompt_messages(environment, example: dict, messages: list[dict]) ->
     return remote
 
 
-def _generate_response(client, target: str, messages: list[dict], args) -> str:
+def _environment_tools(environment) -> list[dict] | None:
+    """The environment's native tool declarations in serving wire form, or None for none.
+
+    The same `tools()` GRPO renders into every multi-turn prompt (see `_resolve_grpo_tools`), so the
+    evaluated model sees exactly the tool list it was trained with.
+    """
+    tools_of = getattr(environment, "tools", None)
+    tools = tools_of() if callable(tools_of) else None
+    return list(tools) if tools else None
+
+
+def _has_image_blocks(messages: list[dict]) -> bool:
+    return any(
+        isinstance(block, dict) and block.get("type") in {"image", "image_url"}
+        for message in messages
+        if isinstance(message.get("content"), list)
+        for block in message["content"]
+    )
+
+
+def _served_tool_turn(payload: object, tools: list[dict]) -> str:
+    """The raw turn text behind one served tool-enabled chat response.
+
+    Serving parses the model's text into `content` plus OpenAI `tool_calls`; training instead
+    hands the environment the raw text and parses it itself (`record_model_turn`). Rebuild the
+    text the parser read -- reasoning, content, then each call in the template's call grammar --
+    so the environment records, steps, and grades the turn exactly as it would in training. The
+    rebuilt text is parsed back here, so a call that would not survive the round trip fails the
+    case loudly instead of silently becoming plain content.
+    """
+    from flash.serve.request.tool_call_text import render_tool_call_text
+    from flash.serve.request.tool_calls import normalize_tools
+    from flash.serve.runtime.reasoning_tools import parse_tool_output
+
+    choices = payload.get("choices") if isinstance(payload, dict) else None
+    message = choices[0].get("message") if choices and isinstance(choices[0], dict) else None
+    if not isinstance(message, dict):
+        raise RuntimeError("model response carried no message")
+    reasoning = message.get("reasoning_content")
+    calls = message.get("tool_calls") or []
+    text = (f"<think>{reasoning}</think>" if isinstance(reasoning, str) else "") + str(
+        message.get("content") or ""
+    )
+    text += "".join(render_tool_call_text(call) for call in calls)
+    if calls:
+        parsed = parse_tool_output(
+            text, normalize_tools(tools), thinking=isinstance(reasoning, str)
+        )
+        served = [(c["function"]["name"], json.loads(c["function"]["arguments"])) for c in calls]
+        replayed = [(c.name, json.loads(c.arguments)) for c in parsed.calls]
+        if replayed != served:
+            raise RuntimeError("served tool calls could not be replayed as the model's turn text")
+    return text
+
+
+def _generate_response(
+    client, target: str, messages: list[dict], args, tools: list[dict] | None = None
+) -> str:
+    if tools:
+        if _has_image_blocks(messages):
+            raise ValueError(
+                "environment tool_schemas are not supported on image-bearing cases "
+                "(training refuses them too)"
+            )
+        response = _served_tool_turn(
+            client.chat(
+                target,
+                messages,
+                temperature=args.temperature,
+                max_tokens=args.max_tokens,
+                tools=tools,
+            ),
+            tools,
+        )
+        if not response.strip():
+            raise RuntimeError(
+                f"no response text from {target}: the request succeeded but the model returned "
+                "nothing. the deployment may be unhealthy or still starting; check "
+                f"`{CLI_NAME} models deployments` and retry."
+            )
+        return response
     chunks: list[str] = []
     for chunk in client.chat_stream(
         target,
@@ -119,13 +200,15 @@ def _generate_response(client, target: str, messages: list[dict], args) -> str:
     return response
 
 
-def _generate_case(client, target: str, messages: list[dict], args) -> str | _GenerationFailure:
+def _generate_case(
+    client, target: str, messages: list[dict], args, tools: list[dict] | None = None
+) -> str | _GenerationFailure:
     """The case's response text, or the reason generation failed. This half runs off-thread.
 
     SystemExit derives from BaseException, so an environment or client that calls sys.exit()
     would otherwise tear down the whole suite mid-run and lose every case already graded."""
     try:
-        return _generate_response(client, target, messages, args)
+        return _generate_response(client, target, messages, args, tools)
     except (Exception, SystemExit) as exc:
         return _GenerationFailure(f"generation failed: {str(exc) or exc.__class__.__name__}")
 
@@ -259,10 +342,11 @@ def _run_cases(
         )
     case_ids = _case_ids(cases)
     prompts = [_build_messages(environment, case) for case in cases]
+    tools = _environment_tools(environment)
     if args.concurrency == 1 or len(cases) <= 1:
-        responses = [_generate(client, target, prompt, args) for prompt in prompts]
+        responses = [_generate(client, target, prompt, args, tools) for prompt in prompts]
     else:
-        responses = _generate_concurrently(client, target, prompts, args)
+        responses = _generate_concurrently(client, target, prompts, args, tools)
     return tuple(
         _generation_error(case_id, response.error)
         if isinstance(response, _GenerationFailure)
@@ -279,7 +363,11 @@ class _GenerationFailure:
 
 
 def _generate(
-    client, target: str, prompt: list[dict] | _GenerationFailure, args
+    client,
+    target: str,
+    prompt: list[dict] | _GenerationFailure,
+    args,
+    tools: list[dict] | None = None,
 ) -> str | _GenerationFailure:
     """The case's response text, or the reason it never got one.
 
@@ -287,11 +375,15 @@ def _generate(
     through, so a broken prompt never buys a generation."""
     if isinstance(prompt, _GenerationFailure):
         return prompt
-    return _generate_case(client, target, prompt, args)
+    return _generate_case(client, target, prompt, args, tools)
 
 
 def _generate_concurrently(
-    client, target: str, prompts: list[list[dict] | _GenerationFailure], args
+    client,
+    target: str,
+    prompts: list[list[dict] | _GenerationFailure],
+    args,
+    tools: list[dict] | None = None,
 ) -> list[str | _GenerationFailure]:
     responses: list[str | _GenerationFailure | None] = [
         prompt if isinstance(prompt, _GenerationFailure) else None for prompt in prompts
@@ -317,7 +409,7 @@ def _generate_concurrently(
                 except queue.Empty:
                     return
                 try:
-                    responses[index] = _generate_case(client, target, prompt, args)
+                    responses[index] = _generate_case(client, target, prompt, args, tools)
                 except BaseException as exc:
                     # _generate_case absorbs Exception and SystemExit itself, so anything arriving
                     # here -- KeyboardInterrupt, in practice -- ends the whole eval. carry it to
@@ -373,7 +465,13 @@ def _case_payload(case: EvalCase | None, result: EvalResult) -> dict:
         expected = str(case.expected)
     return {
         "case_id": result.case_id,
-        "input": case.input if case is not None else None,
+        # an episode records its whole transcript (tool calls and results included) as the input,
+        # in the chat-transcript form the console's eval-case panel already reads.
+        "input": result.transcript
+        if result.transcript is not None
+        else case.input
+        if case is not None
+        else None,
         "expected": expected,
         "actual": result.response,
         "score": result.score,
