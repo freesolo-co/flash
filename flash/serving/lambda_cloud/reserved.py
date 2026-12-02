@@ -51,6 +51,10 @@ PREFERRED_MODELS = tuple(dict.fromkeys(SLOT_MODELS[s] for s in LARGE_SLOTS))
 # Fresh names (2026-11-27): the earlier fleets' secrets and health Dicts hold entries for other
 # slot layouts (15 x 9B Base, then 5 x 27B + 3 x 0.8B Base) and must never be read as this one.
 SECRET_NAME = "flash-reserved-h100-workers-20261127"
+# Off since 2026-12-02 (user): every reserved H100 was terminated and its workers secret deleted.
+# 9B Base uses the on-demand Lambda pool with Modal fallback; nothing is acquired. Set True (and
+# recreate the secret from the acquire Dict) to bring reserved serving back.
+ENABLED = False
 WORKERS_ENV = "FLASH_RESERVED_H100_WORKERS"
 # Deploy-time decision ("1" or "0") baked into images; see ``active``.
 ACTIVE_ENV = "FLASH_RESERVED_H100_ACTIVE"
@@ -88,7 +92,7 @@ def active(environment=None):
     otherwise (the deploy process) the secret is looked up once and the result logged.
     """
     environment = environment or "main"
-    if environment != "main":
+    if environment != "main" or not ENABLED:
         return False
     baked = os.environ.get(ACTIVE_ENV, "").strip()
     if baked in {"0", "1"}:

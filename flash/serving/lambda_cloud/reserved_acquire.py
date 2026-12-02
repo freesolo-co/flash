@@ -275,7 +275,7 @@ def register_acquire(app, image, secrets, environment, module_name):
 
     import modal
 
-    if (environment or "main") != "main":
+    if (environment or "main") != "main" or not reserved.ENABLED:
         return None
     key = modal.Secret.from_dict({"LAMBDA_API_KEY": os.environ.get("LAMBDA_API_KEY", "")})
     workers = [modal.Secret.from_name(reserved.SECRET_NAME)] if reserved.active(environment) else []

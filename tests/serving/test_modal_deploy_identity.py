@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("reserved_serving_on")
+
 _DEPLOYMENT_ENV_VARS = (
     "SERVING_DEPLOYMENT_MODE",
     "SERVING_CUSTOM_DOMAIN",
