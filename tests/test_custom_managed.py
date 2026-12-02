@@ -587,11 +587,12 @@ def test_custom_warm_start_inherits_source_rank_and_excludes_custom_resume():
         ("0+unknown", False),
         ("1.4.64", False),
         ("1.4.65", False),
-        # 1.4.66 and 1.4.67 shipped before client_version existed (they never send one).
+        # 1.4.66/1.4.67 never send client_version; 1.4.68 (dev channel only) predates the 1.5.0 gate.
         ("1.4.67", False),
-        ("1.4.68", True),
-        ("1.4.68.dev1", True),
+        ("1.4.68", False),
         ("1.5.0", True),
+        ("1.5.0.dev1", True),
+        ("1.5.1", True),
         ("2.0.0", True),
     ],
 )

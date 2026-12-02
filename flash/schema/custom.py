@@ -76,7 +76,7 @@ def missing_environment_message():
 # The first client release that sends client_version and requires [environment] on custom runs.
 # Older clients (and anything sending no version) never sent one, so the control plane accepts
 # their custom runs without it, with a deprecation warning, instead of breaking them.
-CUSTOM_ENVIRONMENT_REQUIRED_SINCE = (1, 4, 68)
+CUSTOM_ENVIRONMENT_REQUIRED_SINCE = (1, 5, 0)
 MISSING_ENVIRONMENT_DEPRECATION = (
     "custom runs without [environment] are deprecated; upgrade the Flash CLI and set "
     f"[environment] id so your script can load it with client.environment(). See {CUSTOM_DOCS_URL}"
