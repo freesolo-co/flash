@@ -581,12 +581,9 @@ class _ModalEnginePool:
         health = self._reserved_health if slots else None  # slots=False: the on-demand pool
         if health and (slot := await health.route(model, record, avoid)):
             return RESERVED_ENGINES[slot - 1](base_model=model), slot
-        if (
-            model in MODAL_FALLBACK_BY_MODEL
-            and (
-                not lambda_config.SERVING_ENABLED  # Lambda off: never start a proxy, so never launch a VM
-                or await self._provider_selection.choose(model) == "modal"
-            )
+        lambda_on = lambda_config.SERVING_ENABLED  # off: never start a proxy (it launches a VM)
+        if model in MODAL_FALLBACK_BY_MODEL and (
+            not lambda_on or await self._provider_selection.choose(model) == "modal"
         ):
             return MODAL_FALLBACK_BY_MODEL[model](base_model=model), None
         return _engine_cls_for(model)(base_model=model), None
