@@ -27,6 +27,17 @@ def require_custom_support(api):
         )
 
 
+def _older_plane(error):
+    """A control plane from before custom-run environments rejects [environment]; say so."""
+    if isinstance(error, ApiError) and "omit environment" in str(error):
+        return ClientError(
+            "this Flash control plane predates custom-run environments and rejects "
+            "[environment]; it has not been upgraded yet. Retry after it is, or use the "
+            "previous Flash CLI release without [environment]."
+        )
+    return None
+
+
 def submit_custom(api, payload, *, client_train_schema=None):
     """Reconcile a lost creation response without ever repeating GPU submission."""
     identity = uuid.uuid4().hex
@@ -37,6 +48,9 @@ def submit_custom(api, payload, *, client_train_schema=None):
         return api.create_run(payload, client_train_schema=client_train_schema)
     except ClientError as error:
         if isinstance(error, ApiError) and error.submission_outcome == "not-created":
+            older = _older_plane(error)
+            if older is not None:
+                raise older from error
             raise
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
@@ -92,6 +106,8 @@ def connect(api, run_id, *, timeout=1200, sleep=time.sleep, clock=time.monotonic
                 )
                 client._http.timeout = 300
                 client.run_id = run_id
+                client.control_plane = api
+                client.environment_ref = connection.get("environment")
                 return client
             except ClientError as exc:
                 last = exc  # tunnel can exist before model loading finishes.
@@ -175,11 +191,17 @@ def run_custom(args, spec, authored_train_keys):
     schema = _client_train_schema(authored_train_keys)
     preview = bool(args.dry_run or getattr(args, "cost", False))
     if preview:
-        result = api.create_run(
-            spec_payload(spec, authored_train_keys),
-            dry_run=True,
-            client_train_schema=schema,
-        )
+        try:
+            result = api.create_run(
+                spec_payload(spec, authored_train_keys),
+                dry_run=True,
+                client_train_schema=schema,
+            )
+        except ClientError as error:
+            older = _older_plane(error)
+            if older is None:
+                raise
+            raise older from error
         if getattr(args, "cost", False):
             _print_server_cost(result, spec)
             print(

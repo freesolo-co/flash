@@ -66,8 +66,8 @@ def test_download_env_package_endpoint_returns_package(api, monkeypatch):
 
     seen: dict = {}
 
-    def fake_download_package(*, slug, key):
-        seen.update(slug=slug, key=key)
+    def fake_download_package(*, slug, key, revision=""):
+        seen.update(slug=slug, key=key, revision=revision)
         return b"package-bytes"
 
     monkeypatch.setattr(envs_mod, "download_package", fake_download_package)
@@ -79,6 +79,16 @@ def test_download_env_package_endpoint_returns_package(api, monkeypatch):
     assert resp.headers["content-type"] == "application/gzip"
     assert seen["slug"] == "acme/checkout-bot/my-env"
     assert seen["key"]["org_slug"] == "acme"
+    assert seen["revision"] == ""
+
+    # a custom run's client.environment() downloads exactly the revision the run pinned.
+    pinned = "c" * 40
+    resp = api.get(
+        f"/v1/envs/acme/checkout-bot/my-env/package?revision={pinned}",
+        headers=_bearer(_USER_TOKEN),
+    )
+    assert resp.status_code == 200, resp.text
+    assert seen["revision"] == pinned
 
     assert api.get("/v1/envs/acme/checkout-bot/my-env/package").status_code in (401, 403)
 

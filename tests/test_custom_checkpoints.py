@@ -87,7 +87,12 @@ def test_many_saves_keep_latest_locally_and_all_steps_in_standard_listing(store,
     durable = tmp_path / "durable"
     files = [str(p.relative_to(durable)) for p in durable.rglob("*") if p.is_file()]
     spec = spec_from_dict(
-        {"model": "Qwen/Qwen3.5-9B", "algorithm": "custom", "custom": {"file": "algorithm.py"}},
+        {
+            "model": "Qwen/Qwen3.5-9B",
+            "algorithm": "custom",
+            "environment": {"id": "acme/support/answers"},
+            "custom": {"file": "algorithm.py"},
+        },
         run_id="run",
     )
     rows = _checkpoints_from_files(spec, files)
@@ -164,7 +169,12 @@ def test_resume_validates_pinned_shared_artifacts_before_gpu_allocation(
     from flash.schema import spec_from_dict
 
     source = spec_from_dict(
-        {"model": "Qwen/Qwen3.5-9B", "algorithm": "custom", "custom": {"file": "algorithm.py"}},
+        {
+            "model": "Qwen/Qwen3.5-9B",
+            "algorithm": "custom",
+            "environment": {"id": "acme/support/answers"},
+            "custom": {"file": "algorithm.py"},
+        },
         run_id="source",
     )
     source = replace(

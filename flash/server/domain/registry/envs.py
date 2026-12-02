@@ -297,11 +297,12 @@ def _require_namespace_access(canonical: str, key: dict, *, action: str) -> None
         )
 
 
-def download_package(*, slug: str, key: dict) -> bytes:
-    """Download the current package from the private managed registry."""
+def download_package(*, slug: str, key: dict, revision: str = "") -> bytes:
+    """Download the current package, or one immutable revision, from the managed registry."""
     canonical = canonical_env_id(slug)
     _require_namespace_access(canonical, key, action="download")
-    return blob_envs.download(canonical)
+    # the head keeps its original call; a pinned revision is the custom client.environment() path.
+    return blob_envs.download(canonical, revision) if revision else blob_envs.download(canonical)
 
 
 def list_namespace_slugs(*, key: dict) -> list[str]:

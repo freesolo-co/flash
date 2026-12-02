@@ -24,6 +24,7 @@ def spec(gpu):
         {
             "model": MODEL,
             "algorithm": "custom",
+            "environment": {"id": "acme/support/answers"},
             "custom": {"file": "a.py"},
             "train": TRAIN,
             "gpu": gpu,

@@ -23,9 +23,9 @@ def publish(slug, directory, *, create_only=False):
     return slug
 
 
-def download(slug):
+def download(slug, revision=""):
     with api_errors(), azure.open_registry() as registry:
-        return registry.download(registry.resolve(slug))
+        return registry.download(registry.resolve(slug, revision))
 
 
 def delete(slug):

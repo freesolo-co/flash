@@ -583,14 +583,15 @@ class ApiClient:
             require={"deleted": bool},
         )
 
-    def download_env_package(self, env_id: str) -> bytes:
-        """Download a managed environment package through the Flash control plane."""
+    def download_env_package(self, env_id: str, revision: str = "") -> bytes:
+        """Download a managed environment package (the head, or one pinned revision)."""
         from flash.envs.loading import loader
 
         quoted = urllib.parse.quote(env_id, safe="/")
+        query = f"?revision={urllib.parse.quote(revision, safe='')}" if revision else ""
         return self._request_bytes(
             "GET",
-            f"/v1/envs/{quoted}/package",
+            f"/v1/envs/{quoted}/package{query}",
             timeout=1800.0,
             max_bytes=loader._MAX_ARCHIVE_BYTES,
         )
@@ -608,7 +609,11 @@ class ApiClient:
             project_id = require_project_id(spec.get("project"))
         except (TypeError, ValueError) as exc:
             raise ClientError(str(exc)) from exc
-        body: dict = {"spec": {**spec, "project": project_id}}
+        from flash import __version__
+
+        # lets the control plane apply rules that only new clients can satisfy (a custom run's
+        # required [environment]) without breaking older clients, which never send this.
+        body: dict = {"spec": {**spec, "project": project_id}, "client_version": __version__}
         if runtime_secrets:
             body["runtime_secrets"] = runtime_secrets
         if dry_run:

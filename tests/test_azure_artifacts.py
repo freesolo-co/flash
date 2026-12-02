@@ -293,7 +293,12 @@ def test_custom_attempt_receives_derived_session_token_only(monkeypatch):
     monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.setenv("FREESOLO_INTERNAL_KEY", "controller-signing-key")
     spec = spec_from_dict(
-        {"model": "Qwen/Qwen3.5-0.8B", "algorithm": "custom", "custom": {"file": "algorithm.py"}}
+        {
+            "model": "Qwen/Qwen3.5-0.8B",
+            "algorithm": "custom",
+            "environment": {"id": "acme/support/answers"},
+            "custom": {"file": "algorithm.py"},
+        }
     )
     payload = build_payload(
         spec,

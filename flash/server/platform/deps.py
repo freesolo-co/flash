@@ -333,8 +333,19 @@ def _parse_spec(payload: dict, run_id: str) -> JobSpec:
             "by the returned environment id",
         )
     _require_supported_environment_form(env_raw)
+    from flash.schema.custom import client_requires_custom_environment
+
     try:
-        return spec_from_dict(spec_raw, run_id=run_id, project_required=True)
+        # [environment] on custom runs is required only for clients new enough to send one;
+        # older clients' custom runs are accepted (with a deprecation warning) unchanged.
+        return spec_from_dict(
+            spec_raw,
+            run_id=run_id,
+            project_required=True,
+            require_custom_environment=client_requires_custom_environment(
+                payload.get("client_version")
+            ),
+        )
     except (ConfigError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

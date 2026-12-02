@@ -24,6 +24,7 @@ def custom_raw(**gpu):
     return {
         "model": "Qwen/Qwen3.5-9B",
         "algorithm": "custom",
+        "environment": {"id": "acme/support/answers"},
         "project": "11111111-1111-4111-8111-111111111111",
         "custom": {"file": "algorithm.py"},
         "train": {"max_steps": 6},
@@ -154,7 +155,11 @@ def _route_client(monkeypatch, remote, *, address="8.8.4.4"):
     app = FastAPI()
     app.include_router(custom.router)
     app.dependency_overrides[require_key] = lambda: {"id": 1}
-    status = SimpleNamespace(spec={"algorithm": "custom"}, state="running", remote=remote)
+    status = SimpleNamespace(
+        spec={"algorithm": "custom", "environment": {"id": "acme/support/answers"}},
+        state="running",
+        remote=remote,
+    )
     monkeypatch.setattr(custom, "require_owned_run", lambda run_id, key: status)
     monkeypatch.setattr(handles, "require_scope", lambda handle: None)
     monkeypatch.setattr(api, "public_ip", lambda instance_id: address)

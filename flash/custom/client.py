@@ -77,6 +77,29 @@ class TrainingClient:
         self._pending = None
         self._state = self.status()
         self.session_id = self._state["session_id"]
+        # set by the controller: the control-plane client and the run's pinned [environment].
+        self.control_plane = None
+        self.environment_ref = None
+        self._environments = {}
+
+    def environment(self, **params):
+        """This run's [environment], loaded locally with the loader sft/grpo use, at the
+        revision the run pinned: ``env.dataset()`` (list of examples),
+        ``env.prompt_messages(example)`` (chat messages to prompt with) and
+        ``env.reward(completion, example)`` (float). Keyword arguments override
+        [environment.params], e.g. ``client.environment(split="eval")``. Cached per params.
+        Needs the Freesolo SDK in this Python environment: ``pip install freesolo``."""
+        import json
+
+        from flash.custom.environment import load
+
+        key = json.dumps(params, sort_keys=True, default=str)
+        if key not in self._environments:
+            reference = self.environment_ref or (getattr(self, "config", None) or {}).get(
+                "environment"
+            )
+            self._environments[key] = load(self.control_plane, reference, **params)
+        return self._environments[key]
 
     @property
     def step(self):
