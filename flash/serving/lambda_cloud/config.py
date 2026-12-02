@@ -5,6 +5,11 @@ import re
 from flash.serving.app.inference_provider import policy_for
 from flash.serving.src.engine.model_config import SMALL_QWEN_MODELS, base_models
 
+# Off since 2026-12-02 (user): no Lambda GPU serves anything. Every model routes to its Modal GPU
+# engine, no Lambda proxy starts (so none launches a VM), reserved H100 serving is off and its
+# acquire loop is not registered. Set True and redeploy to bring Lambda serving back.
+SERVING_ENABLED = False
+
 API_URL = "https://cloud.lambda.com/api/v1"
 APP_NAME = "freesolo-lambda-serving-control"
 LEDGER_NAME = "freesolo-lambda-serving-leases"

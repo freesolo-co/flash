@@ -32,6 +32,7 @@ import asyncio
 import json
 import os
 
+from . import config as lambda_config
 from .proxy import LambdaEngineProxy
 from .transport import WorkerTransport
 
@@ -88,7 +89,7 @@ def active(environment=None):
     otherwise (the deploy process) the secret is looked up once and the result logged.
     """
     environment = environment or "main"
-    if environment != "main":
+    if environment != "main" or not lambda_config.SERVING_ENABLED:
         return False
     baked = os.environ.get(ACTIVE_ENV, "").strip()
     if baked in {"0", "1"}:

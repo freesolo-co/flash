@@ -22,6 +22,8 @@ from flash.serve.contract.provenance import immutable_binding_fingerprint
 from flash.serving.src.engine.model_config import base_models, gpu_for
 from flash.serving.src.io.schemas import AdapterRecord, internal_adapter_payload
 
+pytestmark = pytest.mark.usefixtures("lambda_serving_on")
+
 
 def _passthrough_decorator(*_a: Any, **_k: Any):
     def deco(obj: Any) -> Any:

@@ -10,6 +10,8 @@ from flash.serving.app import inference_provider as policy
 from flash.serving.app.provider_selection import ProviderSelection
 from flash.serving.src.engine.model_config import base_models
 
+pytestmark = pytest.mark.usefixtures("lambda_serving_on")
+
 
 @pytest.fixture
 def anyio_backend():

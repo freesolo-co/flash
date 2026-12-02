@@ -320,6 +320,7 @@ from flash.serving.app.inference_provider import (  # noqa: E402
     modal_gpus_for,
 )
 from flash.serving.app.modal_engine import HostedModalEngine  # noqa: E402
+from flash.serving.lambda_cloud import config as lambda_config  # noqa: E402
 from flash.serving.lambda_cloud.proxy import LambdaEngineProxy  # noqa: E402
 from flash.serving.src.engine.lora_engine import _LoraEngineImpl  # noqa: E402, F401
 
@@ -582,7 +583,10 @@ class _ModalEnginePool:
             return RESERVED_ENGINES[slot - 1](base_model=model), slot
         if (
             model in MODAL_FALLBACK_BY_MODEL
-            and await self._provider_selection.choose(model) == "modal"
+            and (
+                not lambda_config.SERVING_ENABLED  # Lambda off: never start a proxy, so never launch a VM
+                or await self._provider_selection.choose(model) == "modal"
+            )
         ):
             return MODAL_FALLBACK_BY_MODEL[model](base_model=model), None
         return _engine_cls_for(model)(base_model=model), None

@@ -281,3 +281,13 @@ def attest(record: Any, result: dict[str, Any]) -> dict[str, Any]:
     if getattr(record, "is_checkpoint", False):
         result["lora_request_adapter"] = record.model_id
     return result
+
+
+@pytest.fixture(scope="module")
+def lambda_serving_on() -> Iterator[None]:
+    """Lambda serving is off in production (2026-12-02); these tests cover it switched back on."""
+    from flash.serving.lambda_cloud import config as lambda_config
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(lambda_config, "SERVING_ENABLED", True)
+        yield
