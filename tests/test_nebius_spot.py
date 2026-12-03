@@ -97,7 +97,7 @@ def test_spot_estimate_is_offline_and_uses_fixed_cap(monkeypatch):
     config = {"model_id": "Qwen/Qwen3.5-9B", "method": "sft", "steps": 100, "gpu_type": "H100"}
     spot = estimate_cost(RunConfig(**config, provider="spot"))
     modal = estimate_cost(RunConfig(**config, provider="modal"))
-    assert spot.gpu_hourly_usd == 1.56  # quoted at the costliest class an H100 run may take
+    assert spot.gpu_hourly_usd == 2.06  # quoted at the costliest class an H100 run may take
     assert spot.total_usd < modal.total_usd
     assert spot.provider == "spot"
 
@@ -390,19 +390,32 @@ def test_nebius_signal_preemption_requeues_without_retry_budget(monkeypatch, alg
 def test_entry_and_running_caps_do_not_change_fixed_customer_rates():
     from flash.providers.nebius.pricing import SPOT_GPUS, hourly_rate
 
-    assert list(SPOT_GPUS) == ["H100", "H200"]  # Nebius Spot offers only these
-    assert [hourly_rate(gpu) for gpu in SPOT_GPUS] == [1.26, 1.56]
+    assert list(SPOT_GPUS) == ["H100", "H200", "B200"]  # priority order
+    assert [hourly_rate(gpu) for gpu in SPOT_GPUS] == [1.26, 1.56, 2.06]
     # each class's cap is its rate
-    assert [str(shape.keep_running_usd) for shape in SPOT_GPUS.values()] == ["1.26", "1.56"]
+    assert [str(shape.keep_running_usd) for shape in SPOT_GPUS.values()] == ["1.26", "1.56", "2.06"]
     assert not any(hasattr(shape, "entry_below_usd") for shape in SPOT_GPUS.values())
 
 
-def test_runs_on_h100_may_take_h200_but_not_the_reverse():
+def test_runs_may_take_a_bigger_class_but_not_a_smaller_one():
     from flash.providers.nebius.pricing import interchangeable
 
-    assert interchangeable("H100", 1) == ("H100", "H200")
-    assert interchangeable("H100", 8) == ("H100", "H200")
-    assert interchangeable("H200", 1) == ("H200",)  # an 80 GB card cannot host a 141 GB plan
+    assert interchangeable("H100", 1) == ("H100", "H200", "B200")
+    assert interchangeable("H100", 8) == ("H100", "H200", "B200")
+    assert interchangeable("H200", 1) == ("H200", "B200")  # an 80 GB card cannot host 141 GB
+    assert interchangeable("B200", 1) == ("B200",)
+
+
+def test_b200_quotes_at_its_rate_and_names_its_platform_per_region():
+    from flash.providers.nebius.pricing import SPOT_GPUS, quote_rate
+
+    assert quote_rate() == 2.06  # quotes use the costliest class a run may land on
+    b200 = SPOT_GPUS["B200"]
+    assert b200.platform_in("us-central1") == "gpu-b200-sxm"
+    assert b200.platform_in("me-west1") == "gpu-b200-sxm-a"
+    assert b200.preset(1) == "1gpu-20vcpu-224gb"
+    assert b200.preset(8) == "8gpu-160vcpu-1792gb"
+    assert SPOT_GPUS["H200"].platform_in("me-west1") == "gpu-h200-sxm"
 
 
 @pytest.mark.parametrize(
@@ -455,7 +468,7 @@ def test_attempt_spec_names_the_class_that_came_up(monkeypatch):
     monkeypatch.setattr(jobs, "build_payload", build_payload)
     with pytest.raises(RuntimeError, match="stop before launch"):
         jobs.submit_attempt(spec, deadline_at=time.time() + 600, log=io.StringIO())
-    assert seen == {"waited_for": ("H100", "H200"), "gpu": "H200"}
+    assert seen == {"waited_for": ("H100", "H200", "B200"), "gpu": "H200"}
 
 
 def test_nebius_boot_window_and_failure(monkeypatch):
@@ -676,38 +689,54 @@ def test_offer_failures_count_per_run_and_pair():
     assert offer_failures.ruled_out("other") == frozenset()
 
 
-def test_h100_first_then_price_each_pair_retried_once(monkeypatch):
-    """eu-north1 H100 is tried twice, then H200 by price: eu-north1, then us-central1."""
+def test_cheapest_live_price_first_whatever_the_class_each_pair_retried_once(monkeypatch):
+    """Every pair is tried twice in live-price order: a B200 under an H200 comes first."""
     from flash.providers.nebius import offer_failures
 
     offers = [
         prices.Offer("H200", 1, 1.35, "us-central1"),
+        prices.Offer("B200", 1, 0.99, "me-west1"),
         prices.Offer("H200", 1, 1.2, "eu-north1"),
         prices.Offer("H100", 1, 0.89, "eu-north1"),
+        prices.Offer("B200", 1, 0.95, "us-central1"),
     ]
+    gpus = ("H100", "H200", "B200")
     _queue_offline(monkeypatch, iter([offers] * 50))
 
     def pick():
-        offer = queue.wait_for_price(("H100", "H200"), "run", deadline_at=500, log=io.StringIO())
+        offer = queue.wait_for_price(gpus, "run", deadline_at=500, log=io.StringIO())
         offer_failures.record("run", offer.region, offer.gpu)
         return offer.gpu, offer.region
 
-    assert [pick() for _ in range(6)] == [
+    assert [pick() for _ in range(10)] == [
         ("H100", "eu-north1"),
         ("H100", "eu-north1"),
+        ("B200", "us-central1"),
+        ("B200", "us-central1"),
+        ("B200", "me-west1"),
+        ("B200", "me-west1"),
         ("H200", "eu-north1"),
         ("H200", "eu-north1"),
         ("H200", "us-central1"),
         ("H200", "us-central1"),
     ]
-    # out of pairs: the run waits out the pause, then starts a new round from the first pair.
+    # out of pairs: the run waits out the pause, then starts a new round from the cheapest pair.
     log = io.StringIO()
     start = queue.time.time()
-    offer = queue.wait_for_price(("H100", "H200"), "run", deadline_at=10_000, log=log)
+    offer = queue.wait_for_price(gpus, "run", deadline_at=10_000, log=log)
     assert (offer.gpu, offer.region) == ("H100", "eu-north1")
     assert queue.time.time() - start >= offer_failures.CYCLE_PAUSE_S
     assert "trying them all again in" in log.getvalue()  # the queue line while it waits
     assert "trying them all again" in log.getvalue().splitlines()[-1]
+
+
+def test_a_b200_cheaper_than_the_h100_is_taken_first(monkeypatch):
+    offers = [prices.Offer("H100", 1, 1.1, "eu-north1"), prices.Offer("B200", 1, 0.99, "me-west1")]
+    _queue_offline(monkeypatch, iter([offers] * 5))
+    offer = queue.wait_for_price(
+        ("H100", "H200", "B200"), "run", deadline_at=500, log=io.StringIO()
+    )
+    assert (offer.gpu, offer.region) == ("B200", "me-west1")
 
 
 def test_unaffordable_prices_still_wait_rather_than_fail(monkeypatch):

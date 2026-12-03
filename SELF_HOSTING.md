@@ -44,18 +44,21 @@ removed from `FLASH_NEBIUS_REGIONS` is still polled, deleted and swept, never le
 | --- | ---: |
 | H100 | $1.26 |
 | H200 | $1.56 |
+| B200 | $2.06 |
 
 The policy lives in `flash/providers/nebius/pricing.py`. Each class's rate is also its cap:
 a VM is created only while Nebius's live Spot price for that class is at or below it, and
 the VM runs under a Nebius Spot pricing policy whose max price is the cap, so it keeps
-running up to it. Supported counts are 1 and 8 GPUs.
+running up to it. Supported counts are 1 and 8 GPUs. me-west1 names its B200 platform
+`gpu-b200-sxm-a` (`SpotGpu.region_platforms`), the other regions `gpu-b200-sxm`.
 
 Flash reads Nebius's public Spot prices for every configured region. A queued run waits for
-every class with at least its allocated class's VRAM (an H100 run also takes an H200) and
-launches on the first one within its cap: cheapest class first (H100, then H200), then the
-cheapest live price, in any configured region with a free preemptible-VM slot. The
-attempt's spec names the class rented. Allocation never reads live prices: it picks the
-highest-priority fitting catalog shape, so a run is always admitted and waits in the queue
+every class with at least its allocated class's VRAM (an H100 run also takes an H200 or a
+B200) and launches on the cheapest live price within its cap, whatever the class (a B200
+under an H100's price wins; class order H100, H200, B200 only breaks a tie), in any
+configured region with a free preemptible-VM slot. The attempt's spec names the class
+rented. Allocation never reads live prices: it picks the fitting catalog shape with the
+lowest fixed rate x cards, which sets only the smallest class the run accepts, so a run is always admitted and waits in the queue
 until a fitting class is below its cap. Malformed, unavailable or stale (over 15 minutes)
 prices fail closed. Jobs recheck every 60 seconds without creating VMs or consuming
 training retries; waiting respects cancellation and the run deadline.
@@ -69,8 +72,9 @@ and the next attempt deletes any VM the earlier one created late before it creat
 Each region and class gets one retry per run. A preemption, a VM Nebius never gave hardware
 (it never boots), or a create refused for quota or capacity counts as a failure of that
 pair; after its second failure the run never asks for it again and takes the next pair in
-the usual order (H100 first, then the cheapest live price). After an eu-north1 H100 fails
-twice, a run that also accepts H200 tries H200 in eu-north1, then in us-central1. When
+the usual order (the cheapest live price). With eu-north1 H100 at $0.90, B200 at $0.99 in
+us-central1 and me-west1 and us-central1 H200 at $1.35, an H100 run tries eu-north1 H100
+twice, then each B200 region twice, then us-central1 H200 twice. When
 every affordable pair has failed twice, the run keeps waiting: five minutes after its last
 failure its counts are cleared and it tries every pair again, in the same order. Only after
 8 hours of running out of pairs does it fail with `spot_capacity_exhausted` ("No Spot
@@ -80,9 +84,9 @@ capacity and restarts that clock. While it waits, the queue reason is
 waiting only because no price is under its cap still waits. Counts are kept under
 `RUNS_DIR/.spot-queue/offer_failures.json`, so they survive a control-plane restart.
 
-Every Spot quote is priced at the top Spot rate ($1.56 per GPU-hour), because any run may
-end up on an H200. Each stretch is then billed at the class it actually ran on ($1.26 for
-H100, $1.56 for H200), including runs that resume on a different class after a preemption.
+Every Spot quote is priced at the top Spot rate ($2.06 per GPU-hour), because any run may
+end up on a B200. Each stretch is then billed at the class it actually ran on ($1.26
+for H100, $1.56 for H200, $2.06 for B200), including runs that resume on a different class after a preemption.
 Heartbeats credit usage to the class the run is on at the time (newly reached training
 steps, or custom-session seconds), and settlement charges the accepted quote x the
 completed-work share x (usage-weighted rate / quoted rate), never more than the quote.

@@ -153,10 +153,11 @@ def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None):
                 if _update(run_id, "provisioning") is False:
                     queue_board.leave(run_id, allocated=False)
                     raise _RunCancelled(f"run {run_id} went terminal while queued")
-                # H100 first, then the cheapest live price.
+                # the cheapest live price, whatever the class (a B200 under an H100's price wins);
+                # class priority only breaks a tie.
                 return min(
                     offers,
-                    key=lambda offer: (priority(offer.gpu), offer.hourly_usd, offer.region),
+                    key=lambda offer: (offer.hourly_usd, priority(offer.gpu), offer.region),
                 )
         except (CapacityLookupError, NebiusApiError, TimeoutError):
             lookup_failed = True
