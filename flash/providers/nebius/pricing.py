@@ -4,7 +4,8 @@ These are user-selected thresholds, not current market prices or capacity guaran
 ``hourly_usd`` is what Flash estimates and charges. ``keep_running_usd`` is the cap: a VM is created
 only while Nebius's live Spot price is at or below it, and it is the max price of the Nebius Spot
 pricing policy the VM runs under, which keeps a running VM up to it. The cap equals the rate unless
-a class sets it apart. GPU priority follows insertion order (cheapest, then fastest): H100, H200.
+a class sets it apart. GPU priority follows insertion order (cheapest, then fastest): H100, H200,
+B200.
 """
 
 from dataclasses import dataclass
@@ -24,10 +25,16 @@ class SpotGpu:
     counts: tuple[int, ...] = (1, 8)
     # the cap and pricing-policy max price. Unset, it is the rate.
     keep_running_usd: Decimal | None = None
+    # regions whose Nebius platform for this class has another name, as (region, platform)
+    region_platforms: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if self.keep_running_usd is None:
             object.__setattr__(self, "keep_running_usd", self.hourly_usd)
+
+    def platform_in(self, region: str) -> str:
+        """The Nebius platform this class runs on in ``region``."""
+        return dict(self.region_platforms).get(region, self.platform)
 
     def preset(self, count: int) -> str:
         if type(count) is not int or count not in self.counts:
@@ -39,6 +46,16 @@ class SpotGpu:
 SPOT_GPUS = {
     "H100": SpotGpu("gpu-h100-sxm", 16, 200, Decimal("1.26")),
     "H200": SpotGpu("gpu-h200-sxm", 16, 200, Decimal("1.56")),
+    # Charged at the H200 rate, so adding it raised no quote (quotes use the costliest class).
+    # Last in priority: a run takes it only once no H100 or H200 is within its cap. me-west1
+    # names its B200 platform gpu-b200-sxm-a.
+    "B200": SpotGpu(
+        "gpu-b200-sxm",
+        20,
+        224,
+        Decimal("1.56"),
+        region_platforms=(("me-west1", "gpu-b200-sxm-a"),),
+    ),
 }
 
 

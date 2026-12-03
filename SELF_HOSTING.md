@@ -44,15 +44,19 @@ removed from `FLASH_NEBIUS_REGIONS` is still polled, deleted and swept, never le
 | --- | ---: |
 | H100 | $1.26 |
 | H200 | $1.56 |
+| B200 | $1.56 |
 
 The policy lives in `flash/providers/nebius/pricing.py`. Each class's rate is also its cap:
 a VM is created only while Nebius's live Spot price for that class is at or below it, and
 the VM runs under a Nebius Spot pricing policy whose max price is the cap, so it keeps
-running up to it. Supported counts are 1 and 8 GPUs.
+running up to it. Supported counts are 1 and 8 GPUs. B200 is last in priority, so a run takes
+it only when no H100 or H200 is within its cap; me-west1 names its B200 platform
+`gpu-b200-sxm-a` (`SpotGpu.region_platforms`), the other regions `gpu-b200-sxm`.
 
 Flash reads Nebius's public Spot prices for every configured region. A queued run waits for
-every class with at least its allocated class's VRAM (an H100 run also takes an H200) and
-launches on the first one within its cap: cheapest class first (H100, then H200), then the
+every class with at least its allocated class's VRAM (an H100 run also takes an H200 or a
+B200) and launches on the first one within its cap: class priority first (H100, H200, then
+B200), then the
 cheapest live price, in any configured region with a free preemptible-VM slot. The
 attempt's spec names the class rented. Allocation never reads live prices: it picks the
 highest-priority fitting catalog shape, so a run is always admitted and waits in the queue
@@ -81,8 +85,8 @@ waiting only because no price is under its cap still waits. Counts are kept unde
 `RUNS_DIR/.spot-queue/offer_failures.json`, so they survive a control-plane restart.
 
 Every Spot quote is priced at the top Spot rate ($1.56 per GPU-hour), because any run may
-end up on an H200. Each stretch is then billed at the class it actually ran on ($1.26 for
-H100, $1.56 for H200), including runs that resume on a different class after a preemption.
+end up on an H200 or B200. Each stretch is then billed at the class it actually ran on ($1.26
+for H100, $1.56 for H200 and B200), including runs that resume on a different class after a preemption.
 Heartbeats credit usage to the class the run is on at the time (newly reached training
 steps, or custom-session seconds), and settlement charges the accepted quote x the
 completed-work share x (usage-weighted rate / quoted rate), never more than the quote.

@@ -422,11 +422,11 @@ Select Spot directly in your editable training TOML:
 spot = false # set true for Nebius Spot; false uses regular training
 ```
 
-Spot only uses Nebius preemptible VMs, with H100 and H200. Each has one rate per GPU-hour,
-$1.26 for H100 and $1.56 for H200, which is what Spot charges. The rate is also the class's price
+Spot only uses Nebius preemptible VMs, with H100, H200 and B200. Each has one rate per GPU-hour,
+$1.26 for H100 and $1.56 for H200 and B200, which is what Spot charges. The rate is also the class's price
 cap: a run starts while Nebius's live Spot price is at or below it and keeps running up to it.
-A queued run waits for every class that fits its plan (an H100 run also takes an H200) and
-launches on the first one within its cap, cheapest first, then fastest.
+A queued run waits for every class that fits its plan (an H100 run also takes an H200 or a B200)
+and launches on the first one within its cap, cheapest first, then fastest.
 
 GPU allocation and Azure artifacts are **managed**: the allocator picks the cheapest fitting
 shape (class, card count, and provider), and `train.hf_repo` remains platform-managed. GPU

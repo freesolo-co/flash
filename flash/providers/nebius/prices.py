@@ -48,7 +48,7 @@ def affordable_offers(*, deadline_at=None) -> list[Offer]:
                     if region not in configured:
                         continue
                     for gpu, shape in SPOT_GPUS.items():
-                        if item["computeInstance"]["platform"] != shape.platform:
+                        if item["computeInstance"]["platform"] != shape.platform_in(region):
                             continue
                         price = item["price"]
                         if accepts_price(

@@ -390,19 +390,32 @@ def test_nebius_signal_preemption_requeues_without_retry_budget(monkeypatch, alg
 def test_entry_and_running_caps_do_not_change_fixed_customer_rates():
     from flash.providers.nebius.pricing import SPOT_GPUS, hourly_rate
 
-    assert list(SPOT_GPUS) == ["H100", "H200"]  # Nebius Spot offers only these
-    assert [hourly_rate(gpu) for gpu in SPOT_GPUS] == [1.26, 1.56]
+    assert list(SPOT_GPUS) == ["H100", "H200", "B200"]  # priority order
+    assert [hourly_rate(gpu) for gpu in SPOT_GPUS] == [1.26, 1.56, 1.56]
     # each class's cap is its rate
-    assert [str(shape.keep_running_usd) for shape in SPOT_GPUS.values()] == ["1.26", "1.56"]
+    assert [str(shape.keep_running_usd) for shape in SPOT_GPUS.values()] == ["1.26", "1.56", "1.56"]
     assert not any(hasattr(shape, "entry_below_usd") for shape in SPOT_GPUS.values())
 
 
-def test_runs_on_h100_may_take_h200_but_not_the_reverse():
+def test_runs_may_take_a_bigger_class_but_not_a_smaller_one():
     from flash.providers.nebius.pricing import interchangeable
 
-    assert interchangeable("H100", 1) == ("H100", "H200")
-    assert interchangeable("H100", 8) == ("H100", "H200")
-    assert interchangeable("H200", 1) == ("H200",)  # an 80 GB card cannot host a 141 GB plan
+    assert interchangeable("H100", 1) == ("H100", "H200", "B200")
+    assert interchangeable("H100", 8) == ("H100", "H200", "B200")
+    assert interchangeable("H200", 1) == ("H200", "B200")  # an 80 GB card cannot host 141 GB
+    assert interchangeable("B200", 1) == ("B200",)
+
+
+def test_b200_adds_no_quote_increase_and_names_its_platform_per_region():
+    from flash.providers.nebius.pricing import SPOT_GPUS, quote_rate
+
+    assert quote_rate() == 1.56  # unchanged: B200 is charged at the H200 rate
+    b200 = SPOT_GPUS["B200"]
+    assert b200.platform_in("us-central1") == "gpu-b200-sxm"
+    assert b200.platform_in("me-west1") == "gpu-b200-sxm-a"
+    assert b200.preset(1) == "1gpu-20vcpu-224gb"
+    assert b200.preset(8) == "8gpu-160vcpu-1792gb"
+    assert SPOT_GPUS["H200"].platform_in("me-west1") == "gpu-h200-sxm"
 
 
 @pytest.mark.parametrize(
@@ -455,7 +468,7 @@ def test_attempt_spec_names_the_class_that_came_up(monkeypatch):
     monkeypatch.setattr(jobs, "build_payload", build_payload)
     with pytest.raises(RuntimeError, match="stop before launch"):
         jobs.submit_attempt(spec, deadline_at=time.time() + 600, log=io.StringIO())
-    assert seen == {"waited_for": ("H100", "H200"), "gpu": "H200"}
+    assert seen == {"waited_for": ("H100", "H200", "B200"), "gpu": "H200"}
 
 
 def test_nebius_boot_window_and_failure(monkeypatch):
