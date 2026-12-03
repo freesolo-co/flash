@@ -4,8 +4,9 @@ These are user-selected thresholds, not current market prices or capacity guaran
 ``hourly_usd`` is what Flash estimates and charges. ``keep_running_usd`` is the cap: a VM is created
 only while Nebius's live Spot price is at or below it, and it is the max price of the Nebius Spot
 pricing policy the VM runs under, which keeps a running VM up to it. The cap equals the rate unless
-a class sets it apart. The queue takes the cheapest live price whatever the class; insertion order
-(H100, H200, B200) only breaks a tie.
+a class sets it apart. The queue takes the lowest estimated job cost (live price x step time on that
+class, or the live price when the run cannot be priced) whatever the class; insertion order
+(H100, H200, B200, RTX Pro 6000) only breaks a tie.
 """
 
 from dataclasses import dataclass
@@ -22,7 +23,8 @@ class SpotGpu:
     memory_gib: int
     # the charged rate, and by default the one cap: start at or below it, keep running up to it
     hourly_usd: Decimal
-    counts: tuple[int, ...] = (1, 8)
+    # Spot rents one card per VM, whatever the class: runs that need more are refused, not sharded.
+    counts: tuple[int, ...] = (1,)
     # the cap and pricing-policy max price. Unset, it is the rate.
     keep_running_usd: Decimal | None = None
     # regions whose Nebius platform for this class has another name, as (region, platform)
@@ -54,6 +56,14 @@ SPOT_GPUS = {
         224,
         Decimal("2.06"),
         region_platforms=(("me-west1", "gpu-b200-sxm-a"),),
+    ),
+    # Its Blackwell sm120 needs a CUDA 13 host image. eu-south1 and uk-south2 name the platform gpu-rtx6000-a.
+    "RTX Pro 6000": SpotGpu(
+        "gpu-rtx6000",
+        24,
+        218,
+        Decimal("1.10"),
+        region_platforms=(("eu-south1", "gpu-rtx6000-a"), ("uk-south2", "gpu-rtx6000-a")),
     ),
 }
 
@@ -112,7 +122,9 @@ def interchangeable(gpu: str, count: int) -> tuple[str, ...]:
     """Spot classes a run allocated on ``gpu`` x ``count`` may take instead, in priority order.
 
     Every catalog class offering ``count`` cards with at least the allocated class's VRAM can host
-    the same plan, so a queued run waits for all of them and takes whichever comes up first.
+    the same plan, so a queued run waits for all of them. Which one it takes is decided by the queue
+    on estimated cost per step (live price x step time), so a cheaper but slower card only wins when
+    it really finishes the job for less.
     """
     from flash.providers.core.base import get_gpu_info
 

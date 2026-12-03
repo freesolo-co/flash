@@ -17,7 +17,8 @@ def _cheapest_allocation(
 ) -> Allocation:
     """The cheapest-JOB shape from a non-empty fitting set, plus the full ranking behind it.
 
-    Spot candidates rank by rental price, then class priority, before any cost key (see below).
+    Spot candidates rank by their job cost at each class's own fixed rate (rate x cards x step
+    time), then class priority, before any cost key (see below).
 
     Cheapest job, not cheapest rental: rank on the dollars one step costs on each candidate (rate x
     how long that hardware takes), so a faster card wins whenever it finishes enough sooner to pay
@@ -36,6 +37,15 @@ def _cheapest_allocation(
 
     primary = cost_per_step if cost_per_step is not None else (lambda c: c.total_hourly_usd)
     unnamed_rank = len(provider_rank)
+
+    def spot_job_cost(c):
+        # Spot candidates all carry the quote rate, so re-price each at its own class's fixed rate:
+        # otherwise ranking on step cost would just pick the fastest class.
+        if c.provider != "spot":
+            return 0
+        own = float(spot_shape_price(c.gpu, 1))
+        return primary(replace(c, hourly_usd=own))
+
     ranked = sorted(
         candidates,
         key=lambda c: (
@@ -43,10 +53,11 @@ def _cheapest_allocation(
             preferred_width is not None
             and c.provider == "lambda"
             and c.gpu_count > preferred_width,
-            # Spot: cheapest rental first (fixed class rate x cards), then class priority. Ranking
-            # class ahead of price chose 8x H100 ($16/hr, never under its cap) over a fitting
-            # 1x H200 ($2.50/hr) that was rentable now.
-            spot_shape_price(c.gpu, c.gpu_count) if c.provider == "spot" else 0,
+            # Spot: cheapest job first (fixed class rate x cards x step time), then class priority.
+            # Ranking class ahead of cost chose 8x H100 ($16/hr, never under its cap) over a fitting
+            # 1x H200 ($2.50/hr) that was rentable now; ranking on $/hr alone chose a cheap-hour
+            # but slow card that costs more for the whole run.
+            spot_job_cost(c),
             spot_priority(c.gpu) if c.provider == "spot" else 0,
             primary(c),
             c.total_hourly_usd,

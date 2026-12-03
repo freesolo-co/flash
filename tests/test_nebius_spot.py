@@ -41,11 +41,13 @@ def test_spot_cannot_fall_back_to_modal():
     assert not get_provider("spot").supports_weight_cache
 
 
-def test_spot_structural_fit_does_not_invent_four_gpu_preset():
+def test_spot_structural_fit_is_one_card_only():
     from flash.providers.core.allocator import _structurally_fits
 
-    assert not _structurally_fits(("spot",), 200, 4, lambda n: n, ("H100",))
-    assert _structurally_fits(("spot",), 200, 8, lambda n: n, ("H100",))
+    # Spot never rents more than one card, however wide the ceiling.
+    assert not _structurally_fits(("spot",), 200, 8, lambda n: n, ("H100",))
+    assert not _structurally_fits(("spot",), 200, 8, lambda n: n)  # > 180 GB B200
+    assert _structurally_fits(("spot",), 150, 8, lambda n: n)  # one B200
 
 
 def test_queue_is_cancellable(monkeypatch):
@@ -390,20 +392,34 @@ def test_nebius_signal_preemption_requeues_without_retry_budget(monkeypatch, alg
 def test_entry_and_running_caps_do_not_change_fixed_customer_rates():
     from flash.providers.nebius.pricing import SPOT_GPUS, hourly_rate
 
-    assert list(SPOT_GPUS) == ["H100", "H200", "B200"]  # priority order
-    assert [hourly_rate(gpu) for gpu in SPOT_GPUS] == [1.26, 1.56, 2.06]
+    assert list(SPOT_GPUS) == ["H100", "H200", "B200", "RTX Pro 6000"]  # priority order
+    assert [hourly_rate(gpu) for gpu in SPOT_GPUS] == [1.26, 1.56, 2.06, 1.10]
     # each class's cap is its rate
-    assert [str(shape.keep_running_usd) for shape in SPOT_GPUS.values()] == ["1.26", "1.56", "2.06"]
+    caps = [str(shape.keep_running_usd) for shape in SPOT_GPUS.values()]
+    assert caps == ["1.26", "1.56", "2.06", "1.10"]
     assert not any(hasattr(shape, "entry_below_usd") for shape in SPOT_GPUS.values())
 
 
 def test_runs_may_take_a_bigger_class_but_not_a_smaller_one():
     from flash.providers.nebius.pricing import interchangeable
 
-    assert interchangeable("H100", 1) == ("H100", "H200", "B200")
-    assert interchangeable("H100", 8) == ("H100", "H200", "B200")
+    assert interchangeable("H100", 1) == ("H100", "H200", "B200", "RTX Pro 6000")
+    assert interchangeable("H100", 8) == ()  # Spot rents one card per run
     assert interchangeable("H200", 1) == ("H200", "B200")  # an 80 GB card cannot host 141 GB
     assert interchangeable("B200", 1) == ("B200",)
+    assert interchangeable("RTX Pro 6000", 1) == ("H200", "B200", "RTX Pro 6000")
+    assert interchangeable("RTX Pro 6000", 8) == ()
+
+
+def test_rtx_pro_6000_is_one_card_and_names_its_platform_per_region():
+    from flash.providers.nebius.pricing import SPOT_GPUS
+
+    shape = SPOT_GPUS["RTX Pro 6000"]
+    assert shape.counts == (1,)
+    assert shape.preset(1) == "1gpu-24vcpu-218gb"
+    assert shape.platform_in("us-central1") == "gpu-rtx6000"
+    assert shape.platform_in("uk-south2") == "gpu-rtx6000-a"
+    assert shape.platform_in("eu-south1") == "gpu-rtx6000-a"
 
 
 def test_b200_quotes_at_its_rate_and_names_its_platform_per_region():
@@ -414,7 +430,8 @@ def test_b200_quotes_at_its_rate_and_names_its_platform_per_region():
     assert b200.platform_in("us-central1") == "gpu-b200-sxm"
     assert b200.platform_in("me-west1") == "gpu-b200-sxm-a"
     assert b200.preset(1) == "1gpu-20vcpu-224gb"
-    assert b200.preset(8) == "8gpu-160vcpu-1792gb"
+    with pytest.raises(ValueError, match="unsupported Nebius GPU count"):
+        b200.preset(8)  # Spot rents one card per run
     assert SPOT_GPUS["H200"].platform_in("me-west1") == "gpu-h200-sxm"
 
 
@@ -468,7 +485,7 @@ def test_attempt_spec_names_the_class_that_came_up(monkeypatch):
     monkeypatch.setattr(jobs, "build_payload", build_payload)
     with pytest.raises(RuntimeError, match="stop before launch"):
         jobs.submit_attempt(spec, deadline_at=time.time() + 600, log=io.StringIO())
-    assert seen == {"waited_for": ("H100", "H200", "B200"), "gpu": "H200"}
+    assert seen == {"waited_for": ("H100", "H200", "B200", "RTX Pro 6000"), "gpu": "H200"}
 
 
 def test_nebius_boot_window_and_failure(monkeypatch):
@@ -540,10 +557,29 @@ def test_spot_allocation_prefers_cheaper_1x_h100_over_1x_h200():
     assert (allocation.gpu, allocation.gpu_count) == ("H100", 1)
 
 
-def test_spot_quote_prefers_one_h200_over_eight_h100s(monkeypatch):
+def test_spot_quote_prefers_one_card_over_eight_h100s(monkeypatch):
     from flash.cost import RunConfig, analytical
 
     monkeypatch.setattr(analytical, "required_vram_gb", lambda *a, **k: 85)
+    gpu, _need, count, provider, _hourly = analytical._offline_gpu_shape(
+        RunConfig("Qwen/Qwen3.5-9B", "grpo", 10, provider="spot")
+    )
+    # 85 GB fits one 96 GB RTX Pro 6000 or one H200. Job cost at the fixed rates decides:
+    # $1.10/hr x ~364 s/step beats $1.56/hr x ~300 s/step; the queue may still take an H200.
+    assert (provider, gpu, count) == ("spot", "RTX Pro 6000", 1)
+
+
+def test_spot_quote_ranks_on_job_cost_not_hourly_rate(monkeypatch):
+    from flash.cost import RunConfig, analytical
+    from flash.providers.nebius import pricing
+
+    monkeypatch.setattr(analytical, "required_vram_gb", lambda *a, **k: 85)
+    # an RTX Pro 6000 cheaper per hour than an H200 but slow enough to cost more per job loses.
+    monkeypatch.setitem(
+        pricing.SPOT_GPUS,
+        "RTX Pro 6000",
+        pricing.SpotGpu("gpu-rtx6000", 24, 218, pricing.Decimal("1.50"), counts=(1,)),
+    )
     gpu, _need, count, provider, _hourly = analytical._offline_gpu_shape(
         RunConfig("Qwen/Qwen3.5-9B", "grpo", 10, provider="spot")
     )
@@ -571,16 +607,13 @@ def test_spot_shape_price_is_class_rate_times_cards():
     assert shape_price("H200", 8) == Decimal("12.48")
 
 
-def test_spot_quote_keeps_ceiling_error_when_a_wider_spot_shape_fits(monkeypatch):
-    """Review: a 1-card ceiling on a run 8 cards could hold is a ceiling problem, not unsupported."""
+def test_spot_quote_refuses_a_run_no_single_card_holds(monkeypatch):
+    """Spot rents one card per run: past the 180 GB B200 the run is unsupported, not widened."""
     from flash.cost import RunConfig, analytical
 
     monkeypatch.setattr(analytical, "required_vram_gb", lambda *a, **k: 200)
-    with pytest.raises(ValueError, match=r"Raise the card ceiling") as error:
-        analytical._offline_gpu_shape(
-            RunConfig("Qwen/Qwen3.5-9B", "grpo", 10, provider="spot", gpu_count=1)
-        )
-    assert "Spot is not supported" not in str(error.value)
+    with pytest.raises(ValueError, match=r"Spot is not supported.*1x B200 \(180 GB\)"):
+        analytical._offline_gpu_shape(RunConfig("Qwen/Qwen3.5-9B", "grpo", 10, provider="spot"))
 
 
 def _spot_only_allocate(monkeypatch, need, **kwargs):
@@ -597,15 +630,16 @@ def test_spot_allocate_names_spot_as_unsupported_when_no_shape_fits(monkeypatch)
 
     with pytest.raises(
         UnsupportedGpuError,
-        match=r"Spot is not supported for Qwen/Qwen3.5-9B with algorithm 'grpo'.*5000 GB.*8x H200",
+        match=r"Spot is not supported for Qwen/Qwen3.5-9B with algorithm 'grpo'.*5000 GB.*1x B200",
     ):
         _spot_only_allocate(monkeypatch, 5000)
 
 
-def test_spot_allocate_keeps_ceiling_error_when_a_wider_spot_shape_fits(monkeypatch):
-    with pytest.raises(ValueError, match=r"Raise the card ceiling") as error:
-        _spot_only_allocate(monkeypatch, 200, max_gpu_count=1)
-    assert "Spot is not supported" not in str(error.value)
+def test_spot_allocate_never_widens_past_one_card(monkeypatch):
+    from flash.providers.core.base import UnsupportedGpuError
+
+    with pytest.raises(UnsupportedGpuError, match=r"Spot is not supported.*200 GB"):
+        _spot_only_allocate(monkeypatch, 200)
 
 
 def _launch_with_poll(monkeypatch, poll, on_handle):

@@ -175,6 +175,34 @@ def launch(monkeypatch, *, count=1, gpu="H200", attempt=0, region="eu-north1", r
     )
 
 
+@pytest.mark.parametrize(
+    ("job_spec_json", "public"),
+    [
+        ('{"algorithm": "sft"}', False),
+        ('{"algorithm": "grpo"}', False),
+        ("{}", False),
+        ('{"algorithm": "custom"}', True),  # its controller connects straight to the VM
+        ("not json", True),  # unreadable: keep the always-reachable behavior
+    ],
+)
+def test_only_custom_sessions_take_a_public_ipv4(monkeypatch, fake, job_spec_json, public):
+    monkeypatch.setattr(bootstrap, "startup_script", lambda *a, **kw: "#!/bin/bash\ntrue\n")
+    api.create(
+        name="flash-test-a0",
+        offer=Offer("H200", 1, 1.5, "eu-north1"),
+        payload={**payload(), "job_spec_json": job_spec_json},
+        image_reference="worker",
+        gpu="H200",
+        gpu_count=1,
+        capsule=b"capsule",
+        disk_gb=500,
+        deadline_at=time.time() + 100,
+    )
+    (interface,) = fake.created[0]["spec"]["network_interfaces"]
+    assert interface["ip_address"] == {}
+    assert ("public_ip_address" in interface) is public
+
+
 # --- configuration ---------------------------------------------------------------------------
 
 
@@ -311,16 +339,16 @@ def test_offers_span_every_configured_region_under_the_cap(monkeypatch):
                 ("eu-west1", "gpu-h200-sxm", "1.40"),  # not configured
                 ("us-central1", "gpu-b200-sxm", "2.10"),  # over the $2.06 B200 cap
                 ("us-central1", "gpu-b200-sxm-a", "0.99"),  # me-west1's platform name
-                ("us-central1", "gpu-rtx6000", "0.50"),  # not a Spot class
+                ("us-central1", "gpu-rtx6000", "0.50"),  # RTX Pro 6000, one card only
+                ("us-central1", "gpu-rtx6000-a", "0.40"),  # eu-south1/uk-south2's platform name
             ]
         ),
     )
     offers = prices.affordable_offers()
     assert {(o.gpu, o.count, o.region) for o in offers} == {
         ("H100", 1, "eu-north1"),
-        ("H100", 8, "eu-north1"),
         ("H200", 1, "eu-north1"),
-        ("H200", 8, "eu-north1"),
+        ("RTX Pro 6000", 1, "us-central1"),
     }
 
 
@@ -422,7 +450,7 @@ def test_count_must_match_the_plan(monkeypatch):
     ("region", "gpu", "count", "preset"),
     [
         ("eu-north1", "H100", 1, "1gpu-16vcpu-200gb"),
-        ("us-central1", "H200", 8, "8gpu-128vcpu-1600gb"),
+        ("us-central1", "B200", 1, "1gpu-20vcpu-224gb"),
     ],
 )
 def test_create_uses_the_offer_regions_project_and_a_capped_policy(
