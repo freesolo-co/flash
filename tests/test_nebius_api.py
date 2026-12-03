@@ -322,8 +322,16 @@ def test_offers_span_every_configured_region_under_the_cap(monkeypatch):
     }
 
 
+def test_prices_as_old_as_nebius_serves_them_are_accepted(monkeypatch):
+    # live snapshots are routinely 250-300 s old; a 300 s limit left runs queued.
+    _serve_prices(monkeypatch, _price_page([("eu-north1", "gpu-h100-sxm", "0.99")], age_s=290))
+    assert {(offer.gpu, offer.region) for offer in prices.affordable_offers()} == {
+        ("H100", "eu-north1")
+    }
+
+
 def test_stale_prices_fail_closed(monkeypatch):
-    _serve_prices(monkeypatch, _price_page([("eu-north1", "gpu-h100-sxm", "0.99")], age_s=600))
+    _serve_prices(monkeypatch, _price_page([("eu-north1", "gpu-h100-sxm", "0.99")], age_s=1200))
     from flash.providers.core.base import CapacityLookupError
 
     with pytest.raises(CapacityLookupError):
