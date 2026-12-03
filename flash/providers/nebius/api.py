@@ -237,10 +237,10 @@ def _raise_definitive_refusal(error, cause, gpu, run_id, region):
     elif code in CAPACITY_CODES:
         # The preemptible-VM or GPU quota was full when the create landed; the queue reports it.
         queue_board.record_quota_refusal(gpu)
-        # ...and the queue tries the other affordable regions and classes first for a while.
-        from flash.providers.nebius.queue import record_region_refusal
+        # ...and counts against the pair: one retry, then the run moves on to the next one.
+        from flash.providers.nebius import offer_failures
 
-        record_region_refusal(region, gpu)
+        offer_failures.record(run_id, region, gpu)
     raise CapacityUnavailableError(
         f"Nebius refused the Spot create ({cause}); requeuing", cause=cause
     ) from None

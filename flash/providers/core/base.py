@@ -155,6 +155,13 @@ class CapacityUnavailableError(CapacityLookupError):
         self.definitive = definitive
 
 
+class SpotCapacityExhaustedError(RuntimeError):
+    """Every affordable Spot region and GPU class has failed this run twice: no capacity left.
+
+    Terminal: the run fails with this message instead of queueing again for the same capacity.
+    """
+
+
 class UnreconciledCreateError(RuntimeError):
     """An ambiguous non-idempotent create could not be reconciled.
 
