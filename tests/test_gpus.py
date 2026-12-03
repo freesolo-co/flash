@@ -28,7 +28,7 @@ def test_providers_for():
     lambda_classes = {"A10", "A100 SXM 40GB", "H100", "B200"}
     for gpu in GPU_CLASSES:
         expected = ("modal",)
-        if gpu.name in {"H100", "H200", "B200"}:
+        if gpu.name in {"H100", "H200", "B200", "RTX Pro 6000"}:
             expected += ("spot",)
         if gpu.name in lambda_classes:
             expected += ("lambda",)
