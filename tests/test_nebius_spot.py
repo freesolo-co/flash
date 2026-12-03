@@ -651,3 +651,142 @@ def test_failed_supervision_still_terminates_the_vm(monkeypatch):
         RuntimeError,
         ["computeinstance-live"],
     )
+
+
+def _queue_offline(monkeypatch, answers):
+    from flash.runner.lifecycle import status
+
+    now = [0.0]
+    monkeypatch.setattr(queue.time, "time", lambda: now[0])
+    monkeypatch.setattr(queue.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(queue, "slot_available", lambda *a, **kw: True)
+    monkeypatch.setattr(queue, "affordable_offers", lambda **kw: next(answers))
+    monkeypatch.setattr(status, "get_status", lambda run: SimpleNamespace(state="queued"))
+    monkeypatch.setattr(status, "_update", lambda run, state: None)
+
+
+def test_offer_failures_count_per_run_and_pair():
+    from flash.providers.nebius import offer_failures
+
+    assert offer_failures.record("run", "eu-north1", "H100") == 1
+    assert offer_failures.ruled_out("run") == frozenset()
+    assert offer_failures.record("run", "eu-north1", "H100") == 2
+    assert offer_failures.record("run", "eu-north1", "H200") == 1
+    assert offer_failures.ruled_out("run") == {("eu-north1", "H100")}
+    assert offer_failures.ruled_out("other") == frozenset()
+
+
+def test_h100_first_then_price_each_pair_retried_once(monkeypatch):
+    """eu-north1 H100 is tried twice, then H200 by price: eu-north1, then us-central1."""
+    from flash.providers.nebius import offer_failures
+
+    offers = [
+        prices.Offer("H200", 1, 1.35, "us-central1"),
+        prices.Offer("H200", 1, 1.2, "eu-north1"),
+        prices.Offer("H100", 1, 0.89, "eu-north1"),
+    ]
+    _queue_offline(monkeypatch, iter([offers] * 10))
+
+    def pick():
+        offer = queue.wait_for_price(("H100", "H200"), "run", deadline_at=500, log=io.StringIO())
+        offer_failures.record("run", offer.region, offer.gpu)
+        return offer.gpu, offer.region
+
+    assert [pick() for _ in range(6)] == [
+        ("H100", "eu-north1"),
+        ("H100", "eu-north1"),
+        ("H200", "eu-north1"),
+        ("H200", "eu-north1"),
+        ("H200", "us-central1"),
+        ("H200", "us-central1"),
+    ]
+    from flash.providers.core.base import SpotCapacityExhaustedError
+
+    with pytest.raises(SpotCapacityExhaustedError, match="No Spot capacity"):
+        pick()
+
+
+def test_unaffordable_prices_still_wait_rather_than_fail(monkeypatch):
+    """Only failed pairs end a run; no price under the cap keeps it queued as before."""
+    _queue_offline(monkeypatch, iter([[]] * 10))
+    with pytest.raises(TimeoutError):
+        queue.wait_for_price("H100", "run", deadline_at=150, log=io.StringIO())
+
+
+@pytest.mark.parametrize(
+    ("failure", "region", "counted"),
+    [
+        ("job_preempted", "eu-north1", 1),
+        ("boot_timeout", "eu-north1", 1),  # Nebius never gave the VM hardware
+        ("job_preempted", "", 0),  # a handle persisted before regions were recorded
+        ("job_failed", "eu-north1", 0),  # the run's fault, not the pair's
+        ("boot_stalled", "eu-north1", 0),  # a live VM whose worker never started
+        (None, "eu-north1", 0),
+    ],
+)
+def test_vm_losses_count_against_the_attempts_region_and_class(
+    monkeypatch, failure, region, counted
+):
+    from flash.providers.core.base import PollResult
+    from flash.providers.nebius import jobs as nebius_jobs
+    from flash.providers.nebius import offer_failures
+
+    monkeypatch.setattr(
+        nebius_jobs, "poll_instance_job", lambda adapter, **kw: PollResult(False, failure=failure)
+    )
+    monkeypatch.setattr(nebius_jobs, "require_scope", lambda _: None)
+    data = {
+        "provider": "spot",
+        "instance_id": "computeinstance-test",
+        "name": "run-a0",
+        "run_id": "run",
+        "phase": "sft",
+        "hf_repo": "org/repo",
+        "attempt": 0,
+        "gpu": "H100",
+        "gpu_count": 1,
+        "hourly_usd": 1.26,
+        "scope": "x",
+        "started_ts": 1.0,
+        **({"region": region} if region else {}),
+    }
+    handle = SimpleNamespace(to_dict=lambda: data)
+    spec = SimpleNamespace(run_id="run", phase="sft", train=SimpleNamespace(hf_repo="org/repo"))
+    log = io.StringIO()
+    nebius_jobs.poll(handle, spec, deadline_at=10_000, log=log)
+    assert offer_failures.record("run", "eu-north1", "H100") == counted + 1
+    if counted:
+        assert "H100 in eu-north1" in log.getvalue()
+
+
+def test_spot_capacity_exhausted_is_terminal_and_infra():
+    from flash.runner.supervise.retry_decision import (
+        CANDIDATE_RETRY_FAILURES,
+        SPOT_CAPACITY_EXHAUSTED_FAILURE,
+        failure_class,
+    )
+
+    assert SPOT_CAPACITY_EXHAUSTED_FAILURE not in CANDIDATE_RETRY_FAILURES
+    assert failure_class(SPOT_CAPACITY_EXHAUSTED_FAILURE) == "infra"
+
+
+def test_spot_handle_keeps_its_region():
+    from flash.providers.nebius.handles import SpotJobHandle
+
+    handle = SpotJobHandle(
+        instance_id="computeinstance-test",
+        gpu="H100",
+        hourly_usd=1.26,
+        attempt=0,
+        started_ts=100,
+        name="flash-test-a0",
+        run_id="flash-test",
+        hf_repo="org/artifacts",
+        phase="sft",
+        scope="test",
+        region="eu-north1",
+    )
+    assert SpotJobHandle.from_dict(handle.to_dict()).region == "eu-north1"
+    legacy = handle.to_dict()
+    del legacy["region"]
+    assert SpotJobHandle.from_dict(legacy).region == ""

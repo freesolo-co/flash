@@ -61,6 +61,15 @@ def boot_progress_reader(spec, attempt):
 BOOT_TIMEOUT_S = 1800.0
 
 
+# Attempt outcomes that count against the region and GPU class the VM ran in (see offer_failures):
+# Nebius reclaimed the VM, or never gave it hardware. A worker that fails or stalls on a live VM
+# is the run's or the image's fault, not the pair's.
+_OFFER_FAILURES = {
+    "job_preempted": "was preempted",
+    BOOT_TIMEOUT_FAILURE: "never booted",
+}
+
+
 def poll(handle, spec, *, log=None, deadline_at=None):
     h = SpotJobHandle.from_dict(handle.to_dict())
     require_scope(h)
@@ -118,7 +127,7 @@ def poll(handle, spec, *, log=None, deadline_at=None):
         signal_interruption_is_preemption=True,
         boot_progress=boot_progress_reader(spec, h.attempt),
     )
-    return poll_instance_job(
+    result = poll_instance_job(
         adapter,
         log=log,
         heartbeat_reader=heartbeat_reader_for(spec, deadline_at=deadline_at),
@@ -128,6 +137,15 @@ def poll(handle, spec, *, log=None, deadline_at=None):
         load_timeout_s=BOOT_TIMEOUT_S,
         deadline_at=deadline_at,
     )
+    what = _OFFER_FAILURES.get(result.failure)
+    if what and h.region:
+        # A region short on a class keeps reclaiming it: retry the pair once, then move on.
+        from flash.providers.nebius import offer_failures
+
+        failures = offer_failures.record(spec.run_id, h.region, h.gpu)
+        if log is not None and failures:
+            print(offer_failures.log_line(h.region, h.gpu, failures, what), file=log, flush=True)
+    return result
 
 
 def _raise_if_cancelled(run_id):
@@ -231,6 +249,7 @@ def submit_attempt(
             phase=spec.phase,
             gpu_count=count,
             scope=owner_scope,
+            region=offer.region,
         )
         handle = JobHandle.from_dict(h.to_dict())
         # A cancel that landed while the create was in flight is caught when the handle is

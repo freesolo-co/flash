@@ -525,28 +525,46 @@ def test_quota_refusal_requeues_and_is_recorded(monkeypatch, fake):
         launch(monkeypatch)
     assert raised.value.definitive is not False
     assert recorded == ["H200"]
-    assert set(queue._refusals) == {("eu-north1", "H200")}
+    from flash.providers.nebius import offer_failures
+
+    # the first refusal is retried once; the second rules the pair out for the run.
+    assert offer_failures.ruled_out("test") == frozenset()
+    with pytest.raises(CapacityUnavailableError):
+        launch(monkeypatch)
+    assert offer_failures.ruled_out("test") == {("eu-north1", "H200")}
 
 
-def test_a_refused_region_goes_last_so_retries_try_the_others(monkeypatch):
+def test_a_pair_is_retried_once_then_the_run_moves_on(monkeypatch):
+    from flash.providers.nebius import offer_failures
+
     offers = [Offer("H100", 1, 0.99, "eu-north1"), Offer("H100", 1, 1.10, "us-central1")]
     _queue(monkeypatch, offers, {"eu-north1", "us-central1"})
-    queue.record_region_refusal("eu-north1", "H100")
-    chosen = queue.wait_for_price("H100", "run", deadline_at=time.time() + 100)
-    assert chosen.region == "us-central1"
-
-
-def test_a_refused_region_is_deprioritized_never_excluded_and_recovers(monkeypatch):
-    offers = [Offer("H100", 1, 0.99, "eu-north1")]
-    _queue(monkeypatch, offers, {"eu-north1"})
-    queue.record_region_refusal("eu-north1", "H100")
-    # the only affordable offer is still taken: a refusal must not stall the queue.
+    offer_failures.record("run", "eu-north1", "H100")
+    # one failure: the cheapest pair is retried once, in price order.
     assert queue.wait_for_price("H100", "run", deadline_at=time.time() + 100).region == "eu-north1"
-    # once the cooldown passes, the cheaper refused region wins again.
-    offers.append(Offer("H100", 1, 1.10, "us-central1"))
+    offer_failures.record("run", "eu-north1", "H100")
+    assert (
+        queue.wait_for_price("H100", "run", deadline_at=time.time() + 100).region == "us-central1"
+    )
+    # other runs keep their own counts.
+    assert (
+        queue.wait_for_price("H100", "other", deadline_at=time.time() + 100).region == "eu-north1"
+    )
+
+
+def test_no_spot_capacity_fails_once_every_affordable_pair_failed_twice(monkeypatch):
+    from flash.providers.core.base import SpotCapacityExhaustedError
+    from flash.providers.nebius import offer_failures
+
+    offers = [Offer("H100", 1, 0.99, "eu-north1"), Offer("H200", 1, 1.20, "us-central1")]
     _queue(monkeypatch, offers, {"eu-north1", "us-central1"})
-    queue._refusals[("eu-north1", "H100")] -= queue.REFUSAL_COOLDOWN_S + 1
-    assert queue.wait_for_price("H100", "run", deadline_at=time.time() + 100).region == "eu-north1"
+    for _ in range(2):
+        offer_failures.record("run", "eu-north1", "H100")
+        offer_failures.record("run", "us-central1", "H200")
+    with pytest.raises(SpotCapacityExhaustedError, match="No Spot capacity") as raised:
+        queue.wait_for_price(("H100", "H200"), "run", deadline_at=time.time() + 100)
+    assert "H100 in eu-north1" in str(raised.value)
+    assert "H200 in us-central1" in str(raised.value)
 
 
 def test_vms_stay_visible_after_their_region_leaves_the_config(monkeypatch, fake):
