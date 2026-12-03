@@ -142,7 +142,9 @@ def poll(handle, spec, *, log=None, deadline_at=None):
         # A region short on a class keeps reclaiming it: retry the pair once, then move on.
         from flash.providers.nebius import offer_failures
 
-        failures = offer_failures.record(spec.run_id, h.region, h.gpu)
+        failures = offer_failures.record(
+            spec.run_id, h.region, h.gpu, vm_uptime_s=time.time() - h.started_ts
+        )
         if log is not None and failures:
             print(offer_failures.log_line(h.region, h.gpu, failures, what), file=log, flush=True)
     return result

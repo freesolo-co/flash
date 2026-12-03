@@ -4,13 +4,17 @@ Nebius preempts Spot VMs when it needs the hardware back, and a region short on 
 reclaiming it or refusing creates (2026-12-03: eu-north1 H100s were preempted 2.5-5.5 minutes after
 each create, so no attempt ever trained). The queue always prefers the same cheapest pair, so without
 a limit a run went straight back to it. Each pair now gets one retry: after ``MAX_TRIES`` failures
-(a preemption, a VM that never booted, or a create refused for quota or capacity) it is ruled out
-for the rest of the run and the queue takes the next pair. When every affordable pair is ruled out
-the run fails for lack of Spot capacity.
+(a preemption, a VM that never booted, or a create refused for quota or capacity) the run skips it
+and takes the next pair.
+
+When every affordable pair has failed twice the run keeps waiting: ``CYCLE_PAUSE_S`` after its last
+failure its counts are cleared and it starts a new round from the first pair. Only after
+``NO_CAPACITY_TIMEOUT_S`` of running out of pairs does it fail for lack of Spot capacity. A VM that
+stays up for ``CAPACITY_PROVEN_S`` had real capacity, so it restarts that clock.
 
 State lives beside the queue board under ``RUNS_DIR/.spot-queue`` (never a top-level ``*.json``,
 which the run scanners would read as a run record), guarded by the board's lock. A failure to read
-or write it only loses the count; it never disturbs the queue itself.
+or write it only loses the counts; it never disturbs the queue itself.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ import json
 import os
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 try:
@@ -29,6 +34,12 @@ except ImportError:  # pragma: no cover - non-POSIX dev machines skip cross-proc
 
 # The first try plus one retry.
 MAX_TRIES = 2
+# After every affordable pair failed twice, wait this long after the last failure, then start over.
+CYCLE_PAUSE_S = 5 * 60.0
+# Give up after this long without capacity, counted from when the run first ran out of pairs.
+NO_CAPACITY_TIMEOUT_S = 8 * 3600.0
+# A VM up this long had real capacity: the no-capacity clock starts over.
+CAPACITY_PROVEN_S = 30 * 60.0
 # Runs end long before this; older entries belong to finished runs.
 KEEP_S = 14 * 24 * 3600.0
 
@@ -39,31 +50,53 @@ def _path() -> Path:
     return Path(state.RUNS_DIR) / ".spot-queue" / "offer_failures.json"
 
 
-def _valid(entry) -> bool:
+def _number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _valid_pair(entry) -> bool:
     return (
         isinstance(entry, list)
         and len(entry) == 4
         and isinstance(entry[0], str)
         and isinstance(entry[1], str)
         and type(entry[2]) is int
-        and isinstance(entry[3], (int, float))
-        and not isinstance(entry[3], bool)
+        and _number(entry[3])
     )
 
 
-def _load(path: Path) -> dict[str, list[list]]:
-    """``{run_id: [[region, gpu, failures, last_failed_at], ...]}``."""
+def _run(raw) -> dict:
+    """One run's record: ``{"pairs": [[region, gpu, failures, last_failed_at]], "since": ts}``.
+
+    ``since`` is when the run first ran out of affordable pairs (None while it has some left). A
+    bare list is the 1.5.4 format, which had pairs only.
+    """
+    if isinstance(raw, list):
+        raw = {"pairs": raw}
+    if not isinstance(raw, dict):
+        return {"pairs": [], "since": None}
+    pairs = raw.get("pairs")
+    since = raw.get("since")
+    return {
+        "pairs": [entry for entry in pairs if _valid_pair(entry)]
+        if isinstance(pairs, list)
+        else [],
+        "since": since if _number(since) else None,
+    }
+
+
+def _load(path: Path) -> dict[str, dict]:
     try:
         raw = json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
     if not isinstance(raw, dict):
         return {}
-    return {
-        run_id: [entry for entry in entries if _valid(entry)]
-        for run_id, entries in raw.items()
-        if isinstance(run_id, str) and isinstance(entries, list)
-    }
+    return {run_id: _run(entry) for run_id, entry in raw.items() if isinstance(run_id, str)}
+
+
+def _last_activity(run: dict) -> float:
+    return max([entry[3] for entry in run["pairs"]] + [run["since"] or 0.0])
 
 
 @contextlib.contextmanager
@@ -78,9 +111,9 @@ def _locked():
             yield data
             now = time.time()
             data = {
-                run_id: kept
-                for run_id, entries in data.items()
-                if (kept := [entry for entry in entries if now - entry[3] <= KEEP_S])
+                run_id: run
+                for run_id, run in data.items()
+                if (run["pairs"] or run["since"]) and now - _last_activity(run) <= KEEP_S
             }
             fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".offer_failures.")
             try:
@@ -95,29 +128,62 @@ def _locked():
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def record(run_id: str, region: str, gpu: str) -> int:
-    """Count one failure of ``region`` x ``gpu`` for ``run_id``; return its failures so far."""
+def record(run_id: str, region: str, gpu: str, *, vm_uptime_s: float = 0.0) -> int:
+    """Count one failure of ``region`` x ``gpu`` for ``run_id``; return its failures so far.
+
+    A VM that was up for ``CAPACITY_PROVEN_S`` had real capacity, so the run's no-capacity clock
+    starts over.
+    """
     with contextlib.suppress(Exception), _locked() as data:
-        entries = data.setdefault(run_id, [])
-        for entry in entries:
+        run = data.setdefault(run_id, {"pairs": [], "since": None})
+        if vm_uptime_s >= CAPACITY_PROVEN_S:
+            run["since"] = None
+        for entry in run["pairs"]:
             if entry[0] == region and entry[1] == gpu:
                 entry[2] += 1
                 entry[3] = time.time()
                 return entry[2]
-        entries.append([region, gpu, 1, time.time()])
+        run["pairs"].append([region, gpu, 1, time.time()])
         return 1
     return 0
 
 
 def ruled_out(run_id: str) -> frozenset[tuple[str, str]]:
-    """The ``(region, gpu)`` pairs that failed ``run_id`` ``MAX_TRIES`` times."""
+    """The ``(region, gpu)`` pairs that failed ``run_id`` ``MAX_TRIES`` times this round."""
     with contextlib.suppress(Exception):
-        return frozenset(
-            (entry[0], entry[1])
-            for entry in _load(_path()).get(run_id, [])
-            if entry[2] >= MAX_TRIES
-        )
+        run = _load(_path()).get(run_id)
+        if run is not None:
+            return frozenset(
+                (entry[0], entry[1]) for entry in run["pairs"] if entry[2] >= MAX_TRIES
+            )
     return frozenset()
+
+
+@dataclass(frozen=True)
+class OutOfPairs:
+    """What a run that has ruled out every affordable pair does next."""
+
+    action: str  # "wait" (pause before the next round), "retry" (counts cleared) or "give_up"
+    since: float  # when the run first ran out of pairs
+    retry_in_s: float = 0.0
+
+
+def out_of_pairs(run_id: str) -> OutOfPairs:
+    """Note that every affordable pair failed ``run_id`` twice, and decide what it does next."""
+    now = time.time()
+    with _locked() as data:
+        run = data.setdefault(run_id, {"pairs": [], "since": None})
+        if run["since"] is None:
+            run["since"] = now
+        since = run["since"]
+        if now - since >= NO_CAPACITY_TIMEOUT_S:
+            return OutOfPairs("give_up", since)
+        last_failure = max((entry[3] for entry in run["pairs"]), default=since)
+        wait = last_failure + CYCLE_PAUSE_S - now
+        if wait > 0:
+            return OutOfPairs("wait", since, wait)
+        run["pairs"] = []
+        return OutOfPairs("retry", since)
 
 
 def log_line(region: str, gpu: str, failures: int, what: str) -> str:

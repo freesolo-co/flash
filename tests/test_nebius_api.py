@@ -552,7 +552,7 @@ def test_a_pair_is_retried_once_then_the_run_moves_on(monkeypatch):
     )
 
 
-def test_no_spot_capacity_fails_once_every_affordable_pair_failed_twice(monkeypatch):
+def test_out_of_pairs_waits_then_gives_up_after_the_no_capacity_timeout(monkeypatch):
     from flash.providers.core.base import SpotCapacityExhaustedError
     from flash.providers.nebius import offer_failures
 
@@ -561,10 +561,31 @@ def test_no_spot_capacity_fails_once_every_affordable_pair_failed_twice(monkeypa
     for _ in range(2):
         offer_failures.record("run", "eu-north1", "H100")
         offer_failures.record("run", "us-central1", "H200")
+    # inside the window the run keeps waiting for the next round instead of failing.
+    with pytest.raises(TimeoutError):
+        queue.wait_for_price(("H100", "H200"), "run", deadline_at=time.time() + 0.5)
+    since = offer_failures._load(offer_failures._path())["run"]["since"]
+    assert since is not None
+    # after the timeout without capacity it gives up, naming what it tried.
+    monkeypatch.setattr(offer_failures, "NO_CAPACITY_TIMEOUT_S", 0.0)
     with pytest.raises(SpotCapacityExhaustedError, match="No Spot capacity") as raised:
         queue.wait_for_price(("H100", "H200"), "run", deadline_at=time.time() + 100)
     assert "H100 in eu-north1" in str(raised.value)
     assert "H200 in us-central1" in str(raised.value)
+
+
+def test_cycling_queue_reason_says_when_it_retries_and_gives_up():
+    from flash.providers.nebius import offer_failures, queue_board
+
+    reason, detail = queue._queue_reason(
+        False,
+        False,
+        None,
+        cycling=offer_failures.OutOfPairs("wait", time.time() - 3600, retry_in_s=240),
+    )
+    assert reason == queue_board.REASON_CYCLING
+    assert "again in 4 min" in detail
+    assert "7.0 more hours" in detail
 
 
 def test_vms_stay_visible_after_their_region_leaves_the_config(monkeypatch, fake):
