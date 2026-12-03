@@ -623,6 +623,46 @@ def test_permission_refusal_names_the_account(monkeypatch, fake):
     assert "operator must fix the provider account" in errors[0]
 
 
+@pytest.mark.parametrize("state", ["ERROR", "STOPPED", "DELETING"])
+def test_a_refused_create_that_leaves_a_dead_vm_record_requeues(monkeypatch, fake, state):
+    """2026-12-03: Nebius refused every eu-north1 create for its public IPv4 quota but kept an
+    ERROR record of the VM; Flash failed 37 runs as unreconciled instead of requeuing them."""
+    from flash.providers.nebius import offer_failures
+
+    fake.create_error = client.NebiusApiError(code="ResourceExhausted")
+    fake.late_vm = owned_vm(id="computeinstance-dead", name="flash-test-a0", state=state)
+    with pytest.raises(CapacityUnavailableError, match="ResourceExhausted") as raised:
+        launch(monkeypatch)
+    assert raised.value.definitive is not False
+    assert fake.deleted == ["computeinstance-dead"]
+    # counted like any refusal: one retry, then the run moves on.
+    fake.late_vm = owned_vm(id="computeinstance-dead2", name="flash-test-a0", state=state)
+    with pytest.raises(CapacityUnavailableError):
+        launch(monkeypatch)
+    assert offer_failures.ruled_out("test") == {("eu-north1", "H200")}
+
+
+def test_a_refused_create_still_requeues_when_the_dead_record_cannot_be_deleted(monkeypatch, fake):
+    fake.create_error = client.NebiusApiError(code="ResourceExhausted")
+    fake.late_vm = owned_vm(id="computeinstance-dead", name="flash-test-a0", state="ERROR")
+
+    def refuse_delete(instance_id):
+        raise client.NebiusApiError("Nebius deletion is not confirmed")
+
+    monkeypatch.setattr(api, "terminate", refuse_delete)
+    with pytest.raises(CapacityUnavailableError, match="ResourceExhausted"):
+        launch(monkeypatch)
+
+
+def test_a_dead_vm_after_an_ambiguous_create_is_still_unreconciled(monkeypatch, fake):
+    """Only a definitive refusal proves nothing ran; a timeout with a dead VM stays terminal."""
+    fake.create_error = client.NebiusApiError("timed out")
+    fake.late_vm = owned_vm(id="computeinstance-dead", name="flash-test-a0", state="ERROR")
+    with pytest.raises(UnreconciledCreateError, match="not adoptable"):
+        launch(monkeypatch)
+    assert fake.deleted == []
+
+
 def test_an_ambiguous_create_adopts_a_vm_that_appears_late(monkeypatch, fake):
     fake.create_error = client.NebiusApiError("timed out")
     fake.late_vm = owned_vm(id="computeinstance-late", name="flash-test-a0", state="STARTING")
