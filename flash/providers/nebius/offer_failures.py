@@ -4,8 +4,9 @@ Nebius preempts Spot VMs when it needs the hardware back, and a region short on 
 reclaiming it or refusing creates (2026-12-03: eu-north1 H100s were preempted 2.5-5.5 minutes after
 each create, so no attempt ever trained). The queue always prefers the same cheapest pair, so without
 a limit a run went straight back to it. Each pair now gets one retry: after ``MAX_TRIES`` failures
-(a preemption, a VM that never booted, or a create refused for quota or capacity) the run skips it
-and takes the next pair.
+(a preemption or a VM that never booted) the run skips it and takes the next pair. A create refused
+for quota or for the account is ruled out at once: with several accounts the run goes straight on
+to the same class in the next account, then to the next class.
 
 When every affordable pair has failed twice the run keeps waiting: ``CYCLE_PAUSE_S`` after its last
 failure its counts are cleared and it starts a new round from the first pair. Only after
@@ -128,11 +129,14 @@ def _locked():
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def record(run_id: str, region: str, gpu: str, *, vm_uptime_s: float = 0.0) -> int:
+def record(
+    run_id: str, region: str, gpu: str, *, vm_uptime_s: float = 0.0, rule_out: bool = False
+) -> int:
     """Count one failure of ``region`` x ``gpu`` for ``run_id``; return its failures so far.
 
     A VM that was up for ``CAPACITY_PROVEN_S`` had real capacity, so the run's no-capacity clock
-    starts over.
+    starts over. ``rule_out`` skips the retry: a create refused for one account's quota or
+    permissions will be refused again, so the run moves straight on to the next account.
     """
     with contextlib.suppress(Exception), _locked() as data:
         run = data.setdefault(run_id, {"pairs": [], "since": None})
@@ -140,11 +144,12 @@ def record(run_id: str, region: str, gpu: str, *, vm_uptime_s: float = 0.0) -> i
             run["since"] = None
         for entry in run["pairs"]:
             if entry[0] == region and entry[1] == gpu:
-                entry[2] += 1
+                entry[2] = max(entry[2] + 1, MAX_TRIES if rule_out else 0)
                 entry[3] = time.time()
                 return entry[2]
-        run["pairs"].append([region, gpu, 1, time.time()])
-        return 1
+        count = MAX_TRIES if rule_out else 1
+        run["pairs"].append([region, gpu, count, time.time()])
+        return count
     return 0
 
 

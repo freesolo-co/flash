@@ -48,8 +48,11 @@ plane:
 
   Each `profile` must be a `nebius` CLI profile on the control-plane host, authenticated as
   that account (`nebius profile create <profile>`). Every account and region is its own site
-  (`main/eu-north1`, `second/eu-north1`): the queue takes the cheapest job across all of them,
-  each with its own slot count and retry budget. VMs are created, polled and deleted under the
+  (`main/eu-north1`, `second/eu-north1`) with its own slot count and retry budget. The queue
+  takes GPU classes in order of estimated job cost and, within a class, accounts in the order
+  listed: H100 on the first account, H100 on the second, then H200 on the first, and so on. A
+  create refused for quota or for the account rules that site and class out for the run at once,
+  so the next attempt moves straight on. VMs are created, polled and deleted under the
   account that owns them. The first account is the run-level owner; keep it first when adding
   accounts so live runs stay recognized.
 

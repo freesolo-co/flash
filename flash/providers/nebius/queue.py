@@ -101,13 +101,48 @@ def _offer_key(offer, cost_of):
     return (0, cost, priority(offer.gpu), offer.region)
 
 
+def _account_rank(region):
+    """The position of the account that owns site ``region`` (config order; unknown sites last)."""
+    from flash.providers.nebius.config import accounts, regions
+
+    try:
+        order = list(accounts())
+        site = regions().get(region)
+    except Exception:
+        return 0
+    if site is not None and site.account in order:
+        return order.index(site.account)
+    return len(order)
+
+
+def best_offer(offers, cost_of=None):
+    """The offer to create next: the cheapest class for the job, then the first account, then cost.
+
+    Classes rank on their best estimated job cost. Within a class every account is tried in config
+    order before the next class (H100 on account 1, H100 on account 2, then H200 on account 1, ...),
+    and within an account the cheapest region wins. A pair that refused this run for quota is
+    already ruled out (``offer_failures``), so the next call moves on to the following account.
+    """
+    keys = {id(offer): _offer_key(offer, cost_of) for offer in offers}
+    class_best = {}
+    for offer in offers:
+        key = keys[id(offer)]
+        if offer.gpu not in class_best or key < class_best[offer.gpu]:
+            class_best[offer.gpu] = key
+    return min(
+        offers,
+        key=lambda offer: (class_best[offer.gpu], _account_rank(offer.region), keys[id(offer)]),
+    )
+
+
 def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None, cost_of=None):
     """Wait for any fitting class below its cap in a region with a free slot; never spend meanwhile.
 
     ``gpu`` is one class or a tuple of interchangeable classes (``pricing.interchangeable``). The
-    run takes whichever comes up first; when several qualify at once, the lowest estimated job cost
-    (``cost_of(offer)``: dollars per step at the live price) wins, then priority order. Without
-    ``cost_of``, or for an offer it cannot price, the live $/hr is used instead.
+    run takes whichever comes up first; when several qualify at once, the class with the lowest
+    estimated job cost (``cost_of(offer)``: dollars per step at the live price) wins, and within it
+    the first account in config order (``best_offer``). Without ``cost_of``, or for an offer it
+    cannot price, the live $/hr is used instead.
     While it waits, status and log say why, where the run stands among Flash's queued Spot runs,
     and a rough ETA when recent allocations support one.
     """
@@ -173,8 +208,8 @@ def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None, cost_of=N
                     queue_board.leave(run_id, allocated=False)
                     raise _RunCancelled(f"run {run_id} went terminal while queued")
                 # the cheapest job, whatever the class: live price x estimated step time (a B200 that
-                # is 4x faster at 2x the price wins); class priority only breaks a tie.
-                return min(offers, key=lambda offer: _offer_key(offer, cost_of))
+                # is 4x faster at 2x the price wins); within a class, accounts in config order.
+                return best_offer(offers, cost_of)
         except (CapacityLookupError, NebiusApiError, TimeoutError):
             lookup_failed = True
         view = queue_board.join(run_id, gpus)
