@@ -10,13 +10,15 @@ def preemptible_in_use(region, *, deadline_at=None) -> int:
     `compute.instance.preemptible.count` covers every preemptible VM in the project (stopped ones
     included), not only Flash's, so do not filter by the flash-owner label.
     """
+    site = regions()[region]
     rows = items(
         "compute",
         "instance",
         "list",
         "--parent-id",
-        regions()[region].project_id,
+        site.project_id,
         deadline_at=deadline_at,
+        profile=site.profile,
     )
     return sum(
         1

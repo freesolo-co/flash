@@ -355,7 +355,7 @@ def _private_spot_region_state(monkeypatch):
     """Per-test tenant project cache; never shared between tests."""
     from flash.providers.nebius import api
 
-    monkeypatch.setattr(api, "_tenant_projects", (0.0, ()))
+    monkeypatch.setattr(api, "_tenant_projects", {})
 
 
 @pytest.fixture(autouse=True)

@@ -22,7 +22,7 @@ class Offer:
     gpu: str
     count: int
     hourly_usd: float  # per GPU, like Candidate.hourly_usd
-    region: str
+    region: str  # the site key: the region, or "<account>/<region>" with several accounts
 
 
 def affordable_offers(*, deadline_at=None) -> list[Offer]:
@@ -45,9 +45,13 @@ def affordable_offers(*, deadline_at=None) -> list[Offer]:
                     raise ValueError("stale spot prices")
                 for item in data["items"]:
                     region = item["region"]
-                    if region not in configured:
-                        continue
+                    # every account configured in this Nebius region is its own site
+                    sites = [
+                        key for key, site in configured.items() if site.nebius_region == region
+                    ]
                     for gpu, shape in SPOT_GPUS.items():
+                        if not sites:
+                            break
                         if item["computeInstance"]["platform"] != shape.platform_in(region):
                             continue
                         price = item["price"]
@@ -55,7 +59,8 @@ def affordable_offers(*, deadline_at=None) -> list[Offer]:
                             gpu, price["value"], currency=price["currency"], unit=price["unitTitle"]
                         ):
                             offers.extend(
-                                Offer(gpu, count, float(price["value"]), region)
+                                Offer(gpu, count, float(price["value"]), site)
+                                for site in sites
                                 for count in shape.counts
                             )
                 token = data.get("nextPageToken", "")
