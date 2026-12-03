@@ -87,7 +87,7 @@ class FakeNebius:
         self.create_error = None
         self.late_vm = None  # added to its project after a failed create (a late materialization)
 
-    def __call__(self, *args, body=None, deadline_at=None):
+    def __call__(self, *args, body=None, deadline_at=None, timeout_s=60):
         self.calls.append(args)
         if args[:4] == ("iam", "v2", "project", "list"):
             return {"items": [{"metadata": {"id": project}} for project in self.instances]}
@@ -469,6 +469,41 @@ def test_a_stopped_vm_under_the_attempt_name_is_never_adopted(monkeypatch, fake)
     fake.instances[project].append(owned_vm(name="flash-test-a0", state="STOPPED"))
     with pytest.raises(UnreconciledCreateError):
         launch(monkeypatch)
+
+
+def test_a_just_created_vm_nebius_still_reports_stopped_is_adopted(monkeypatch, fake):
+    """2026-12-03: Nebius lists a new VM as STOPPED (reconciling) before STARTING; an ambiguous
+    create that found it there failed the run as unreconciled and deleted the VM."""
+    fake.create_error = client.NebiusApiError("timed out")
+    fake.late_vm = owned_vm(id="computeinstance-late", name="flash-test-a0", state="STOPPED")
+    fake.late_vm["status"]["reconciling"] = True
+    assert launch(monkeypatch) == "computeinstance-late"
+    assert api.get_instance("computeinstance-late")["status"] == "stopping"
+    fake.late_vm["status"]["state"] = "STARTING"
+    assert api.get_instance("computeinstance-late")["status"] == "starting"
+
+
+def test_a_vm_of_another_launch_under_the_attempt_name_is_never_adopted(monkeypatch, fake):
+    project = REGIONS["eu-north1"]["project_id"]
+    fake.instances[project].append(
+        owned_vm(name="flash-test-a0", labels={**labels(), "flash-spec": "other"})
+    )
+    with pytest.raises(UnreconciledCreateError, match="another launch"):
+        launch(monkeypatch)
+
+
+def test_create_gets_a_longer_cli_budget_than_reads(monkeypatch, fake):
+    budgets = {}
+
+    def record(*args, **kwargs):
+        budgets[args[:3]] = kwargs.get("timeout_s", 60)
+        return fake(*args, **kwargs)
+
+    monkeypatch.setattr(api, "call", record)
+    monkeypatch.setattr(client, "call", record)
+    launch(monkeypatch)
+    assert budgets[("compute", "instance", "create")] == api.CREATE_TIMEOUT_S > 60
+    assert budgets[("compute", "instance", "list")] == 60
 
 
 def test_earlier_attempt_vms_are_deleted_before_a_new_create(monkeypatch, fake):

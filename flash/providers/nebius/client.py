@@ -53,8 +53,8 @@ def _status_code(stderr: bytes) -> str:
     return ""
 
 
-def call(*args, body=None, deadline_at=None):
-    budget = min(60, deadline_at - time.time()) if deadline_at is not None else 60
+def call(*args, body=None, deadline_at=None, timeout_s=60):
+    budget = min(timeout_s, deadline_at - time.time()) if deadline_at is not None else timeout_s
     if budget <= 0:
         raise TimeoutError("Nebius operation exceeded run deadline")
     command = [

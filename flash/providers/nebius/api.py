@@ -19,6 +19,8 @@ CUSTOM_SESSION_PORT = 8000
 CREATE_RECHECK_SECONDS = 10
 _INSTANCE_ID = re.compile(r"computeinstance-[A-Za-z0-9_-]+")
 # Nebius states past which a VM no longer runs the worker. A preempted VM stops (on_preemption STOP).
+# A create waits for Nebius to provision the boot disk and VM, which can exceed a minute.
+CREATE_TIMEOUT_S = 300
 _STOPPED = frozenset({"STOPPED", "DELETING", "ERROR"})
 
 
@@ -85,7 +87,16 @@ def _instance(instance_id, *, deadline_at=None):
 
 
 def _state(item):
-    return str((item.get("status") or {}).get("state", "")).upper()
+    """The VM's state; a STOPPED VM Nebius is still reconciling reads as in transit (STOPPING).
+
+    Nebius reports a VM it has just created as STOPPED (reconciling) for a few seconds before
+    STARTING, so a settled STOPPED is the only one that means the VM stopped (or was preempted).
+    """
+    status = item.get("status") or {}
+    state = str(status.get("state", "")).upper()
+    if state == "STOPPED" and status.get("reconciling"):
+        return "STOPPING"
+    return state
 
 
 def get_instance(instance_id, *, deadline_at=None):
@@ -265,9 +276,11 @@ def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, di
         if not matches:
             return None
         item = matches[0]
-        if item["metadata"].get("labels") != labels or _state(item) in _STOPPED:
+        if item["metadata"].get("labels") != labels:
+            raise UnreconciledCreateError("Nebius attempt name belongs to another launch")
+        if _state(item) in _STOPPED:
             raise UnreconciledCreateError(
-                "Nebius attempt name belongs to another or stopped launch"
+                f"Nebius attempt VM is {_state(item).lower()}, not adoptable"
             )
         return item["metadata"]["id"]
 
@@ -327,7 +340,15 @@ def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, di
         },
     }
     try:
-        result = call("compute", "instance", "create", body=body, deadline_at=deadline_at)
+        # The CLI waits for the create operation; give it room so the outcome is rarely unknown.
+        result = call(
+            "compute",
+            "instance",
+            "create",
+            body=body,
+            deadline_at=deadline_at,
+            timeout_s=CREATE_TIMEOUT_S,
+        )
         instance_id = result["metadata"]["id"]
         if not isinstance(instance_id, str) or not _INSTANCE_ID.fullmatch(instance_id):
             raise ValueError("invalid instance identity")
