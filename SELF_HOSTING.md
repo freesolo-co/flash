@@ -31,6 +31,27 @@ plane:
   NVIDIA container toolkit, Python 3 and outbound registry/Azure access. Set
   `preemptible_vm_limit` to the region's `compute.instance.preemptible.count` quota so runs
   wait for a free slot instead of being refused.
+- `FLASH_NEBIUS_ACCOUNTS` (optional, replaces the two above): several Nebius accounts, each
+  with its own tenant, quotas and `nebius` CLI profile. Nebius counts preemptible-VM and GPU
+  quotas per tenant and region, so a second account adds its own slots in every region it
+  lists:
+
+  ```json
+  {
+    "main": {"profile": "flash-spot-main", "tenant_id": "tenant-...",
+             "regions": {"eu-north1": {"project_id": "...", "subnet_id": "...",
+                                       "image_id": "...", "preemptible_vm_limit": 10}}},
+    "second": {"profile": "flash-spot-2", "tenant_id": "tenant-...",
+               "regions": {"eu-north1": {"...": "..."}, "uk-south2": {"...": "..."}}}
+  }
+  ```
+
+  Each `profile` must be a `nebius` CLI profile on the control-plane host, authenticated as
+  that account (`nebius profile create <profile>`). Every account and region is its own site
+  (`main/eu-north1`, `second/eu-north1`): the queue takes the cheapest job across all of them,
+  each with its own slot count and retry budget. VMs are created, polled and deleted under the
+  account that owns them. The first account is the run-level owner; keep it first when adding
+  accounts so live runs stay recognized.
 
 Keep the existing worker image, Azure artifact and runtime-secret configuration. The Nebius
 profile stays on the control plane; workers receive only their runtime credentials. Use

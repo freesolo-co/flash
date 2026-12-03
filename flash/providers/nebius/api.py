@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from flash.providers.core.base import CapacityUnavailableError, UnreconciledCreateError
 from flash.providers.nebius.client import CAPACITY_CODES, NebiusApiError, call, items
-from flash.providers.nebius.config import regions, tenant_id
+from flash.providers.nebius.config import accounts, regions
 from flash.providers.nebius.pricing import SPOT_GPUS
 
 # A custom session's controller connects straight to the VM (TLS, pinned per attempt).
@@ -31,44 +31,64 @@ def _owned(item, run_id=None):
     return run_id is None or labels.get("flash-run") == run_id
 
 
-# How long the tenant's project list is reused before it is listed again.
+# How long each tenant's project list is reused before it is listed again.
 TENANT_PROJECTS_TTL_S = 300
-_tenant_projects = (0.0, ())  # (listed at, project ids)
+_tenant_projects = {}  # tenant id -> (listed at, project ids)
+# The CLI profile a listed VM was found under; terminate() deletes it as that account.
+PROFILE_KEY = "_flash_profile"
 
 
-def _projects(*, deadline_at=None):
-    """Every project to search for Flash VMs: the configured regions' and the rest of the tenant's.
+def _projects(account, *, deadline_at=None):
+    """Every project of ``account`` to search for Flash VMs: its configured regions' and the rest.
 
-    Ownership is the tenant, so a VM in a region since dropped from ``FLASH_NEBIUS_REGIONS`` must
-    stay visible to polls, deletes and the orphan sweep; otherwise it would read as gone and keep
+    Ownership is the tenant, so a VM in a region since dropped from the configuration must stay
+    visible to polls, deletes and the orphan sweep; otherwise it would read as gone and keep
     billing. A failed tenant listing raises (fail closed) rather than hiding VMs.
     """
-    global _tenant_projects
-    listed_at, listed = _tenant_projects
+    listed_at, listed = _tenant_projects.get(account.tenant_id, (0.0, ()))
     if not listed or time.time() - listed_at > TENANT_PROJECTS_TTL_S:
         ids = [
             (project.get("metadata") or {}).get("id")
             for project in items(
-                "iam", "v2", "project", "list", "--parent-id", tenant_id(), deadline_at=deadline_at
+                "iam",
+                "v2",
+                "project",
+                "list",
+                "--parent-id",
+                account.tenant_id,
+                deadline_at=deadline_at,
+                profile=account.profile,
             )
         ]
         if not all(isinstance(value, str) and value.startswith("project-") for value in ids):
             raise NebiusApiError("Nebius returned an invalid project list")
         listed = tuple(ids)
-        _tenant_projects = (time.time(), listed)
-    configured = [region.project_id for region in regions().values()]
+        _tenant_projects[account.tenant_id] = (time.time(), listed)
+    configured = [
+        region.project_id for region in regions().values() if region.account == account.name
+    ]
     return list(dict.fromkeys([*configured, *listed]))
 
 
 def _project_instances(*, deadline_at=None):
-    """Every VM in every project of the tenant (each region is its own Nebius project)."""
-    return [
-        item
-        for project in _projects(deadline_at=deadline_at)
-        for item in items(
-            "compute", "instance", "list", "--parent-id", project, deadline_at=deadline_at
-        )
-    ]
+    """Every VM in every project of every configured account (each region is its own project).
+
+    Each row carries the CLI profile it was listed under (``PROFILE_KEY``).
+    """
+    rows = []
+    for account in accounts().values():
+        for project in _projects(account, deadline_at=deadline_at):
+            listed = items(
+                "compute",
+                "instance",
+                "list",
+                "--parent-id",
+                project,
+                deadline_at=deadline_at,
+                profile=account.profile,
+            )
+            rows.extend({**item, PROFILE_KEY: account.profile} for item in listed)
+    return rows
 
 
 def list_instances(*, run_id=None, deadline_at=None):
@@ -137,12 +157,21 @@ def public_ip(instance_id, *, deadline_at=None):
 
 def terminate(instance_id):
     deadline = time.time() + 180
-    if _instance(instance_id, deadline_at=deadline) is None:
+    item = _instance(instance_id, deadline_at=deadline)
+    if item is None:
         return
     # Deletion can outlast the synchronous CLI request. Reconcile the owned id
     # rather than treating the timeout as proof that deletion was rejected.
     with contextlib.suppress(NebiusApiError):
-        call("compute", "instance", "delete", "--id", instance_id, deadline_at=deadline)
+        call(
+            "compute",
+            "instance",
+            "delete",
+            "--id",
+            instance_id,
+            deadline_at=deadline,
+            profile=item.get(PROFILE_KEY, ""),
+        )
     while time.time() < deadline:
         if _instance(instance_id, deadline_at=deadline) is None:
             return
@@ -150,7 +179,7 @@ def terminate(instance_id):
     raise NebiusApiError("Nebius deletion is not confirmed")
 
 
-def pricing_policy(gpu, project, *, region, deadline_at):
+def pricing_policy(gpu, project, *, region, deadline_at, profile=""):
     """Reconcile a deterministic immutable Spot pricing policy; never silently raise the cap."""
     shape = SPOT_GPUS[gpu]
     platform = shape.platform_in(region)
@@ -161,7 +190,13 @@ def pricing_policy(gpu, project, *, region, deadline_at):
 
     def find():
         for policy in items(
-            "billing", "pricing-policy", "list", "--parent-id", project, deadline_at=deadline_at
+            "billing",
+            "pricing-policy",
+            "list",
+            "--parent-id",
+            project,
+            deadline_at=deadline_at,
+            profile=profile,
         ):
             if policy["metadata"].get("name") == name:
                 spec = policy["spec"]
@@ -191,6 +226,7 @@ def pricing_policy(gpu, project, *, region, deadline_at):
             "--pricing-max-price-v1-max-price",
             str(shape.keep_running_usd),
             deadline_at=deadline_at,
+            profile=profile,
         )
         return result["metadata"]["id"]
     except (NebiusApiError, KeyError, TypeError):
@@ -363,7 +399,11 @@ def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, di
             ) from None
     try:
         policy_id = pricing_policy(
-            gpu, config.project_id, region=offer.region, deadline_at=deadline_at
+            gpu,
+            config.project_id,
+            region=config.nebius_region,
+            deadline_at=deadline_at,
+            profile=config.profile,
         )
     except (NebiusApiError, TimeoutError):
         # nothing was created yet: wait in the queue rather than fail the run.
@@ -376,7 +416,7 @@ def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, di
         name=name,
         labels=labels,
         config=config,
-        platform=shape.platform_in(offer.region),
+        platform=shape.platform_in(config.nebius_region),
         preset=shape.preset(gpu_count),
         disk_gb=disk_gb,
         policy_id=policy_id,
@@ -392,6 +432,7 @@ def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, di
             body=body,
             deadline_at=deadline_at,
             timeout_s=CREATE_TIMEOUT_S,
+            profile=config.profile,
         )
         instance_id = result["metadata"]["id"]
         if not isinstance(instance_id, str) or not _INSTANCE_ID.fullmatch(instance_id):

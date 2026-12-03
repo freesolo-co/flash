@@ -82,13 +82,15 @@ class FakeNebius:
         self.instances = {region["project_id"]: [] for region in REGIONS.values()}
         self.policies = {region["project_id"]: [] for region in REGIONS.values()}
         self.calls = []
+        self.profiles = []
         self.created = []
         self.deleted = []
         self.create_error = None
         self.late_vm = None  # added to its project after a failed create (a late materialization)
 
-    def __call__(self, *args, body=None, deadline_at=None, timeout_s=60):
+    def __call__(self, *args, body=None, deadline_at=None, timeout_s=60, profile=""):
         self.calls.append(args)
+        self.profiles.append(profile)
         if args[:4] == ("iam", "v2", "project", "list"):
             return {"items": [{"metadata": {"id": project}} for project in self.instances]}
         if args[:3] == ("compute", "instance", "list"):
