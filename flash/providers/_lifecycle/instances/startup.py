@@ -86,7 +86,7 @@ def _attempt_already_training(run_id: str, attempt: int) -> bool:
 def persisted_worker_start(run_id: str, attempt: int) -> float | None:
     """When an earlier poll of this attempt first saw its VM running, from ``status.startup``.
 
-    Mithril reports no instance start time, so without this a reattached poll dates "running" from
+    Spot VMs report no worker start time, so without this a reattached poll dates "running" from
     the launch and charges the whole provider boot against the worker's setup windows.
     """
     try:

@@ -1,0 +1,344 @@
+"""Own one preemptible Nebius VM per attempt, reconciled by name and labels across regions."""
+
+import contextlib
+import hashlib
+import ipaddress
+import json
+import re
+import time
+from decimal import Decimal
+
+from flash.providers.core.base import CapacityUnavailableError, UnreconciledCreateError
+from flash.providers.nebius.client import CAPACITY_CODES, NebiusApiError, call, items
+from flash.providers.nebius.config import regions
+from flash.providers.nebius.pricing import SPOT_GPUS
+
+# A custom session's controller connects straight to the VM (TLS, pinned per attempt).
+CUSTOM_SESSION_PORT = 8000
+# After an ambiguous create failure, how long to wait before listing the attempt's VM again.
+CREATE_RECHECK_SECONDS = 10
+_INSTANCE_ID = re.compile(r"computeinstance-[A-Za-z0-9_-]+")
+# Nebius states past which a VM no longer runs the worker. A preempted VM stops (on_preemption STOP).
+_STOPPED = frozenset({"STOPPED", "DELETING", "ERROR"})
+
+
+def _owned(item, run_id=None):
+    labels = (item.get("metadata") or {}).get("labels") or {}
+    if labels.get("flash-owner") != "flash-training":
+        return False
+    return run_id is None or labels.get("flash-run") == run_id
+
+
+def _project_instances(*, deadline_at=None):
+    """Every VM in every configured region's project (each region is its own Nebius project)."""
+    return [
+        item
+        for region in regions().values()
+        for item in items(
+            "compute",
+            "instance",
+            "list",
+            "--parent-id",
+            region.project_id,
+            deadline_at=deadline_at,
+        )
+    ]
+
+
+def list_instances(*, run_id=None, deadline_at=None):
+    """Flash's VMs in the project (``run_id`` keeps only that run's), for reconciliation."""
+    return [item for item in _project_instances(deadline_at=deadline_at) if _owned(item, run_id)]
+
+
+def _instance(instance_id, *, deadline_at=None):
+    if not isinstance(instance_id, str) or not _INSTANCE_ID.fullmatch(instance_id):
+        raise ValueError("invalid Nebius instance id")
+    # Listing within our project also avoids trusting an id from a different account.
+    for item in list_instances(deadline_at=deadline_at):
+        if item["metadata"]["id"] == instance_id:
+            return item
+    return None
+
+
+def _state(item):
+    return str((item.get("status") or {}).get("state", "")).upper()
+
+
+def get_instance(instance_id, *, deadline_at=None):
+    item = _instance(instance_id, deadline_at=deadline_at)
+    if item is None:
+        return None
+    state = _state(item)
+    if state == "RUNNING":
+        status = "running"
+    elif state in {"STOPPED", "DELETING"}:
+        status = "stopped"
+    elif state == "ERROR":
+        status = "error"
+    elif state == "STOPPING":
+        status = "stopping"
+    else:
+        status = "starting"
+    return {"id": instance_id, "status": status}
+
+
+def public_ip(instance_id, *, deadline_at=None):
+    """The VM's global IPv4 address, or None while it is not assigned yet."""
+    item = _instance(instance_id, deadline_at=deadline_at)
+    if item is None:
+        return None
+    for interface in (item.get("status") or {}).get("network_interfaces") or []:
+        raw = ((interface or {}).get("public_ip_address") or {}).get("address")
+        if not isinstance(raw, str) or not raw:
+            continue
+        try:
+            address = ipaddress.ip_address(raw.split("/", 1)[0])
+        except ValueError:
+            continue
+        if address.version == 4 and address.is_global:
+            return str(address)
+    return None
+
+
+def terminate(instance_id):
+    deadline = time.time() + 180
+    if _instance(instance_id, deadline_at=deadline) is None:
+        return
+    # Deletion can outlast the synchronous CLI request. Reconcile the owned id
+    # rather than treating the timeout as proof that deletion was rejected.
+    with contextlib.suppress(NebiusApiError):
+        call("compute", "instance", "delete", "--id", instance_id, deadline_at=deadline)
+    while time.time() < deadline:
+        if _instance(instance_id, deadline_at=deadline) is None:
+            return
+        time.sleep(min(2, max(0, deadline - time.time())))
+    raise NebiusApiError("Nebius deletion is not confirmed")
+
+
+def pricing_policy(gpu, project, *, deadline_at):
+    """Reconcile a deterministic immutable Spot pricing policy; never silently raise the cap."""
+    shape = SPOT_GPUS[gpu]
+    name = (
+        "flashspot"
+        + hashlib.sha256(f"{shape.platform}:{shape.keep_running_usd}".encode()).hexdigest()[:20]
+    )
+
+    def find():
+        for policy in items(
+            "billing", "pricing-policy", "list", "--parent-id", project, deadline_at=deadline_at
+        ):
+            if policy["metadata"].get("name") == name:
+                spec = policy["spec"]
+                if (
+                    spec["compute_instance_spec"]["v1"]["platform"] != shape.platform
+                    or Decimal(str(spec["pricing"]["max_price_v1"]["max_price"]))
+                    != shape.keep_running_usd
+                ):
+                    raise NebiusApiError("Nebius Spot policy differs from Flash's fixed cap")
+                return policy["metadata"]["id"]
+        return None
+
+    existing = find()
+    if existing:
+        return existing
+    try:
+        result = call(
+            "billing",
+            "pricing-policy",
+            "create",
+            "--parent-id",
+            project,
+            "--name",
+            name,
+            "--compute-instance-spec-v1-platform",
+            shape.platform,
+            "--pricing-max-price-v1-max-price",
+            str(shape.keep_running_usd),
+            deadline_at=deadline_at,
+        )
+        return result["metadata"]["id"]
+    except (NebiusApiError, KeyError, TypeError):
+        existing = find()
+        if existing:
+            return existing
+        raise NebiusApiError("Nebius Spot pricing policy could not be created") from None
+
+
+def _cancel_earlier_attempts(run_id, attempt, *, deadline_at):
+    """Delete this run's VMs from earlier attempts before creating a new one.
+
+    An ambiguous create (timeout, transport failure) requeues under a new attempt name, and Nebius
+    can still create the old attempt's VM afterwards. The orphan sweep skips active runs, so remove
+    any such VM here rather than let it bill beside the new attempt. Only one attempt of a run is
+    ever live, so an earlier attempt's VM is never one Flash is still supervising.
+    """
+    for item in list_instances(run_id=run_id, deadline_at=deadline_at):
+        raw = item["metadata"]["labels"].get("flash-attempt", "")
+        if raw.isdigit() and int(raw) < attempt:
+            terminate(item["metadata"]["id"])
+
+
+def _raise_definitive_refusal(error, cause, gpu, run_id):
+    """Requeue a create Nebius definitively refused, naming account blocks and quota refusals.
+
+    Reconciliation found no VM under this attempt's name, so nothing was created: requeue (a new
+    attempt name) instead of failing.
+    """
+    from flash.providers.nebius import queue_board
+
+    code = getattr(error, "code", "")
+    account = (
+        "account permission or authentication refused"
+        if code in {"PermissionDenied", "Unauthenticated"}
+        else None
+    )
+    if account:
+        # An account block refuses every create until an operator fixes it; name that instead of
+        # "capacity". Still a requeue, so runs recover once it is fixed.
+        cause = f"{queue_board.account_refusal_text(account)} ({cause})"
+        from flash.providers.nebius.queue import set_account_error
+
+        set_account_error(run_id, cause)
+    elif code in CAPACITY_CODES:
+        # The preemptible-VM or GPU quota was full when the create landed; the queue reports it.
+        queue_board.record_quota_refusal(gpu)
+    raise CapacityUnavailableError(
+        f"Nebius refused the Spot create ({cause}); requeuing", cause=cause
+    ) from None
+
+
+def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, disk_gb, deadline_at):
+    from flash.providers.nebius.bootstrap import startup_script
+
+    if offer.gpu != gpu or offer.count != gpu_count:
+        raise ValueError("Nebius offer does not fit the requested GPU shape")
+    config = regions().get(offer.region)
+    if config is None:
+        raise ValueError(f"Nebius region {offer.region!r} is not configured")
+    shape = SPOT_GPUS[gpu]
+    labels = {
+        "flash-owner": "flash-training",
+        "flash-run": payload["run_id"],
+        "flash-attempt": str(payload["attempt"]),
+        "flash-spec": hashlib.sha256(payload["job_spec_json"].encode()).hexdigest(),
+        "flash-source": hashlib.sha256(
+            json.dumps(payload["source_snapshot"], sort_keys=True).encode()
+        ).hexdigest(),
+    }
+
+    def reconcile():
+        matches = [
+            item
+            for item in list_instances(run_id=payload["run_id"], deadline_at=deadline_at)
+            if item["metadata"].get("name") == name
+        ]
+        if len(matches) > 1:
+            raise UnreconciledCreateError("Multiple Nebius VMs exist for this attempt")
+        if not matches:
+            return None
+        item = matches[0]
+        if item["metadata"].get("labels") != labels or _state(item) in _STOPPED:
+            raise UnreconciledCreateError(
+                "Nebius attempt name belongs to another or stopped launch"
+            )
+        return item["metadata"]["id"]
+
+    existing = reconcile()
+    if existing:
+        return existing
+    if int(payload["attempt"]) > 0:
+        try:
+            _cancel_earlier_attempts(
+                payload["run_id"], int(payload["attempt"]), deadline_at=deadline_at
+            )
+        except (NebiusApiError, TimeoutError, KeyError, TypeError, ValueError):
+            # Without confirming earlier attempts hold no live VM, a new VM could run beside a
+            # late one. Requeue instead; the next attempt retries the cleanup first.
+            raise CapacityUnavailableError(
+                "Could not confirm earlier Nebius attempts are deleted; requeuing",
+                cause="earlier attempt cleanup unavailable",
+            ) from None
+    try:
+        policy_id = pricing_policy(gpu, config.project_id, deadline_at=deadline_at)
+    except (NebiusApiError, TimeoutError):
+        # nothing was created yet: wait in the queue rather than fail the run.
+        raise CapacityUnavailableError(
+            "Nebius Spot pricing policy unavailable; requeuing",
+            cause="pricing policy unavailable",
+        ) from None
+    user_data = startup_script(payload, capsule, image_reference, deadline_at=deadline_at)
+    body = {
+        "metadata": {"parent_id": config.project_id, "name": name, "labels": labels},
+        "spec": {
+            "resources": {"platform": shape.platform, "preset": shape.preset(gpu_count)},
+            "boot_disk": {
+                "attach_mode": "READ_WRITE",
+                "managed_disk": {
+                    "name": name + "-boot",
+                    "spec": {
+                        "type": "NETWORK_SSD_NON_REPLICATED",
+                        # Fast ephemeral scratch for image layers and training; NRD disks
+                        # require 93-GiB units.
+                        "size_gibibytes": max(279, ((int(disk_gb) + 92) // 93) * 93),
+                        "source_image_id": config.image_id,
+                    },
+                },
+            },
+            "network_interfaces": [
+                {
+                    "name": "eth0",
+                    "subnet_id": config.subnet_id,
+                    "ip_address": {},
+                    "public_ip_address": {},
+                }
+            ],
+            "recovery_policy": "FAIL",
+            "preemptible": {"on_preemption": "STOP"},
+            "spot_pricing_policy": {"id": policy_id},
+            "cloud_init_user_data": user_data,
+        },
+    }
+    try:
+        result = call("compute", "instance", "create", body=body, deadline_at=deadline_at)
+        instance_id = result["metadata"]["id"]
+        if not isinstance(instance_id, str) or not _INSTANCE_ID.fullmatch(instance_id):
+            raise ValueError("invalid instance identity")
+        return instance_id
+    except (NebiusApiError, KeyError, TypeError, ValueError) as error:
+        code = getattr(error, "code", "")
+        if code in CAPACITY_CODES:
+            # "quota" lets the queue and requeue lines say the quota was full, not "capacity".
+            cause = f"nebius {code}: preemptible VM or GPU quota full"
+        elif code:
+            cause = f"nebius {code}"
+        elif isinstance(error, NebiusApiError):
+            cause = "transport error or timeout"
+        else:
+            cause = "invalid create response"
+
+        def reconciled():
+            try:
+                return reconcile()
+            except (NebiusApiError, TimeoutError):
+                raise UnreconciledCreateError(
+                    "Nebius launch reconciliation unavailable; refusing duplicate allocation",
+                    cause=cause,
+                ) from None
+
+        existing = reconciled()
+        if existing:
+            return existing
+        if code:
+            _raise_definitive_refusal(error, cause, gpu, payload["run_id"])
+        # A timeout, transport failure or unreadable answer may still have created the VM after the
+        # listing above. Look once more after a bounded pause and adopt a late VM. If none appeared,
+        # requeue: the next attempt deletes any VM this one creates late before it creates.
+        time.sleep(max(0, min(CREATE_RECHECK_SECONDS, deadline_at - time.time())))
+        existing = reconciled()
+        if existing:
+            return existing
+        raise CapacityUnavailableError(
+            f"Nebius Spot create outcome unknown ({cause}) and no VM appeared; requeuing",
+            cause=cause,
+            definitive=False,
+        ) from None

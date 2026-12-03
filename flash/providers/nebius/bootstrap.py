@@ -1,4 +1,4 @@
-"""Private, checksum-verified bootstrap artifacts within Mithril's 10,000-character limit."""
+"""Private, checksum-verified bootstrap artifacts within Nebius's 32 KiB cloud-init user data."""
 
 import base64
 import hashlib
@@ -14,20 +14,20 @@ from flash.providers.artifacts.channel import artifact_call
 def _publish(payload, data, suffix, *, deadline_at):
     token = payload.get("env", {}).get("FLASH_ARTIFACT_BLOB_SAS_URL")
     if not token:
-        raise ValueError("Mithril worker requires private Azure artifact credentials")
+        raise ValueError("Nebius worker requires private Azure artifact credentials")
     digest = hashlib.sha256(data).hexdigest()
     blob = f"{repo_prefix(payload['hf_repo'])}/capsules/{digest}.{suffix}"
 
     def publish():
         with open_container() as container:
             if container.get_container_properties().public_access:
-                raise ValueError("Mithril capsule container must be private")
+                raise ValueError("Nebius capsule container must be private")
         with open_container(token) as container:
             BlobArtifacts(container).immutable(blob, data)
 
     artifact_call(
         publish,
-        "publish Mithril bootstrap",
+        "publish Nebius bootstrap",
         deadline_at=deadline_at,
         logger=logging.getLogger(__name__),
     )
@@ -40,17 +40,17 @@ def publish_capsule(payload, capsule, *, deadline_at):
 
 def boot_progress_blob(hf_repo, phase, run_id, attempt):
     """Where the host launcher reports its pre-worker progress (image pull) for one attempt."""
-    return f"{repo_prefix(hf_repo)}/{phase}/{run_id}/mithril_boot_{attempt}.json"
+    return f"{repo_prefix(hf_repo)}/{phase}/{run_id}/nebius_boot_{attempt}.json"
 
 
-def startup_script(payload, capsule, image, *, owner_line, deadline_at):
+def startup_script(payload, capsule, image, *, deadline_at):
     capsule_ref = publish_capsule(payload, capsule, deadline_at=deadline_at)
     bundle = {
         "payload": payload,
         "capsule": capsule_ref,
         "image": image,
         "deadline_at": deadline_at,
-        "claim_blob": f"{repo_prefix(payload['hf_repo'])}/{payload['phase']}/{payload['run_id']}/mithril_claim_{payload['attempt']}",
+        "claim_blob": f"{repo_prefix(payload['hf_repo'])}/{payload['phase']}/{payload['run_id']}/nebius_claim_{payload['attempt']}",
         "boot_blob": boot_progress_blob(
             payload["hf_repo"], payload["phase"], payload["run_id"], payload["attempt"]
         ),
@@ -61,16 +61,27 @@ def startup_script(payload, capsule, image, *, owner_line, deadline_at):
     ref["sas"] = payload["env"]["FLASH_ARTIFACT_BLOB_SAS_URL"]
     encoded = base64.b64encode(json.dumps(ref).encode()).decode()
     script = (
-        f"#!/bin/bash\n{owner_line}\nset -eu\numask 077\nsudo -n python3 - <<'FLASH_BOOTSTRAP'\n"
+        "#!/bin/bash\nset -eu\numask 077\npython3 - <<'FLASH_BOOTSTRAP'\n"
         "import base64,json\nREF=json.loads(base64.b64decode("
         + repr(encoded)
         + "))\n"
         + DOWNLOAD
         + "\nFLASH_BOOTSTRAP\n"
     )
-    if len(script) > 10_000:
-        raise ValueError("Mithril startup script exceeds 10,000 characters")
-    return script
+    # Nebius validates user data as YAML, so a bare shell script is refused (InvalidArgument):
+    # ship it as cloud-config (JSON is YAML) that writes the script root-only and runs it.
+    user_data = "#cloud-config\n" + json.dumps(
+        {
+            "write_files": [{"path": BOOT_SCRIPT, "permissions": "0700", "content": script}],
+            "runcmd": [["bash", BOOT_SCRIPT]],
+        }
+    )
+    if len(user_data.encode()) > 32_768:
+        raise ValueError("Nebius cloud-init user data exceeds 32 KiB")
+    return user_data
+
+
+BOOT_SCRIPT = "/opt/flash/boot.sh"
 
 
 # Runs as root on the host. No shell tracing, credentials in argv, or public blob access.
@@ -108,7 +119,7 @@ def blob_url(blob):
 boot={'stage':'unclaimed','reason':''}
 def report():
     try:
-        used=shutil.disk_usage('/mnt/local').used
+        used=shutil.disk_usage('/var/lib/docker' if os.path.isdir('/var/lib/docker') else '/').used
     except OSError:
         used=None
     body=json.dumps({'stage':boot['stage'],'reason':boot['reason'],'disk_used':used}).encode()
@@ -151,7 +162,7 @@ def pull(image):
 def run():
     if time.time() >= BUNDLE['deadline_at']:
         raise RuntimeError('deadline reached')
-    # Atomically claim this attempt, even if a duplicate bid or replacement VM starts it.
+    # Atomically claim this attempt, even if a duplicate create or a restarted VM starts it.
     claim=urllib.request.Request(blob_url(BUNDLE['claim_blob']),data=b'claimed',method='PUT',
         headers={'x-ms-blob-type':'BlockBlob','If-None-Match':'*','x-ms-version':'2023-11-03'})
     with urllib.request.urlopen(claim,timeout=60):
@@ -163,22 +174,10 @@ def run():
         raise RuntimeError('Flash capsule checksum mismatch')
     (root/'capsule.pyz').write_bytes(data)
     (root/'payload.env').write_text('FLASH_BOOTSTRAP_PAYLOAD='+json.dumps(payload,separators=(',',':'))+'\\n')
-    # Dedicated GPU host: keep image layers and training scratch off the small boot disk.
-    scratch=pathlib.Path('/mnt/local')
-    if not scratch.is_mount():
-        raise RuntimeError('Mithril local scratch is not mounted')
-    daemon=pathlib.Path('/etc/docker/daemon.json')
-    config=json.loads(daemon.read_text()) if daemon.exists() else {}
-    config['data-root']='/mnt/local/docker'
-    daemon.parent.mkdir(parents=True,exist_ok=True)
-    daemon.write_text(json.dumps(config))
-    subprocess.run(['systemctl','restart','docker'],check=True,timeout=60)
     stage('pulling_image')
     pull(BUNDLE['image'])
     stage('starting_worker')
     custom=json.loads(payload['job_spec_json']).get('algorithm')=='custom'
-    if custom:
-        subprocess.Popen(['foundrypf','8000'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     seconds=int(BUNDLE['deadline_at']-time.time())
     if seconds<=0:
         raise RuntimeError('deadline reached')

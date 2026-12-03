@@ -1,4 +1,4 @@
-"""Mithril Spot training launch and artifact-backed supervision."""
+"""Nebius Spot training launch and artifact-backed supervision."""
 
 from __future__ import annotations
 
@@ -25,10 +25,10 @@ from flash.providers.artifacts.channel import (
     make_artifact_text_reader,
 )
 from flash.providers.core.base import JobHandle, get_gpu_info
-from flash.providers.mithril import api, queue_board
-from flash.providers.mithril.config import scope_fingerprint
-from flash.providers.mithril.handles import SpotJobHandle, require_scope
-from flash.providers.mithril.pricing import hourly_rate
+from flash.providers.nebius import api, queue_board
+from flash.providers.nebius.config import scope_fingerprint
+from flash.providers.nebius.handles import SpotJobHandle, require_scope
+from flash.providers.nebius.pricing import hourly_rate
 from flash.runner.supervise.errors import _RunCancelled
 from flash.runner.supervise.retry_decision import BOOT_STALL_FAILURE, BOOT_TIMEOUT_FAILURE
 
@@ -36,12 +36,11 @@ from flash.runner.supervise.retry_decision import BOOT_STALL_FAILURE, BOOT_TIMEO
 def boot_progress_reader(spec, attempt):
     """Read the host launcher's per-attempt progress blob (see ``bootstrap.WORKER``); None if absent.
 
-    Bids launched before the launcher reported progress have no blob and keep the plain
-    first-liveness window.
+    Until the launcher reports, there is no blob and the plain first-liveness window applies.
     """
     from flash.artifacts.config import open_container
     from flash.artifacts.storage import BlobArtifacts
-    from flash.providers.mithril.bootstrap import boot_progress_blob
+    from flash.providers.nebius.bootstrap import boot_progress_blob
 
     name = boot_progress_blob(spec.train.hf_repo, spec.phase, spec.run_id, attempt)
 
@@ -57,8 +56,8 @@ def boot_progress_reader(spec, attempt):
     return read
 
 
-# A filled Mithril bid allocates, images and boots a VM before it reports running; that has
-# taken over 15 minutes, so allow 30 before treating the machine as faulty and rebidding.
+# A Spot VM boots from its image and pulls the ~16 GiB worker image cold before the worker reports;
+# allow 30 minutes before treating the machine as faulty and recreating it.
 BOOT_TIMEOUT_S = 1800.0
 
 
@@ -66,7 +65,7 @@ def poll(handle, spec, *, log=None, deadline_at=None):
     h = SpotJobHandle.from_dict(handle.to_dict())
     require_scope(h)
     if (h.run_id, h.phase, h.hf_repo) != (spec.run_id, spec.phase, spec.train.hf_repo):
-        raise ValueError("Mithril Spot attempt does not belong to this run")
+        raise ValueError("Nebius Spot attempt does not belong to this run")
     prefix = f"{spec.phase}/{spec.run_id}"
 
     def reader(filename, **kwargs):
@@ -83,7 +82,7 @@ def poll(handle, spec, *, log=None, deadline_at=None):
         notes.update(
             provider="spot",
             spot_entry_estimate_usd_hr=h.hourly_usd,
-            mithril_bid_id=h.instance_id,
+            nebius_instance_id=h.instance_id,
             cost_basis="spot_entry_estimate",
         )
 
@@ -96,30 +95,30 @@ def poll(handle, spec, *, log=None, deadline_at=None):
         marker_reader=reader(f"spot_attempt{h.attempt}.json"),
         metrics_reader=reader("metrics.json"),
         fetch_instance=lambda: api.get_instance(h.instance_id, deadline_at=deadline_at),
-        poll_error_exceptions=(api.MithrilApiError,),
+        poll_error_exceptions=(api.NebiusApiError,),
         status_field="status",
         running_status="running",
-        dead_states=frozenset({"stopped", "error", "preempting"}),
+        dead_states=frozenset({"stopped", "error"}),
         missing_dead_threshold=3,
         early_liveness_alive=lambda: console(force=True) is not None,
         read_current_error=lambda: error(force=True),
         stamp_cost_and_notes=stamp,
         failure_detail=lambda marker: (
             (marker or {}).get("error")
-            or "Mithril Spot worker stopped without a successful terminal marker"
+            or "Nebius Spot worker stopped without a successful terminal marker"
         ),
         load_timeout_detail=lambda status, elapsed: (
-            f"Mithril Spot sandbox remained {status} for {int(elapsed)}s"
+            f"Nebius Spot VM remained {status} for {int(elapsed)}s"
         ),
         first_liveness_detail=lambda elapsed, limit: (
-            f"Mithril Spot worker produced no liveness for {int(elapsed)}s (limit {int(limit)}s)"
+            f"Nebius Spot worker produced no liveness for {int(elapsed)}s (limit {int(limit)}s)"
         ),
         load_timeout_failure=BOOT_TIMEOUT_FAILURE,
         first_liveness_failure=BOOT_STALL_FAILURE,
         signal_interruption_is_preemption=True,
         boot_progress=boot_progress_reader(spec, h.attempt),
     )
-    result = poll_instance_job(
+    return poll_instance_job(
         adapter,
         log=log,
         heartbeat_reader=heartbeat_reader_for(spec, deadline_at=deadline_at),
@@ -129,29 +128,6 @@ def poll(handle, spec, *, log=None, deadline_at=None):
         load_timeout_s=BOOT_TIMEOUT_S,
         deadline_at=deadline_at,
     )
-    return _classify_unfilled_bid(result, h, log=log, deadline_at=deadline_at)
-
-
-def _classify_unfilled_bid(result, h, *, log=None, deadline_at=None):
-    """A boot timeout whose bid never got a VM is waiting for capacity, not a broken machine.
-
-    It requeues as ``no_capacity``, like a refused create: the run deadline and cancellation bound
-    it, not the infrastructure retry budget, which five unfilled bids used to exhaust and fail
-    the run. If the bid cannot be read, the boot timeout stands.
-    """
-    if getattr(result, "failure", None) != BOOT_TIMEOUT_FAILURE:
-        return result
-    try:
-        detail = api.unfilled_bid_detail(h.instance_id, deadline_at=deadline_at)
-    except Exception:
-        return result
-    if not detail:
-        return result
-    if log is not None:
-        print(f"Spot: {detail}", file=log, flush=True)
-    from flash.providers.core.base import PollResult
-
-    return PollResult(False, failure="no_capacity", detail=detail)
 
 
 def _raise_if_cancelled(run_id):
@@ -163,11 +139,11 @@ def _raise_if_cancelled(run_id):
         return
     if cancelled:
         queue_board.leave(run_id, allocated=False)
-        raise _RunCancelled(f"run {run_id} was cancelled before its Spot bid was placed")
+        raise _RunCancelled(f"run {run_id} was cancelled before its Spot VM was created")
 
 
 def _raise_if_cancelled_keeping_cleanup(run_id, handle):
-    """Without a supervisor callback, keep a cancelled run's late bid as a cleanup target."""
+    """Without a supervisor callback, keep a cancelled run's late VM as a cleanup target."""
     try:
         _raise_if_cancelled(run_id)
     except Exception:
@@ -195,17 +171,16 @@ def submit_attempt(
     allocated = spec.gpu.type
     count = gpu_count_of(spec)
     if count > get_gpu_info(allocated).max_count:
-        raise ValueError(f"Mithril Spot does not support {count} GPUs of class {allocated}")
+        raise ValueError(f"Nebius Spot does not support {count} GPUs of class {allocated}")
     owner_scope = scope_fingerprint()
-    from flash.providers.mithril.pricing import interchangeable
-    from flash.providers.mithril.queue import wait_for_price
+    from flash.providers.nebius.pricing import interchangeable
+    from flash.providers.nebius.queue import wait_for_price
 
     # Wait for every Spot class that can host this plan and take whichever comes up first.
     offer = wait_for_price(
         interchangeable(allocated, count) or (allocated,),
         spec.run_id,
         gpu_count=count,
-        disk_gb=spec.gpu.disk_gb,
         deadline_at=deadline_at,
         log=log,
     )
@@ -229,7 +204,7 @@ def submit_attempt(
     name = instance_label(spec.run_id, attempt)
     started = time.time()
     capsule, _ = build_capsule("instance-bootstrap")
-    # building the payload and capsule takes time; a cancel recorded meanwhile must stop the bid.
+    # building the payload and capsule takes time; a cancel recorded meanwhile must stop the create.
     _raise_if_cancelled(spec.run_id)
     sandbox_id = api.create(
         name=name,
@@ -259,21 +234,21 @@ def submit_attempt(
         )
         handle = JobHandle.from_dict(h.to_dict())
         # A cancel that landed while the create was in flight is caught when the handle is
-        # persisted: the supervisor's callback refuses a terminal run, tears the bid down and, if
-        # that cannot be confirmed, records the bid as a durable cleanup target before raising.
+        # persisted: the supervisor's callback refuses a terminal run, tears the VM down and, if
+        # that cannot be confirmed, records the VM as a durable cleanup target before raising.
         if on_handle is not None:
             on_handle(handle)
             persisted = True
         else:
             _raise_if_cancelled_keeping_cleanup(spec.run_id, handle)
         queue_board.leave(spec.run_id, allocated=True, gpu=gpu)
-        # an accepted bid proves any earlier account or billing refusal was fixed.
-        from flash.providers.mithril.queue import set_account_error
+        # a created VM proves any earlier account refusal was fixed.
+        from flash.providers.nebius.queue import set_account_error
 
         set_account_error(spec.run_id, None)
         if log is not None:
             print(
-                f"Spot: Mithril accepted the bid for {count}x {gpu} in {offer.region} "
+                f"Spot: Nebius created {count}x {gpu} in {offer.region} "
                 f"({sandbox_id}); left the queue, instance booting",
                 file=log,
                 flush=True,
@@ -284,7 +259,7 @@ def submit_attempt(
         raise
     except TaskStopped:
         # Control-plane shutdown (e.g. a redeploy) detaches supervision only. A durably recorded
-        # handle lets the next plane re-attach to the live bid, so leave it running.
+        # handle lets the next plane re-attach to the live VM, so leave it running.
         detached = persisted
         raise
     finally:

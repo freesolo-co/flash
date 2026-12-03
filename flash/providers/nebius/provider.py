@@ -1,10 +1,10 @@
-"""Mithril-only Spot training provider."""
+"""Nebius-only Spot training provider."""
 
 from flash.providers.core import base
 from flash.providers.core.base import Candidate
-from flash.providers.mithril.config import configured
-from flash.providers.mithril.handles import SpotJobHandle, require_scope
-from flash.providers.mithril.pricing import SPOT_GPUS, hourly_rate, quote_rate
+from flash.providers.nebius.config import configured
+from flash.providers.nebius.handles import SpotJobHandle, require_scope
+from flash.providers.nebius.pricing import SPOT_GPUS, hourly_rate, quote_rate
 
 
 class SpotProvider:
@@ -20,7 +20,9 @@ class SpotProvider:
 
         problems = []
         if not self.is_configured():
-            problems.append("Configure FLASH_MITHRIL_API_KEY and FLASH_MITHRIL_PROJECT_ID")
+            problems.append(
+                "Configure FLASH_NEBIUS_TENANT_ID and FLASH_NEBIUS_REGIONS and install an authenticated nebius CLI"
+            )
         if require_hf and not artifacts_configured():
             problems.append("Configure private Azure artifact storage")
         return problems
@@ -54,7 +56,7 @@ class SpotProvider:
         source_snapshot=None,
         _deadline_at=None,
     ):
-        from flash.providers.mithril.jobs import submit_attempt
+        from flash.providers.nebius.jobs import submit_attempt
 
         return submit_attempt(
             spec,
@@ -67,12 +69,12 @@ class SpotProvider:
         )
 
     def poll_attempt(self, handle, spec, *, log=None, _deadline_at=None):
-        from flash.providers.mithril.jobs import poll
+        from flash.providers.nebius.jobs import poll
 
         return poll(handle, spec, log=log, deadline_at=_deadline_at)
 
     def destroy(self, handle):
-        from flash.providers.mithril.api import terminate
+        from flash.providers.nebius.api import terminate
 
         h = SpotJobHandle.from_dict(handle.to_dict())
         require_scope(h)
@@ -85,14 +87,14 @@ class SpotProvider:
         self.terminate_run(spec.run_id)
 
     def terminate_run(self, run_id):
-        from flash.providers.mithril import api
+        from flash.providers.nebius import api
 
         for instance in api.list_instances(run_id=run_id):
             if instance["metadata"]["labels"].get("flash-run") == run_id:
                 api.terminate(instance["metadata"]["id"])
 
     def run_instances_remaining(self, run_id):
-        from flash.providers.mithril import api
+        from flash.providers.nebius import api
 
         return [
             item["metadata"]["id"]
@@ -101,7 +103,7 @@ class SpotProvider:
         ]
 
     def sweep_orphans(self, active_labels=None, known_labels=None):
-        from flash.providers.mithril import api
+        from flash.providers.nebius import api
 
         instances = api.list_instances()
         active = active_labels() if callable(active_labels) else active_labels

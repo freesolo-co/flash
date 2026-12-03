@@ -1,4 +1,4 @@
-"""Custom training on Mithril Spot: direct pinned-TLS sessions, automatic saves, preemption recovery."""
+"""Custom training on Nebius Spot: direct pinned-TLS sessions, automatic saves, preemption recovery."""
 
 import itertools
 import json
@@ -120,7 +120,7 @@ def test_training_client_pins_the_attempt_certificate(tls_status_server):
         TrainingClient(url, api_key="token", timeout=10)
 
 
-# --- Mithril launch and connection -----------------------------------------------------------
+# --- Nebius launch and connection ------------------------------------------------------------
 
 
 def _payload(algorithm):
@@ -130,7 +130,7 @@ def _payload(algorithm):
 def _spot_remote(run_id="spot-run", attempt=2):
     return {
         "provider": "spot",
-        "instance_id": "bid_test",
+        "instance_id": "computeinstance-test",
         "name": "flash-spot-run-2",
         "run_id": run_id,
         "hf_repo": "owner/repo",
@@ -148,7 +148,7 @@ def _route_client(monkeypatch, remote, *, address="8.8.4.4"):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from flash.providers.mithril import api, handles
+    from flash.providers.nebius import api, handles
     from flash.server.platform.deps import require_key
     from flash.server.routes import custom
 
@@ -187,21 +187,21 @@ def test_spot_connection_waits_for_an_address_and_rejects_foreign_attempts(monke
 
 
 def test_spot_connection_rejects_a_retired_provider_handle_without_a_500(monkeypatch):
-    # a run still carrying a Nebius-era handle (computeinstance-... id) after the Mithril switch
-    legacy = {**_spot_remote(), "instance_id": "computeinstance-e00abc"}
+    # a run still carrying a Mithril-era handle (bid_... id) after the Nebius switch
+    legacy = {**_spot_remote(), "instance_id": "bid_abc123"}
     response = _route_client(monkeypatch, legacy).get("/v1/runs/spot-run/custom")
     assert response.status_code == 409
     assert "retired provider" in response.json()["detail"]
 
 
 def test_spot_connection_is_retryable_when_ownership_cannot_be_checked(monkeypatch):
-    from flash.providers.mithril import handles
-    from flash.providers.mithril.client import MithrilApiError
+    from flash.providers.nebius import handles
+    from flash.providers.nebius.client import NebiusApiError
 
     client = _route_client(monkeypatch, _spot_remote())
 
     def unreachable(handle):
-        raise MithrilApiError(status=503)
+        raise NebiusApiError
 
     monkeypatch.setattr(handles, "require_scope", unreachable)
     assert client.get("/v1/runs/spot-run/custom").status_code == 503

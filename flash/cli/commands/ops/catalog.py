@@ -19,8 +19,8 @@ def cmd_models(args) -> int:
 def cmd_gpus(args) -> int:
     """List validated managed GPU classes, VRAM, and estimated $/hr."""
     from flash.providers.core.base import GPU_INFO
-    from flash.providers.mithril.pricing import SPOT_GPUS
     from flash.providers.modal.pricing import static_rates as modal_static_rates
+    from flash.providers.nebius.pricing import SPOT_GPUS
 
     modal_rates = modal_static_rates()
     infos = sorted(
@@ -30,13 +30,12 @@ def cmd_gpus(args) -> int:
         "Tip: GPU allocation is automatic.\n"
         "The allocator picks the cheapest validated class that fits; GPU classes are not "
         "user-selectable.\n"
-        'Set provider = "spot" (or spot = true) for Mithril only. Spot rates are fixed '
+        'Set provider = "spot" (or spot = true) for Nebius Spot. Spot rates are fixed '
         "estimates and charges.\n"
-        "Spot classes: H100, H200 (priority order). One rate each, $1.20 and $3.20 per GPU-hour. "
-        "Jobs start while the live price is at or below the cap and keep running up to it: $1.20 "
-        "for H100 and $3.51 for H200. A spot run "
-        "takes whichever fitting "
-        "class comes up first.\n"
+        "Spot classes: H100, H200 (priority order: cheapest, then fastest). One rate each, $1.26 "
+        "and $1.56 per GPU-hour, which is also each class's price cap: jobs start while the live "
+        "Nebius price is at or below it and keep running up to it. A spot run takes the first "
+        "fitting class within its cap.\n"
         'Set provider = "lambda" for Lambda Cloud on-demand (A10, A100 SXM 40GB, H100, B200; no H200) '
         "at Lambda's live list price."
     )

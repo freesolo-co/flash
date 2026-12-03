@@ -23,8 +23,8 @@ from flash.core.spec import TRAINER_BACKEND, JobSpec
 from flash.core.spec_persistence import PREPARATION_ENVELOPE_VERSION
 from flash.providers._lifecycle.net import worker as provider_worker
 from flash.providers.lambda_.config import scope_fingerprint as lambda_scope_fingerprint
-from flash.providers.mithril.config import scope_fingerprint as spot_scope_fingerprint
 from flash.providers.modal.auth import scope_fingerprint
+from flash.providers.nebius.config import scope_fingerprint as spot_scope_fingerprint
 from flash.runner.accounting import artifacts, weight_cache
 from flash.runner.lifecycle import preparation, reporting, state
 from flash.runner.lifecycle import status as status_ops
@@ -268,7 +268,7 @@ def _spot_tariff(spec: JobSpec) -> dict[str, float] | None:
     gpu = getattr(spec, "gpu", None)
     if not getattr(gpu, "spot", False):
         return None
-    from flash.providers.mithril.pricing import tariff
+    from flash.providers.nebius.pricing import tariff
 
     return tariff()
 

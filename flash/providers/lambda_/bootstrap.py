@@ -1,12 +1,11 @@
 """Private, checksum-verified cloud-init bootstrap for a Lambda training VM.
 
-The same scheme as Mithril Spot: the capsule and a launch script (carrying the worker payload and
+The same scheme as Nebius Spot: the capsule and a launch script (carrying the worker payload and
 its runtime secrets) are published to private Azure storage, and the cloud-init ``user_data`` only
 carries a small downloader plus the blob reference. The downloader runs from a 0600 file, so no
 credential is ever in argv, a process listing or the cloud-init log.
 
-Unlike Mithril there is no ``/mnt/local`` scratch disk to move Docker onto: Lambda's root volume is
-the large local NVMe, so Docker keeps its default data-root.
+Lambda's root volume is the large local NVMe, so Docker keeps its default data-root.
 """
 
 import base64
@@ -18,7 +17,7 @@ from flash.artifacts.config import open_container
 from flash.artifacts.manifest import repo_prefix
 from flash.artifacts.storage import BlobArtifacts
 from flash.providers.artifacts.channel import artifact_call
-from flash.providers.mithril.bootstrap import DOWNLOAD
+from flash.providers.nebius.bootstrap import DOWNLOAD
 
 BOOTSTRAP_PATH = "/opt/flash/bootstrap.py"
 UNIT = "flash-training"

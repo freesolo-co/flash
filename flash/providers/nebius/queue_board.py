@@ -1,10 +1,10 @@
 """Flash's own view of its Spot queue: who is waiting, why, and how fast GPUs have been coming.
 
-Mithril does not say where a bid would stand, so Flash keeps a small board of its own queued Spot
-runs: when each joined (its position is its order among runs waiting for an overlapping GPU class),
-when recent queued runs actually got a bid accepted (the only honest basis for an ETA), and when
-Mithril last refused a bid for quota (Mithril's account quota is not visible through ``/quotas``
-before a refusal, so a recent quota refusal is the evidence that the queue is quota-bound).
+Nebius does not queue Spot creates, so Flash keeps a small board of its own queued Spot runs:
+when each joined (its position is its order among runs waiting for an overlapping GPU class), when
+recent queued runs actually got a VM created (the only honest basis for an ETA), and when Nebius
+last refused a create for quota (a recent quota refusal is the evidence that the queue is
+quota-bound even when the slot count looked free).
 
 State lives under ``RUNS_DIR`` in its own directory (never a top-level ``*.json``, which the run
 scanners would read as a run record), guarded by an exclusive lock for read-modify-write. Every
@@ -28,7 +28,7 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX dev machines skip cross-process locking
     fcntl = None
 
-# A waiting run refreshes its entry every queue pass (~60 s) and across a refused-bid requeue
+# A waiting run refreshes its entry every queue pass (~60 s) and across a refused-create requeue
 # (~60 s pause plus the next create); an entry this old belongs to a run that is no longer waiting.
 STALE_AFTER_S = 900.0
 # Allocations older than this say little about the current queue.
@@ -165,7 +165,7 @@ class QueueView:
         eta = self.eta_seconds()
         if eta is None:
             return (
-                "ETA unknown (too few recent Spot allocations to estimate from; Mithril does not "
+                "ETA unknown (too few recent Spot allocations to estimate from; Nebius does not "
                 "publish queue positions)"
             )
         return (
@@ -262,9 +262,9 @@ def view(run_id: str) -> QueueView | None:
 
 
 def leave(run_id: str, *, allocated: bool, gpu: str | None = None) -> None:
-    """``run_id`` stopped waiting; ``allocated`` means Mithril accepted its bid on ``gpu``.
+    """``run_id`` stopped waiting; ``allocated`` means Nebius created its VM on ``gpu``.
 
-    An accepted bid is an ETA sample for runs that can use that GPU class.
+    A created VM is an ETA sample for runs that can use that GPU class.
     """
     with contextlib.suppress(Exception), _locked_board() as board:
         was_waiting = board["waiting"].pop(run_id, None) is not None
@@ -273,7 +273,7 @@ def leave(run_id: str, *, allocated: bool, gpu: str | None = None) -> None:
 
 
 def record_quota_refusal(gpu: str) -> None:
-    """Mithril refused a bid on ``gpu`` because an account or project GPU quota is full."""
+    """Nebius refused a create on ``gpu`` because an account or project GPU quota is full."""
     if not isinstance(gpu, str) or not gpu:
         return
     with contextlib.suppress(Exception), _locked_board() as board:
@@ -285,7 +285,7 @@ def is_quota_refusal(text: object) -> bool:
     return isinstance(text, str) and "quota" in text.lower()
 
 
-# An account or billing refusal blocks every bid until an operator fixes the provider account; it
+# An account or billing refusal blocks every create until an operator fixes the provider account; it
 # says nothing about capacity, so it must never read as "capacity" or "price cap".
 ACCOUNT_REFUSAL_PREFIX = "provider refused: account billing problem"
 _ACCOUNT_REFUSALS = (

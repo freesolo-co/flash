@@ -50,7 +50,7 @@ def _adapter(fetch_instance) -> InstancePollAdapter:
         return None
 
     return InstancePollAdapter(
-        instance_id="bid_test",
+        instance_id="computeinstance-test",
         run_id=RUN_ID,
         current_attempt=0,
         launch_ts=LAUNCH_TS,
@@ -116,7 +116,10 @@ def test_startup_phase_is_logged_and_in_status_until_first_training_heartbeat(cl
     assert COLD_START_NOTICE in text
     assert "10-12 minutes" in COLD_START_NOTICE
     assert "not a stall" in COLD_START_NOTICE
-    assert "starting: booting instance; instance bid_test is starting (0m00s since launch)" in text
+    assert (
+        "starting: booting instance; instance computeinstance-test is starting (0m00s since launch)"
+        in text
+    )
     assert "starting: instance running; pulling the worker image and starting the worker" in text
     assert "starting: loading model weights; worker stage=sft_model_load" in text
     assert "starting: still loading model weights" in text
@@ -166,7 +169,7 @@ def test_user_cancel_is_reported_as_cancel_not_preemption(clock):
     text = log.getvalue()
     assert not result.ok
     assert result.detail == "cancelled by user request"
-    assert "run cancelled by user request; instance bid_test is being torn down" in text
+    assert "run cancelled by user request; instance computeinstance-test is being torn down" in text
     assert "preempting" not in text
     assert "instance gone" not in text
 
@@ -177,7 +180,7 @@ def test_real_preemption_is_still_reported_as_preemption(clock):
     result = _poll(_adapter(lambda: {"status": "preempting"}), log)
     text = log.getvalue()
     assert result.failure == "job_preempted"
-    assert "instance bid_test: preempting" in text
+    assert "instance computeinstance-test: preempting" in text
     assert "cancelled" not in text
 
 
@@ -250,7 +253,7 @@ def test_first_liveness_stall_reports_the_adapters_failure(clock, monkeypatch, f
     assert "> 300" in result.detail
 
 
-# --- Spot boot progress (2026-11-18 incident: 122 Mithril VMs killed as boot_stalled at 900 s while
+# --- Spot boot progress (2026-11-18 incident: 122 Spot VMs killed as boot_stalled at 900 s while
 # their 16 GiB worker image pull was still running; each retry restarted the pull from zero) ---
 
 GIB = 2**30
@@ -490,7 +493,7 @@ def test_a_stale_pull_report_does_not_kill_a_live_worker(clock, monkeypatch):
 
 
 def test_a_reattach_dates_setup_from_when_the_vm_was_seen_running(clock, monkeypatch):
-    """grep-astra flash-1795127872 (2026-11-19): the Spot bid took 29 min to boot; after a rollover
+    """grep-astra flash-1795127872 (2026-11-19): the Spot VM took 29 min to boot; after a rollover
     the reattaching plane dated setup from the launch and failed the VM 21 min after it ran."""
     from dataclasses import replace
 
@@ -504,7 +507,7 @@ def test_a_reattach_dates_setup_from_when_the_vm_was_seen_running(clock, monkeyp
     def fetch():
         if clock[0] > seen_running + 2900:
             raise _StopPolling
-        return {"status": "running"}  # Mithril reports no start time
+        return {"status": "running"}  # the provider reports no start time
 
     with pytest.raises(_StopPolling):  # still inside the 3000 s setup grace from running
         poll_instance_job(

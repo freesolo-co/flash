@@ -1,6 +1,6 @@
 """A run whose final attempt failed for the platform is classed `infra`, whatever came before.
 
-Shape of html-glm flash-1795106917-5ad63061 (2026-11-19, Mithril Spot H200, max_count=1): earlier
+Shape of html-glm flash-1795106917-5ad63061 (2026-11-19, Spot H200, max_count=1): earlier
 attempts ended on Spot preemption and boot timeouts, then the final attempt's provider create could
 not be reconciled (``UnreconciledCreateError``). The run failed at 00:20:36 UTC on 2026-11-20, before
 #1835 (merged 01:12:50 UTC, released as 1.4.58) mapped that create to ``unreconciled_create``; the
@@ -44,7 +44,7 @@ def _submit_unreconciled(monkeypatch, spec):
     class _Provider:
         def submit_attempt(self, *_args, **_kwargs):
             raise UnreconciledCreateError(
-                "Mithril launch reconciliation unavailable; refusing duplicate allocation",
+                "Nebius launch reconciliation unavailable; refusing duplicate allocation",
                 cause="transport error or timeout",
             )
 
@@ -100,7 +100,7 @@ def test_final_infra_attempt_after_preemption_and_boot_timeout_is_infra(monkeypa
     for attempt, failure in enumerate(("job_preempted", "boot_timeout")):
         claim = runner_attempts.reserve_verified_attempt_launch(spec.run_id)
         assert claim.attempt == attempt
-        remote = {"provider": "spot", "job_id": f"bid_{attempt}", "attempt": attempt}
+        remote = {"provider": "spot", "job_id": f"computeinstance-{attempt}", "attempt": attempt}
         assert _decide(spec.run_id, claim, failure, remote=remote).retry
         assert runner_status.get_status(spec.run_id).failure_class is None
 
@@ -126,10 +126,10 @@ def test_final_job_attempt_after_infra_retries_stays_job(monkeypatch, tmp_path, 
         runner_state.RunStatus(run_id=spec.run_id, state="provisioning", spec=spec.to_dict())
     )
     claim = runner_attempts.reserve_verified_attempt_launch(spec.run_id)
-    remote = {"provider": "spot", "job_id": "bid_0", "attempt": 0}
+    remote = {"provider": "spot", "job_id": "computeinstance-0", "attempt": 0}
     assert _decide(spec.run_id, claim, "boot_timeout", remote=remote).retry
     claim = runner_attempts.reserve_verified_attempt_launch(spec.run_id)
-    remote = {"provider": "spot", "job_id": "bid_1", "attempt": 1}
+    remote = {"provider": "spot", "job_id": "computeinstance-1", "attempt": 1}
     plan = _decide(spec.run_id, claim, failure, remote=remote)
     assert not plan.retry
     assert runner_status.get_status(spec.run_id).failure_class == "job"

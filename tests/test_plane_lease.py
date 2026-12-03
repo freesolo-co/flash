@@ -85,7 +85,7 @@ def test_lone_plane_leads_and_releases_the_lease_at_shutdown(monkeypatch):
 
 def test_lone_plane_serves_before_its_recovery_finishes(monkeypatch):
     """2026-11-19: a new plane that took the free lease recovered before serving, for >10 minutes
-    of per-bid Mithril calls, so it failed the deploy health check while holding the lease."""
+    of per-VM provider calls, so it failed the deploy health check while holding the lease."""
     import flash.server.asgi.app as app_mod
     import flash.server.platform.runtime as server_runtime
 

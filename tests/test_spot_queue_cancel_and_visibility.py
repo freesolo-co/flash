@@ -1,4 +1,4 @@
-"""Queued-run cancellation, cancel-vs-bid races and Spot queue visibility; no paid resources."""
+"""Queued-run cancellation, cancel-vs-create races and Spot queue visibility; no paid resources."""
 
 from __future__ import annotations
 
@@ -11,11 +11,11 @@ import flash.runner.lifecycle.state as runner_state
 import flash.runner.lifecycle.status as runner_status
 import flash.runner.supervise.deploy as runner_deploy
 from flash.core.spec import GpuSpec, JobSpec, TrainSpec
-from flash.providers.mithril import api, client, jobs, queue, queue_board
-from flash.providers.mithril.prices import Offer
+from flash.providers.nebius import api, client, jobs, queue, queue_board
+from flash.providers.nebius.prices import Offer
 from flash.runner.lifecycle.startup import record_startup_stage
 from flash.runner.supervise.errors import _RunCancelled
-from tests.test_mithril_api import launch, owned_bid
+from tests.test_nebius_api import FakeNebius, configure, labels, launch, owned_vm
 
 RUN_ID = "flash-queue-test"
 
@@ -23,10 +23,7 @@ RUN_ID = "flash-queue-test"
 @pytest.fixture(autouse=True)
 def runs_dir(monkeypatch, tmp_path):
     monkeypatch.setattr(runner_state, "RUNS_DIR", str(tmp_path))
-    monkeypatch.setenv("FLASH_MITHRIL_API_KEY", "test-secret")
-    monkeypatch.setenv("FLASH_MITHRIL_PROJECT_ID", "proj_test")
-    monkeypatch.delenv("FLASH_MITHRIL_IMAGE_VERSION", raising=False)
-    monkeypatch.delenv("FLASH_MITHRIL_SSH_KEY_IDS", raising=False)
+    configure(monkeypatch)
     monkeypatch.setattr(api, "CREATE_RECHECK_SECONDS", 0)
     return tmp_path
 
@@ -97,43 +94,31 @@ def test_queued_cancel_is_visible_while_cancel_waits_on_a_held_lock(monkeypatch)
     assert result["status"].state == "cancelled"
 
 
-def test_run_cleanup_inspects_only_that_runs_bids(monkeypatch):
-    """Listing every project bid and its instances made one run's cancel take minutes."""
-    bids = [
-        owned_bid(fid=f"bid_other{index}", status="Terminated") for index in range(50)
-    ]  # owned_bid labels them flash-run=test
-    mine = owned_bid(fid="bid_mine", status="Allocated")
-    mine_labels = {"flash-run": RUN_ID}
-    inspected = []
-
-    def ownership(bid):
-        return {"flash-run": RUN_ID} if bid["fid"] == "bid_mine" else {"flash-run": "test"}
-
-    def instances(bid_id, **_kw):
-        inspected.append(bid_id)
-        return []
-
-    monkeypatch.setattr(api, "pages", lambda *a, **kw: [*bids, mine])
-    monkeypatch.setattr(api, "_ownership", ownership)
-    monkeypatch.setattr(api, "_instances", instances)
+def test_run_cleanup_deletes_only_that_runs_vms(monkeypatch):
+    """A run's cancel lists the project's VMs once and deletes only its own."""
+    fake = FakeNebius()
+    monkeypatch.setattr(client, "call", fake)
+    monkeypatch.setattr(api, "call", fake)
+    project = next(iter(fake.instances))
+    fake.instances[project] = [
+        owned_vm(id=f"computeinstance-other{index}") for index in range(50)
+    ] + [owned_vm(id="computeinstance-mine", labels=labels(run_id=RUN_ID))]
     found = api.list_instances(run_id=RUN_ID)
-    assert [item["metadata"]["id"] for item in found] == ["bid_mine"]
-    assert found[0]["metadata"]["labels"] == mine_labels
-    assert inspected == []  # no per-bid lookups for other runs' terminated bids
+    assert [item["metadata"]["id"] for item in found] == ["computeinstance-mine"]
 
     terminated = []
     monkeypatch.setattr(api, "terminate", terminated.append)
     from flash.providers.core.registry import get_provider
 
     get_provider("spot").terminate_run(RUN_ID)
-    assert terminated == ["bid_mine"]
+    assert terminated == ["computeinstance-mine"]
 
 
-# --- fix 2: no bid once a run is cancelled -----------------------------------------------------
+# --- fix 2: no VM once a run is cancelled ------------------------------------------------------
 
 
-def test_cancel_during_payload_build_places_no_bid(monkeypatch):
-    """Regression: flash-1794908910-4696240d logged its cancel, then still bid and booted."""
+def test_cancel_during_payload_build_creates_no_vm(monkeypatch):
+    """Regression: flash-1794908910-4696240d logged its cancel, then still launched and booted."""
     _save_run("provisioning")
     from flash import runtime_capsule
 
@@ -142,10 +127,10 @@ def test_cancel_during_payload_build_places_no_bid(monkeypatch):
         return b"capsule", None
 
     def create(**_kw):
-        pytest.fail("a cancelled run must never place a Spot bid")
+        pytest.fail("a cancelled run must never create a Spot VM")
 
     monkeypatch.setattr(runtime_capsule, "build_capsule", capsule_while_cancelled)
-    offer = Offer("H100", 1, "it_h100", 1.0, 1500, "us-central2-b")
+    offer = Offer("H100", 1, 1.0, "eu-north1")
     monkeypatch.setattr(queue, "wait_for_price", lambda *a, **kw: offer)
     monkeypatch.setattr(jobs, "scope_fingerprint", lambda: "scope")
     monkeypatch.setattr(jobs, "build_payload", lambda *a, **kw: {"payload": True})
@@ -158,7 +143,7 @@ def test_cancel_during_payload_build_places_no_bid(monkeypatch):
 def _supervisor_callback(monkeypatch):
     """The real handle callback the supervisor passes to ``submit_attempt``."""
     from flash.providers.core.base import Candidate
-    from flash.providers.mithril import handles, provider
+    from flash.providers.nebius import handles, provider
     from flash.runner.lifecycle import attempts
     from flash.runner.supervise import execution
 
@@ -173,13 +158,13 @@ def _supervisor_callback(monkeypatch):
     return execution._handle_callback(ctx, (claim, None, None, None), (None, chosen, None, None))
 
 
-def _late_bid_after_cancel(monkeypatch, *, terminate):
+def _late_vm_after_cancel(monkeypatch, *, terminate):
     from flash import runtime_capsule
     from flash.runner.supervise.errors import _TerminalHandleRace
 
     _save_run("provisioning")
     on_handle = _supervisor_callback(monkeypatch)
-    offer = Offer("H100", 1, "it_h100", 1.0, 1500, "us-central2-b")
+    offer = Offer("H100", 1, 1.0, "eu-north1")
     monkeypatch.setattr(queue, "wait_for_price", lambda *a, **kw: offer)
     monkeypatch.setattr(jobs, "scope_fingerprint", lambda: "scope")
     monkeypatch.setattr(jobs, "build_payload", lambda *a, **kw: {"payload": True})
@@ -188,12 +173,12 @@ def _late_bid_after_cancel(monkeypatch, *, terminate):
 
     def create(**_kw):
         _cancel_on_disk()  # the cancel lands while the create request is in flight
-        return "bid_late"
+        return "computeinstance-late"
 
     monkeypatch.setattr(api, "create", create)
     monkeypatch.setattr(api, "terminate", terminate)
     monkeypatch.setattr(api, "get_instance", lambda *_a, **_kw: None)
-    with pytest.raises((_TerminalHandleRace, client.MithrilApiError)):
+    with pytest.raises((_TerminalHandleRace, client.NebiusApiError)):
         jobs.submit_attempt(
             _spec(), log=io.StringIO(), on_handle=on_handle, deadline_at=time.time() + 3600
         )
@@ -202,47 +187,47 @@ def _late_bid_after_cancel(monkeypatch, *, terminate):
     return status
 
 
-def test_bid_created_while_cancel_lands_is_terminated(monkeypatch):
+def test_vm_created_while_cancel_lands_is_terminated(monkeypatch):
     from flash.runner.lifecycle.cleanup import _snapshot_cleanup_remotes
 
     terminated = []
-    status = _late_bid_after_cancel(monkeypatch, terminate=terminated.append)
-    assert "bid_late" in terminated
+    status = _late_vm_after_cancel(monkeypatch, terminate=terminated.append)
+    assert "computeinstance-late" in terminated
     assert status.remote is None  # confirmed gone: nothing left to clean up
     assert _snapshot_cleanup_remotes(RUN_ID) == []
 
 
-def test_late_bid_whose_teardown_fails_stays_a_durable_cleanup_target(monkeypatch):
+def test_late_vm_whose_teardown_fails_stays_a_durable_cleanup_target(monkeypatch):
     from flash.runner.lifecycle.cleanup import _snapshot_cleanup_remotes
 
-    def terminate(_bid):
-        raise client.MithrilApiError("Mithril bid cancellation is not confirmed")
+    def terminate(_vm):
+        raise client.NebiusApiError("Nebius deletion is not confirmed")
 
-    status = _late_bid_after_cancel(monkeypatch, terminate=terminate)
-    # the unconfirmed bid stays named twice over: as a cleanup obligation and as the remote a
+    status = _late_vm_after_cancel(monkeypatch, terminate=terminate)
+    # the unconfirmed VM stays named twice over: as a cleanup obligation and as the remote a
     # re-issued cancel tears down.
     targets = _snapshot_cleanup_remotes(RUN_ID)
-    assert [target.get("instance_id") for target in targets] == ["bid_late"]
-    assert status.remote["instance_id"] == "bid_late"
+    assert [target.get("instance_id") for target in targets] == ["computeinstance-late"]
+    assert status.remote["instance_id"] == "computeinstance-late"
 
 
 def test_queue_never_returns_an_offer_once_cancelled(monkeypatch):
     _save_run("queued")
-    offer = Offer("H100", 1, "it_h100", 1.0, 1500, "us-central2-b")
+    offer = Offer("H100", 1, 1.0, "eu-north1")
 
     def offers_while_cancelled(**_kw):
         _cancel_on_disk()
         return [offer]
 
     monkeypatch.setattr(queue, "affordable_offers", offers_while_cancelled)
-    monkeypatch.setattr(queue, "quota_available", lambda *a, **kw: True)
+    monkeypatch.setattr(queue, "slot_available", lambda *a, **kw: True)
     with pytest.raises(_RunCancelled):
         queue.wait_for_price("H100", RUN_ID, deadline_at=time.time() + 600, log=io.StringIO())
     assert runner_status.get_status(RUN_ID).state == "cancelled"
 
 
 def test_handle_persistence_refuses_a_cancelled_run():
-    """The last line of defence: a bid whose handle arrives after the cancel is never adopted."""
+    """The last line of defence: a VM whose handle arrives after the cancel is never adopted."""
     from flash.runner.lifecycle import attempts
 
     _save_run("provisioning")
@@ -269,12 +254,12 @@ def _wait_once(monkeypatch, *, offers=(), quota=True, run_id=RUN_ID):
     monkeypatch.setattr(queue.time, "sleep", sleep)
     monkeypatch.setattr(queue, "affordable_offers", lambda **kw: list(offers))
 
-    def quota_available(*_a, **_kw):
-        if quota is None:  # the quota API is down
-            raise client.MithrilApiError("Mithril GET /quotas returned 503", status=503)
+    def slot_available(*_a, **_kw):
+        if quota is None:  # the instance listing is down
+            raise client.NebiusApiError("Nebius operation failed or timed out")
         return quota
 
-    monkeypatch.setattr(queue, "quota_available", quota_available)
+    monkeypatch.setattr(queue, "slot_available", slot_available)
     seen = {}
 
     real_record = record_startup_stage
@@ -302,7 +287,7 @@ def test_quota_refusal_is_the_queue_reason_with_position_and_unknown_eta(monkeyp
     queue_board.record_quota_refusal("H100")
     text, startup = _wait_once(monkeypatch)
 
-    assert "Spot queued (GPU quota full: Mithril refused a Flash bid for GPU quota" in text
+    assert "Spot queued (GPU quota full: Nebius refused a Flash create for GPU quota" in text
     assert "position 3 of 3 among Flash Spot runs waiting for these GPUs" in text
     assert "ETA unknown" in text
     queue_view = startup["queue"]
@@ -327,17 +312,17 @@ def test_no_affordable_offer_is_reported_as_price_cap(monkeypatch):
     assert startup["queue"]["reason"] == "no_gpu_below_price_cap"
 
 
-def test_affordable_offer_without_project_quota_is_reported_as_quota(monkeypatch):
+def test_affordable_offer_without_a_free_slot_is_reported_as_quota(monkeypatch):
     _save_run("queued")
-    offer = Offer("H100", 1, "it_h100", 1.0, 1500, "us-central2-b")
+    offer = Offer("H100", 1, 1.0, "eu-north1")
     text, startup = _wait_once(monkeypatch, offers=[offer], quota=False)
-    assert "Spot queued (GPU quota full: project Spot quota" in text
+    assert "Spot queued (GPU quota full: every Nebius region" in text
     assert startup["queue"]["reason"] == "gpu_quota_full"
 
 
 def test_quota_lookup_failure_is_not_reported_as_quota_full(monkeypatch):
     _save_run("queued")
-    offer = Offer("H100", 1, "it_h100", 1.0, 1500, "us-central2-b")
+    offer = Offer("H100", 1, 1.0, "eu-north1")
     text, startup = _wait_once(monkeypatch, offers=[offer], quota=None)
     assert "Spot queued (Spot market temporarily unreadable:" in text
     assert "GPU quota full" not in text
@@ -402,19 +387,19 @@ def test_cold_start_hint_only_after_a_gpu_is_assigned():
     assert "cold start typically takes 10-12 minutes" in run_status(booting)
 
 
-def test_accepted_bid_leaves_the_queue_and_counts_as_an_allocation(monkeypatch):
+def test_created_vm_leaves_the_queue_and_counts_as_an_allocation(monkeypatch):
     _save_run("provisioning")
     queue_board.join(RUN_ID, ("H100",))
     from flash import runtime_capsule
 
-    offer = Offer("H100", 1, "it_h100", 1.0, 1500, "us-central2-b")
+    offer = Offer("H100", 1, 1.0, "eu-north1")
     monkeypatch.setattr(queue, "wait_for_price", lambda *a, **kw: offer)
     monkeypatch.setattr(jobs, "scope_fingerprint", lambda: "scope")
     monkeypatch.setattr(jobs, "build_payload", lambda *a, **kw: {"payload": True})
     monkeypatch.setattr(jobs, "worker_image_for_gpu", lambda gpu: "worker")
     monkeypatch.setattr(runtime_capsule, "build_capsule", lambda *_a: (b"capsule", None))
-    monkeypatch.setattr(api, "create", lambda **kw: "bid_ok")
-    monkeypatch.setattr(api, "terminate", lambda _bid: None)
+    monkeypatch.setattr(api, "create", lambda **kw: "computeinstance-ok")
+    monkeypatch.setattr(api, "terminate", lambda _vm: None)
 
     class _Stop(Exception):
         pass
@@ -429,7 +414,7 @@ def test_accepted_bid_leaves_the_queue_and_counts_as_an_allocation(monkeypatch):
     log = io.StringIO()
     with pytest.raises(_Stop):
         jobs.submit_attempt(_spec(), log=log, on_handle=on_handle, deadline_at=time.time() + 3600)
-    assert "Spot: Mithril accepted the bid for 1x H100 in us-central2-b (bid_ok)" in log.getvalue()
+    assert "Spot: Nebius created 1x H100 in eu-north1 (computeinstance-ok)" in log.getvalue()
     assert queue_board.view(RUN_ID) is None
     assert [gpu for _, gpu in queue_board._load(queue_board._path())["allocations"]] == ["H100"]
 
@@ -438,15 +423,10 @@ def test_quota_refusal_is_recorded_and_logged_as_a_requeue(monkeypatch):
     from flash.providers.core.base import CapacityUnavailableError
     from flash.runner.supervise import execution
 
-    monkeypatch.setattr(api, "pages", lambda *a, **kw: [])
-
-    def refuse(*args, **kwargs):
-        raise client.MithrilApiError(
-            status=422,
-            reason="Self-serve GPU quota exceeded in cluster us-central2-b: using 16 of 16",
-        )
-
-    monkeypatch.setattr(api, "call", refuse)
+    fake = FakeNebius()
+    fake.create_error = client.NebiusApiError(code="ResourceExhausted")
+    monkeypatch.setattr(client, "call", fake)
+    monkeypatch.setattr(api, "call", fake)
     with pytest.raises(CapacityUnavailableError) as error:
         launch(monkeypatch)
     assert "quota" in error.value.cause.lower()
@@ -457,38 +437,30 @@ def test_quota_refusal_is_recorded_and_logged_as_a_requeue(monkeypatch):
     detail = f"provider refused the create for capacity (CapacityUnavailableError after {error.value.cause})"
     line = execution._spot_requeue_line(RUN_ID, 3, detail)
     assert line.startswith(
-        "Spot bid 3: provider refused (quota full); back in the queue at position 2 of 2; "
+        "Spot attempt 3: provider refused (quota full); back in the queue at position 2 of 2; "
         "nothing was provisioned or billed"
     )
     assert "failed" not in line.splitlines()[0]
 
 
-BILLING_REASON = (
-    "Payment method validation failed. Please add a valid payment method. If the issue persists, "
-    "contact support."
-)
-
-
-def test_billing_refusal_is_a_distinct_visible_requeue_not_capacity(monkeypatch):
-    """2026-11-20: a billing 400 was reported as "capacity" and "no GPU below the price cap"."""
+def test_account_refusal_is_a_distinct_visible_requeue_not_capacity(monkeypatch):
+    """An account refusal must never read as "capacity" or "no GPU below the price cap"."""
     from flash.providers.core import registry
     from flash.providers.core.base import Candidate, CapacityUnavailableError
     from flash.runner.lifecycle import deadlines
     from flash.runner.supervise import execution
 
-    run_id = "test"  # the run tests.test_mithril_api.launch bids for
+    run_id = "test"  # the run tests.test_nebius_api.launch creates for
     _save_run("provisioning", run_id=run_id)
-    monkeypatch.setattr(api, "pages", lambda *a, **kw: [])
-
-    def refuse(*args, **kwargs):
-        raise client.MithrilApiError(status=400, reason=BILLING_REASON)
-
-    monkeypatch.setattr(api, "call", refuse)
+    fake = FakeNebius()
+    fake.create_error = client.NebiusApiError(code="PermissionDenied")
+    monkeypatch.setattr(client, "call", fake)
+    monkeypatch.setattr(api, "call", fake)
     with pytest.raises(CapacityUnavailableError) as error:
         launch(monkeypatch)
     expected = (
-        "provider refused: account billing problem (payment method validation failed); "
-        "an operator must fix the provider account"
+        "provider refused: account billing problem (account permission or authentication "
+        "refused); an operator must fix the provider account"
     )
     assert error.value.cause.startswith(expected)
     assert error.value.definitive is True
@@ -525,39 +497,23 @@ def test_billing_refusal_is_a_distinct_visible_requeue_not_capacity(monkeypatch)
     assert "Spot queued (provider account billing problem: provider refused: account" in text
     assert startup["queue"]["reason"] == queue_board.REASON_ACCOUNT
 
-    # an accepted bid clears it; the run then shows no stale account error
+    # a created VM clears it; the run then shows no stale account error
     _save_run("provisioning", run_id=run_id)
     runner_status._update(run_id, "provisioning", error=error.value.cause)
-    from flash.providers.mithril.queue import set_account_error
+    from flash.providers.nebius.queue import set_account_error
 
     set_account_error(run_id, None)
     assert runner_status.get_status(run_id).error is None
-
-
-def test_capacity_and_quota_refusals_are_not_account_refusals():
-    assert queue_board.account_refusal(400, "No capacity for it_test in us-central2-b") is None
-    assert (
-        queue_board.account_refusal(
-            422, "Self-serve GPU quota exceeded in cluster us-central2-b: using 16 of 16"
-        )
-        is None
-    )
-    assert queue_board.account_refusal(400, BILLING_REASON) == "payment method validation failed"
-    assert queue_board.account_refusal(403, "Account is suspended") == (
-        "account suspended or disabled"
-    )
 
 
 def test_unknown_create_outcome_never_claims_nothing_was_billed(monkeypatch):
     from flash.providers.core.base import CapacityUnavailableError
     from flash.runner.supervise import execution
 
-    monkeypatch.setattr(api, "pages", lambda *a, **kw: [])
-
-    def timeout(*args, **kwargs):
-        raise client.MithrilApiError("Mithril operation failed or timed out")
-
-    monkeypatch.setattr(api, "call", timeout)
+    fake = FakeNebius()
+    fake.create_error = client.NebiusApiError("Nebius operation failed or timed out")
+    monkeypatch.setattr(client, "call", fake)
+    monkeypatch.setattr(api, "call", fake)
     with pytest.raises(CapacityUnavailableError) as error:
         launch(monkeypatch)
     assert error.value.definitive is False
@@ -587,8 +543,8 @@ def test_unknown_create_outcome_never_claims_nothing_was_billed(monkeypatch):
     assert result.detail.startswith(execution.UNKNOWN_CREATE_DETAIL)
     line = execution._spot_requeue_line(RUN_ID, 2, result.detail)
     head = line.splitlines()[0]
-    assert head.startswith("Spot bid 2: create outcome unknown and no bid has appeared; ")
-    assert "any late bid will be cancelled before the next attempt bids" in head
+    assert head.startswith("Spot attempt 2: create outcome unknown and no VM has appeared; ")
+    assert "any late VM will be deleted before the next attempt creates one" in head
     assert "nothing was provisioned" not in line
     assert "billed" not in head
 
@@ -597,14 +553,16 @@ def test_definitive_refusal_keeps_the_nothing_billed_assurance():
     from flash.providers.core.base import CapacityUnavailableError
     from flash.runner.supervise import execution
 
-    refusal = CapacityUnavailableError("Mithril refused the Spot bid (http 400); requeuing")
+    refusal = CapacityUnavailableError(
+        "Nebius refused the Spot create (nebius InvalidArgument); requeuing"
+    )
     assert refusal.definitive is True
     line = execution._spot_requeue_line(
         RUN_ID,
         1,
-        "provider refused the create for capacity (CapacityUnavailableError after http 400)",
+        "provider refused the create for capacity (CapacityUnavailableError after nebius InvalidArgument)",
     )
-    assert line.startswith("Spot bid 1: provider refused (capacity); back in the queue")
+    assert line.startswith("Spot attempt 1: provider refused (capacity); back in the queue")
     assert "nothing was provisioned or billed" in line.splitlines()[0]
 
 
