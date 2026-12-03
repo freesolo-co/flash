@@ -342,12 +342,20 @@ def _private_spot_queue_board(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _private_spot_offer_failures(monkeypatch, tmp_path):
+    """Each test counts Spot region and class failures in its own file, never ~/.flash."""
+    from flash.providers.nebius import offer_failures
+
+    path = tmp_path / ".spot-queue" / "offer_failures.json"
+    monkeypatch.setattr(offer_failures, "_path", lambda: path)
+
+
+@pytest.fixture(autouse=True)
 def _private_spot_region_state(monkeypatch):
-    """Per-test tenant project cache and region refusal history; never shared between tests."""
-    from flash.providers.nebius import api, queue
+    """Per-test tenant project cache; never shared between tests."""
+    from flash.providers.nebius import api
 
     monkeypatch.setattr(api, "_tenant_projects", (0.0, ()))
-    monkeypatch.setattr(queue, "_refusals", {})
 
 
 @pytest.fixture(autouse=True)

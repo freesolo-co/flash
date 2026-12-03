@@ -14,6 +14,9 @@ class SpotJobHandle(InstanceJobHandle):
     phase: str
     scope: str
     gpu_count: int = 1
+    # The Nebius region the VM runs in, so a preemption can rule that region out for the run.
+    # Empty for handles persisted before it was recorded.
+    region: str = ""
     provider = "spot"
 
     @staticmethod
@@ -30,6 +33,7 @@ class SpotJobHandle(InstanceJobHandle):
             "phase": self.phase,
             "gpu_count": self.gpu_count,
             "scope": self.scope,
+            **({"region": self.region} if self.region else {}),
         }
 
     @staticmethod
@@ -44,6 +48,10 @@ class SpotJobHandle(InstanceJobHandle):
         if type(count) is not int or count not in (1, 8):
             raise ValueError("invalid Nebius Spot gpu_count")
         fields["gpu_count"] = count
+        region = data.get("region", "")
+        if not isinstance(region, str) or region != region.strip():
+            raise ValueError("invalid Nebius Spot region")
+        fields["region"] = region
         return fields
 
 

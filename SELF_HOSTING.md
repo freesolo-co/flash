@@ -62,11 +62,19 @@ training retries; waiting respects cancellation and the run deadline.
 
 A region's slot count includes preemptible VMs from other owners in that project. Two
 queued runs may see the same free slot; the loser's create is refused for quota and
-requeued. After a quota or capacity refusal, that region's offers for that class go last
-for five minutes, so retries try the other affordable regions and classes first; a refused
-region that is the only affordable one is still retried. A definitively refused create requeues only after reconciliation finds no VM
+requeued. A definitively refused create requeues only after reconciliation finds no VM
 under the attempt's name; an ambiguous create is rechecked once and otherwise requeued,
 and the next attempt deletes any VM the earlier one created late before it creates.
+
+Each region and class gets one retry per run. A preemption, a VM Nebius never gave hardware
+(it never boots), or a create refused for quota or capacity counts as a failure of that
+pair; after its second failure the run never asks for it again and takes the next pair in
+the usual order (H100 first, then the cheapest live price). After an eu-north1 H100 fails
+twice, a run that also accepts H200 tries H200 in eu-north1, then in us-central1. When
+every affordable pair has failed twice, the run fails with `spot_capacity_exhausted`
+("No Spot capacity ..."), an infrastructure failure, instead of queueing again. A run
+waiting only because no price is under its cap still waits. Counts are kept under
+`RUNS_DIR/.spot-queue/offer_failures.json`, so they survive a control-plane restart.
 
 Every Spot quote is priced at the top Spot rate ($1.56 per GPU-hour), because any run may
 end up on an H200. Each stretch is then billed at the class it actually ran on ($1.26 for

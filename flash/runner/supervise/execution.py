@@ -14,6 +14,7 @@ from flash._internal.background import checkpoint, pause
 from flash.core.spec import JobSpec
 from flash.runner.lifecycle.attempts import AttemptLaunchClaim
 from flash.runner.supervise.retry_decision import (
+    SPOT_CAPACITY_EXHAUSTED_FAILURE,
     UNRECONCILED_CREATE_FAILURE,
     FailureObservation,
     _candidate_usable_vram_gb,
@@ -448,6 +449,7 @@ def _submit_provider(ctx: _SubmitContext, prepared, candidate_plan):
     from flash.providers.core.base import (
         CapacityUnavailableError,
         PollResult,
+        SpotCapacityExhaustedError,
         UnreconciledCreateError,
     )
     from flash.providers.core.registry import get_provider
@@ -472,6 +474,9 @@ def _submit_provider(ctx: _SubmitContext, prepared, candidate_plan):
         return provider.submit_attempt(run_spec, **submit_kwargs), False
     except _TerminalHandleRace:
         raise
+    except SpotCapacityExhaustedError as exc:
+        # nothing is running: every affordable Spot pair already failed this run twice.
+        return PollResult(False, failure=SPOT_CAPACITY_EXHAUSTED_FAILURE, detail=str(exc)), True
     except CapacityUnavailableError as exc:
         # Either the provider definitively refused the create (quota/capacity) and nothing was
         # provisioned, or the outcome is unknown and bounded reconciliation found nothing yet (the
