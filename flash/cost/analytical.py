@@ -681,8 +681,13 @@ def _offline_gpu_shape(config: RunConfig) -> tuple[str, int, int, str, float]:
             ranked.append(
                 (
                     (
-                        # same order as the allocator: Spot takes the cheapest rental, then class.
-                        spot_shape_price(gpu, count) if provider == "spot" else 0,
+                        # same order as the allocator: Spot takes the cheapest job (the class's own
+                        # fixed rate x cards x step time), then class.
+                        (
+                            float(spot_shape_price(gpu, count)) * step_seconds
+                            if provider == "spot"
+                            else 0
+                        ),
                         spot_priority(gpu) if provider == "spot" else 0,
                         hourly * count * step_seconds,
                     ),

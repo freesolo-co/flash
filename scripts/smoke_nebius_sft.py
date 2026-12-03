@@ -171,7 +171,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
     parser.add_argument("--run-paid-test", action="store_true", required=True)
-    parser.add_argument("--gpu", choices=("H100", "H200"), default="H100")
+    parser.add_argument("--gpu", choices=("H100", "H200", "RTX Pro 6000"), default="H100")
     parser.add_argument("--model", default="Qwen/Qwen3.5-9B")
     parser.add_argument(
         "--entry-price-cap",

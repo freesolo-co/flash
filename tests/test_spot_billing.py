@@ -187,6 +187,15 @@ def test_supervisor_records_the_class_actually_rented(chosen, remote, expected):
 def test_submit_records_the_spot_tariff_only_for_spot_runs():
     from flash.runner.lifecycle.submit import _spot_tariff
 
-    assert _spot_tariff(spot_spec("H100")) == tariff() == {"H100": 1.26, "H200": 1.56, "B200": 2.06}
+    assert (
+        _spot_tariff(spot_spec("H100"))
+        == tariff()
+        == {
+            "H100": 1.26,
+            "H200": 1.56,
+            "B200": 2.06,
+            "RTX Pro 6000": 1.10,
+        }
+    )
     regular = replace(spot_spec(), gpu=GpuSpec(type="H100", count=1, provider="modal"))
     assert _spot_tariff(regular) is None

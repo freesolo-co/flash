@@ -174,6 +174,47 @@ def _raise_if_cancelled_keeping_cleanup(run_id, handle):
         raise
 
 
+def _offer_cost(spec):
+    """``offer -> estimated dollars per step`` at the offer's live price, or None if unpriceable.
+
+    Reuses the allocator's per-step ranker so the queue and the allocator price a run identically.
+    """
+    from flash.cost.spec import sft_ranking_overrides
+    from flash.providers.core.allocator import _step_cost_ranker
+    from flash.providers.core.base import Candidate
+
+    try:
+        overrides = sft_ranking_overrides(spec)
+    except Exception:
+        overrides = {}  # rank on the authored knobs rather than not at all
+    try:
+        ranker = _step_cost_ranker(
+            spec.model,
+            spec.algorithm,
+            spec.train,
+            spec.thinking,
+            spec.model_revision,
+            overrides,
+        )
+    except Exception:
+        return None
+    if ranker is None:
+        return None
+
+    def cost_of(offer):
+        return ranker(
+            Candidate(
+                provider="spot",
+                gpu=offer.gpu,
+                hourly_usd=offer.hourly_usd,
+                vram_gb=get_gpu_info(offer.gpu).vram_gb,
+                gpu_count=offer.count,
+            )
+        )
+
+    return cost_of
+
+
 def submit_attempt(
     spec,
     *,
@@ -203,6 +244,7 @@ def submit_attempt(
         gpu_count=count,
         deadline_at=deadline_at,
         log=log,
+        cost_of=_offer_cost(spec),
     )
     gpu = offer.gpu
     if gpu != allocated:

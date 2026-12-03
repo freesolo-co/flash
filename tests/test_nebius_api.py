@@ -311,7 +311,8 @@ def test_offers_span_every_configured_region_under_the_cap(monkeypatch):
                 ("eu-west1", "gpu-h200-sxm", "1.40"),  # not configured
                 ("us-central1", "gpu-b200-sxm", "2.10"),  # over the $2.06 B200 cap
                 ("us-central1", "gpu-b200-sxm-a", "0.99"),  # me-west1's platform name
-                ("us-central1", "gpu-rtx6000", "0.50"),  # not a Spot class
+                ("us-central1", "gpu-rtx6000", "0.50"),  # RTX Pro 6000, one card only
+                ("us-central1", "gpu-rtx6000-a", "0.40"),  # eu-south1/uk-south2's platform name
             ]
         ),
     )
@@ -321,6 +322,7 @@ def test_offers_span_every_configured_region_under_the_cap(monkeypatch):
         ("H100", 8, "eu-north1"),
         ("H200", 1, "eu-north1"),
         ("H200", 8, "eu-north1"),
+        ("RTX Pro 6000", 1, "us-central1"),
     }
 
 

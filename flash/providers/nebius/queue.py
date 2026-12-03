@@ -83,15 +83,34 @@ def _queue_reason(lookup_failed, slots_full, view, account_error=None, *, cyclin
     )
 
 
-def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None):
+def _offer_key(offer, cost_of):
+    """Rank an offer on estimated dollars per step, falling back to its live $/hr.
+
+    The step count does not depend on the class, so dollars per step orders offers exactly as total
+    job cost would. An offer the cost model cannot price ranks on $/hr after every priced one, so
+    the two bases are never compared.
+    """
+    from flash.providers.nebius.pricing import priority
+
+    cost = None
+    if cost_of is not None:
+        with contextlib.suppress(Exception):
+            cost = cost_of(offer)
+    if cost is None or not cost > 0:
+        return (1, offer.hourly_usd, priority(offer.gpu), offer.region)
+    return (0, cost, priority(offer.gpu), offer.region)
+
+
+def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None, cost_of=None):
     """Wait for any fitting class below its cap in a region with a free slot; never spend meanwhile.
 
     ``gpu`` is one class or a tuple of interchangeable classes (``pricing.interchangeable``). The
-    run takes whichever comes up first; when several qualify at once, priority order then price.
+    run takes whichever comes up first; when several qualify at once, the lowest estimated job cost
+    (``cost_of(offer)``: dollars per step at the live price) wins, then priority order. Without
+    ``cost_of``, or for an offer it cannot price, the live $/hr is used instead.
     While it waits, status and log say why, where the run stands among Flash's queued Spot runs,
     and a rough ETA when recent allocations support one.
     """
-    from flash.providers.nebius.pricing import priority
     from flash.runner.lifecycle.startup import record_startup_stage
     from flash.runner.lifecycle.status import _update
     from flash.runner.supervise.errors import _RunCancelled
@@ -153,12 +172,9 @@ def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None):
                 if _update(run_id, "provisioning") is False:
                     queue_board.leave(run_id, allocated=False)
                     raise _RunCancelled(f"run {run_id} went terminal while queued")
-                # the cheapest live price, whatever the class (a B200 under an H100's price wins);
-                # class priority only breaks a tie.
-                return min(
-                    offers,
-                    key=lambda offer: (offer.hourly_usd, priority(offer.gpu), offer.region),
-                )
+                # the cheapest job, whatever the class: live price x estimated step time (a B200 that
+                # is 4x faster at 2x the price wins); class priority only breaks a tie.
+                return min(offers, key=lambda offer: _offer_key(offer, cost_of))
         except (CapacityLookupError, NebiusApiError, TimeoutError):
             lookup_failed = True
         view = queue_board.join(run_id, gpus)
