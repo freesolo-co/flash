@@ -843,17 +843,17 @@ def _capture_engine_args(modal_app_module, monkeypatch, tmp_path, base_model: st
     return _load_engine_and_args(modal_app_module, monkeypatch, tmp_path, base_model)[1]
 
 
-def test_9b_base_engine_uses_rank_64_caps_and_hands_vllm_the_stats_logger(
+def test_9b_base_engine_uses_rank_128_caps_and_hands_vllm_the_stats_logger(
     modal_app_module, monkeypatch, tmp_path
 ):
     engine, args = _load_engine_and_args(
         modal_app_module, monkeypatch, tmp_path, "Qwen/Qwen3.5-9B-Base"
     )
-    assert (args.max_loras, args.max_cpu_loras, args.max_lora_rank) == (16, 64, 64)
+    assert (args.max_loras, args.max_cpu_loras, args.max_lora_rank) == (16, 64, 128)
     assert args.disable_log_stats is True  # vLLM's own periodic logger stays off
     assert engine.engine.stat_loggers == [engine.engine_stats.factory]
     health = engine._health()
-    assert (health["max_loras"], health["max_cpu_loras"], health["max_lora_rank"]) == (16, 64, 64)
+    assert (health["max_loras"], health["max_cpu_loras"], health["max_lora_rank"]) == (16, 64, 128)
     assert health["engine_stats"]["steps"] == 0
 
 
