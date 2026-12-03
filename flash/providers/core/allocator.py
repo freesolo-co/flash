@@ -310,7 +310,7 @@ def _structurally_fits(available, need: int, cap: int, executed_width, acceptabl
                 continue
             counts = rentable_gpu_counts(min(cap, gpu_class.max_count))
             if name == "spot":
-                from flash.providers.mithril.pricing import SPOT_GPUS
+                from flash.providers.nebius.pricing import SPOT_GPUS
 
                 counts = tuple(n for n in counts if n in SPOT_GPUS[gpu_class.name].counts)
             elif name == "lambda":
@@ -837,7 +837,7 @@ def _reject_pinned_misfit(available, need, executed_width, model_id, algorithm) 
     Lambda shape -- it sells no H200) at any card count can hold this model/algorithm.
     """
     if available == ("spot",):
-        from flash.providers.mithril.pricing import MAX_SPOT_CARDS, spot_unsupported_message
+        from flash.providers.nebius.pricing import MAX_SPOT_CARDS, spot_unsupported_message
 
         if not _structurally_fits(("spot",), need, MAX_SPOT_CARDS, executed_width):
             raise UnsupportedGpuError(spot_unsupported_message(model_id, algorithm, need))

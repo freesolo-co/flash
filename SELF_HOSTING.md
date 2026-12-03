@@ -1,81 +1,90 @@
-# Mithril Spot training
+# Nebius Spot training
 
-Set `[gpu] spot = true` to use Mithril's Compute API. Modal remains the default;
+Set `[gpu] spot = true` to train on Nebius preemptible VMs. Modal remains the default;
 Spot never falls back to Modal or on-demand reservations.
 
 ## Operator setup
 
-Set these secrets/configuration on the control plane:
+Install the pinned `nebius` CLI (published images build it in with `INSTALL_NEBIUS=true`),
+mount an authenticated service-account profile at `/root/.nebius`, and set on the control
+plane:
 
-- `FLASH_MITHRIL_API_KEY`: Mithril API key with access to the intended project.
-- `FLASH_MITHRIL_PROJECT_ID`: project FID from `GET /v2/projects`.
-- There is no region setting. Flash admits offers from every region's auctions, bids in the
-  region of the cheapest qualifying offer, and each bid keeps its own region. Ownership is the
-  project.
-- Optional `FLASH_MITHRIL_IMAGE_VERSION`: GPU host image version FID. Otherwise,
-  Mithril selects the region's default image. Use an image with Docker, a compatible
-  NVIDIA driver, NVIDIA container toolkit, Python 3 and outbound registry/Azure access.
-- Optional `FLASH_MITHRIL_SSH_KEY_IDS`: comma-separated existing SSH key FIDs for diagnostics.
+- `FLASH_NEBIUS_TENANT_ID`: the tenant that owns every Spot project. It is the ownership
+  scope recorded on runs and attempt handles, so adding or removing a region never orphans
+  a live VM.
+- `FLASH_NEBIUS_REGIONS`: JSON object of every region Spot may use. Nebius gives each region
+  its own project, subnet and host image, and counts the preemptible-VM quota per region:
 
-Host images are selected through the Mithril API; no provider CLI is needed.
-Keep the existing worker image, Azure artifact and runtime-secret configuration.
-The Mithril API key stays on the control plane; workers receive only their runtime
-credentials. Use a dedicated project for Flash training.
+  ```json
+  {
+    "eu-north1": {
+      "project_id": "project-...",
+      "subnet_id": "vpcsubnet-...",
+      "image_id": "computeimage-...",
+      "preemptible_vm_limit": 10
+    },
+    "us-central1": {"project_id": "...", "subnet_id": "...", "image_id": "..."}
+  }
+  ```
+
+  `image_id` is a GPU host image in that region with Docker, a compatible NVIDIA driver,
+  NVIDIA container toolkit, Python 3 and outbound registry/Azure access. Set
+  `preemptible_vm_limit` to the region's `compute.instance.preemptible.count` quota so runs
+  wait for a free slot instead of being refused.
+
+Keep the existing worker image, Azure artifact and runtime-secret configuration. The Nebius
+profile stays on the control plane; workers receive only their runtime credentials. Use
+dedicated projects for Flash training. The service account must be able to list the tenant's
+projects: Flash looks for its VMs in every project of the tenant, so a VM in a region later
+removed from `FLASH_NEBIUS_REGIONS` is still polled, deleted and swept, never leaked.
 
 ## Admission, prices and recovery
 
-| GPU | Fixed estimate / charge rate | Cap per GPU-hour (start below, keep running through) |
-| --- | ---: | ---: |
-| H100 | $1.20 | $1.20 |
-| H200 | $3.20 | $3.51 |
+| GPU | Fixed estimate / charge rate and cap per GPU-hour |
+| --- | ---: |
+| H100 | $1.26 |
+| H200 | $1.56 |
 
-The policy lives in `flash/providers/mithril/pricing.py`. Flash joins the authenticated
-instance-type catalog to live auctions in every region, admitting only advertised SXM
-shapes with sufficient VRAM, capacity and local scratch. Supported counts are 1 and 8;
-a listed eight-GPU auction never implies single-GPU availability. Spot offers H100 and
-H200 only. A queued run waits for every class with at least its allocated class's VRAM
-(for 9B and 0.8B models, H100 or H200) and takes whichever comes up first; when both
-qualify at once, H100 then H200, then price. The attempt's spec names the class rented.
-Allocation never reads live prices: it picks the highest-priority fitting catalog
-shape, so a run is always admitted and waits in the queue until a fitting class is
-below its cap.
+The policy lives in `flash/providers/nebius/pricing.py`. Each class's rate is also its cap:
+a VM is created only while Nebius's live Spot price for that class is at or below it, and
+the VM runs under a Nebius Spot pricing policy whose max price is the cap, so it keeps
+running up to it. Supported counts are 1 and 8 GPUs.
 
-Mithril reports prices and accepts bids **per instance-hour**. Flash divides the
-auction price by the actual GPU count for admission and multiplies the hold cap by
-that count for the bid. It requests one instance, not one instance per GPU.
-Admission accepts a price at or below the same cap the bid uses: an eight-H200 price of
-$28.08 passes the $3.51/GPU-hour cap, while $28.16 does not. Current market prices may
-leave all jobs queued.
-Malformed or unavailable prices fail closed. Jobs recheck every 60 seconds without
-creating bids or consuming training retries; waiting respects cancellation and the
-run deadline. The selected GPU count and disk requirement are rechecked before launch.
-Project Spot quotas are checked for the exact instance type, including usage by
-other jobs. Exhausted or unreadable quotas keep the job queued. Missing shape
-quota rows defer to server enforcement. Definitively refused creates with confirmed
-quota exhaustion requeue only after reconciliation finds no bid; unknown POST
-outcomes remain fail-closed. Organization-level limits remain server-enforced.
+Flash reads Nebius's public Spot prices for every configured region. A queued run waits for
+every class with at least its allocated class's VRAM (an H100 run also takes an H200) and
+launches on the first one within its cap: cheapest class first (H100, then H200), then the
+cheapest live price, in any configured region with a free preemptible-VM slot. The
+attempt's spec names the class rented. Allocation never reads live prices: it picks the
+highest-priority fitting catalog shape, so a run is always admitted and waits in the queue
+until a fitting class is below its cap. Malformed, unavailable or stale (over five minutes)
+prices fail closed. Jobs recheck every 60 seconds without creating VMs or consuming
+training retries; waiting respects cancellation and the run deadline.
 
-Every Spot quote is priced at the top Spot rate ($3.20 per GPU-hour), because any run may
-end up on an H200. Each stretch is then billed at the class it actually ran on ($1.20 for
-H100, $3.20 for H200), including runs that resume on a different class after a preemption.
+A region's slot count includes preemptible VMs from other owners in that project. Two
+queued runs may see the same free slot; the loser's create is refused for quota and
+requeued. After a quota or capacity refusal, that region's offers for that class go last
+for five minutes, so retries try the other affordable regions and classes first; a refused
+region that is the only affordable one is still retried. A definitively refused create requeues only after reconciliation finds no VM
+under the attempt's name; an ambiguous create is rechecked once and otherwise requeued,
+and the next attempt deletes any VM the earlier one created late before it creates.
+
+Every Spot quote is priced at the top Spot rate ($1.56 per GPU-hour), because any run may
+end up on an H200. Each stretch is then billed at the class it actually ran on ($1.26 for
+H100, $1.56 for H200), including runs that resume on a different class after a preemption.
 Heartbeats credit usage to the class the run is on at the time (newly reached training
 steps, or custom-session seconds), and settlement charges the accepted quote x the
 completed-work share x (usage-weighted rate / quoted rate), never more than the quote.
 Rates are recorded on each run at submission, so a later rate change never reprices an
-accepted quote. The existing completed-work/session-time settlement rules otherwise apply.
-These estimates are not Mithril invoices and exclude network, taxes and other charges.
-The same cap bounds both admission and subsequent compute pricing.
+accepted quote. These estimates are not Nebius invoices and exclude network, taxes and
+other charges.
 
-Each attempt owns one bid. Its durable resource handle stores the **bid FID**, so
-cancellation also stops unallocated bids and automatic reallocation. Cleanup confirms
-both bid termination and stopped instances. An ambiguous create is reconciled by
-attempt name and ownership; it is never blindly retried. Preemption or relocation
-ends the attempt, cancels the bid, and lets Flash resume a fresh attempt from its
-latest fully uploaded trainer checkpoint. SIGTERM interruption is treated as Spot
-preemption, not a budgeted worker fault, including custom jobs with zero retries. Workers atomically claim their attempt
-in private Azure storage, preventing a duplicate or replacement host from running
-the same attempt twice. Flash does not install a service to restart training after
-Mithril reboots a preserved boot disk.
+Each attempt owns one VM, labelled with its run, attempt, spec and source digests. Its
+durable resource handle stores the **instance id**; cleanup deletes the VM and confirms it
+is gone. Preemption stops the VM (`on_preemption: STOP`), which ends the attempt; Flash
+deletes it and resumes a fresh attempt from its latest fully uploaded trainer checkpoint.
+SIGTERM interruption is treated as Spot preemption, not a budgeted worker fault, including
+custom jobs with zero retries. Workers atomically claim their attempt in private Azure
+storage, preventing a duplicate or restarted host from running the same attempt twice.
 
 Spot saves the first and final completed step, explicit `train.save_at_steps`, and
 before another step of similar duration would exceed ten minutes of unsaved work.
@@ -85,49 +94,42 @@ for Spot. Work since the latest complete upload may be repeated after preemption
 
 ## Worker startup and custom algorithms
 
-The startup script downloads checksum-verified launch data and the Flash capsule
-from private Azure storage. Large payloads stay outside Mithril's 10,000-character
-startup-script limit. Runtime files are root-only; restrict access to bid metadata,
-startup scripts and the artifact container because they contain scoped credentials.
-Docker image layers and training scratch use the host's ephemeral `/mnt/local`
-storage. Flash creates no persistent Mithril volumes. Uploaded Azure checkpoints
-remain the durable recovery source.
+The cloud-init user data downloads checksum-verified launch data and the Flash capsule
+from private Azure storage, so large payloads stay outside Nebius's 32 KiB user-data limit.
+Runtime files are root-only; restrict access to instance metadata and the artifact
+container because they contain scoped credentials. Docker image layers and training
+scratch use the VM's non-replicated SSD boot disk (at least 279 GiB). Flash creates no
+persistent Nebius disks. Uploaded Azure checkpoints remain the durable recovery source.
 
-Workers stop at their absolute deadline and shut down the host on exit. The control
-plane must remain available to cancel the bid and confirm resource cleanup; host
-shutdown alone does not cancel a Mithril bid. Normal completion, cancellation and
-orphan reconciliation all cancel the owned bid.
+Workers stop at their absolute deadline and shut down the host on exit. The control plane
+deletes the VM on normal completion, cancellation and orphan reconciliation.
 
-`algorithm = "custom"` supports exactly one Spot GPU. The worker publishes port 8000
-through Mithril's `foundrypf` utility and serves the existing per-attempt pinned TLS
-session. The controller receives the running instance's public IPv4 address, session
-token and certificate from `GET /v1/runs/{id}/custom`. After preemption, it reconnects
-to a new attempt and invokes `main(client)` again; continue from `client.step` and
-`client.restored_state`. Custom billing still accumulates session time across attempts.
-
-References: [Compute API](https://docs.mithril.ai/compute-api/compute-api-reference/spot),
-[Spot lifecycle](https://docs.mithril.ai/compute-and-storage/spot-bids),
-[startup scripts](https://docs.mithril.ai/compute-and-storage/startup-scripts), and
-[port forwarding](https://docs.mithril.ai/compute-and-storage/managing-open-ports).
+`algorithm = "custom"` supports exactly one Spot GPU. The worker publishes port 8000 on the
+VM's public IPv4 address and serves the existing per-attempt pinned TLS session; the
+region's security rules must allow inbound TCP 8000. The controller receives the running
+instance's public address, session token and certificate from
+`GET /v1/runs/{id}/custom`. After preemption, it reconnects to a new attempt and invokes
+`main(client)` again; continue from `client.step` and `client.restored_state`. Custom
+billing still accumulates session time across attempts.
 
 To qualify a configured account with paid resources, prepare a disposable private
 Azure artifact repository and run:
 
 ```sh
-python scripts/smoke_mithril_sft.py --run-paid-test --repo owner/private-test-dataset
+python scripts/smoke_nebius_sft.py --run-paid-test --repo owner/private-test-dataset
 ```
 
-This rents one H100 at a time and requests cancellation after checkpoint 1 is durable.
-The small first run may finish step 2 before cancellation takes effect. A new bid
-restores the latest checkpoint with the target extended to step 4, proving that
-recovery executes additional optimizer steps in either case. Each attempt is limited to
-45 minutes. The harness cancels its bids; test artifacts remain in private storage.
-It will stay queued if the regional H100 price is not below the unchanged entry cap.
+This rents one H100 at a time and deletes the first VM after checkpoint 1 is durable.
+The small first run may finish step 2 before deletion takes effect. A new VM restores the
+latest checkpoint with the target extended to step 4, proving that recovery executes
+additional optimizer steps in either case. Each attempt is limited to 45 minutes. The
+harness deletes its VMs; test artifacts remain in private storage. It stays queued while no
+configured region's H100 price is at or below the cap.
 
-For an explicitly paid qualification when current prices exceed the normal entry
-threshold, select `--gpu H200 --entry-price-cap 2`. This changes admission only in
-the smoke-test process and refuses caps above that GPU's existing hold cap. It does
-not change production pricing. `--model` selects the model to qualify.
+For an explicitly paid qualification when current prices exceed the cap, pass
+`--entry-price-cap` (for example `--gpu H200 --entry-price-cap 1.5`). This changes admission
+only in the smoke-test process and refuses caps above that GPU's existing cap. It does not
+change production pricing. `--model` selects the model to qualify.
 
 # Hosted model capacity and providers
 

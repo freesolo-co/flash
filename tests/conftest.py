@@ -333,21 +333,21 @@ def _private_pending_submissions(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def _private_spot_region_cooldown(monkeypatch, tmp_path):
-    """Each test sees its own (empty) Spot region cooldown, never the developer's ~/.flash."""
-    from flash.providers.mithril import region_health
-
-    path = tmp_path / ".spot-region-health" / "cooldown.json"
-    monkeypatch.setattr(region_health, "_path", lambda: path)
-
-
-@pytest.fixture(autouse=True)
 def _private_spot_queue_board(monkeypatch, tmp_path):
     """Each test sees its own (empty) Spot queue board, never the developer's ~/.flash."""
-    from flash.providers.mithril import queue_board
+    from flash.providers.nebius import queue_board
 
     path = tmp_path / ".spot-queue" / "board.json"
     monkeypatch.setattr(queue_board, "_path", lambda: path)
+
+
+@pytest.fixture(autouse=True)
+def _private_spot_region_state(monkeypatch):
+    """Per-test tenant project cache and region refusal history; never shared between tests."""
+    from flash.providers.nebius import api, queue
+
+    monkeypatch.setattr(api, "_tenant_projects", (0.0, ()))
+    monkeypatch.setattr(queue, "_refusals", {})
 
 
 @pytest.fixture(autouse=True)

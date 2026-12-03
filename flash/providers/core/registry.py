@@ -58,7 +58,7 @@ def _get_provider(key: str) -> Provider:
 
         return PROVIDER
     if key == "spot":
-        from flash.providers.mithril.provider import PROVIDER
+        from flash.providers.nebius.provider import PROVIDER
 
         return PROVIDER
     if key == "lambda":

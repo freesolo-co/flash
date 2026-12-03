@@ -24,10 +24,10 @@ def require_recorded_scope(status) -> None:
     """A lost launch must be reconciled in the same workspace and environment."""
     spot_scope = getattr(status, "submitted_spot_scope", None)
     if spot_scope is not None:
-        from flash.providers.mithril.config import scope_fingerprint as spot_scope_fingerprint
+        from flash.providers.nebius.config import scope_fingerprint as spot_scope_fingerprint
 
         if spot_scope != spot_scope_fingerprint():
-            raise RuntimeError("Mithril project or region differs from this run's owner")
+            raise RuntimeError("Nebius project or region differs from this run's owner")
     lambda_scope = getattr(status, "submitted_lambda_scope", None)
     if lambda_scope is not None:
         from flash.providers.lambda_.config import scope_fingerprint as lambda_scope_fingerprint

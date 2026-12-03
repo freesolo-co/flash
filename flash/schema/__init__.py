@@ -451,7 +451,7 @@ def _authored_gpu_provider(gpu_raw: dict[str, Any], *, spot: bool) -> str:
         )
     if spot and provider not in ("", "spot"):
         raise ConfigError(
-            f"gpu.spot = true pins Mithril Spot and conflicts with gpu.provider = {provider!r}; "
+            f"gpu.spot = true pins Nebius Spot and conflicts with gpu.provider = {provider!r}; "
             "keep only one"
         )
     if provider == "spot" and "spot" in gpu_raw and not spot:

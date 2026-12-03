@@ -1,10 +1,10 @@
-"""One fixed Spot rate per GPU class, in USD per GPU-hour, and the price cap Flash bids at.
+"""One fixed Spot rate per GPU class, in USD per GPU-hour, and the price cap Flash holds at.
 
 These are user-selected thresholds, not current market prices or capacity guarantees.
-``hourly_usd`` is what Flash estimates and charges. ``keep_running_usd`` is the cap: a rental
-starts only while the live price is at or below it, and it is the Mithril bid's limit price, which
-keeps a running VM up to it. The cap equals the rate unless a class sets it apart (H200).
-GPU priority follows insertion order: H100, H200.
+``hourly_usd`` is what Flash estimates and charges. ``keep_running_usd`` is the cap: a VM is created
+only while Nebius's live Spot price is at or below it, and it is the max price of the Nebius Spot
+pricing policy the VM runs under, which keeps a running VM up to it. The cap equals the rate unless
+a class sets it apart. GPU priority follows insertion order (cheapest, then fastest): H100, H200.
 """
 
 from dataclasses import dataclass
@@ -15,26 +15,30 @@ from flash.providers.core.base import canonical_gpu
 
 @dataclass(frozen=True)
 class SpotGpu:
+    # the Nebius compute platform and its per-GPU vCPU and memory (presets scale with the count)
+    platform: str
+    cpu: int
+    memory_gib: int
     # the charged rate, and by default the one cap: start at or below it, keep running up to it
     hourly_usd: Decimal
     counts: tuple[int, ...] = (1, 8)
-    # the cap and bid limit price. Unset, it is the rate. A class whose auction clears at the rate
-    # raises it above the rate so its bids win (H200); only a paid smoke test lowers it below the
-    # rate (scripts/smoke_mithril_sft.py).
+    # the cap and pricing-policy max price. Unset, it is the rate.
     keep_running_usd: Decimal | None = None
 
     def __post_init__(self) -> None:
         if self.keep_running_usd is None:
             object.__setattr__(self, "keep_running_usd", self.hourly_usd)
 
+    def preset(self, count: int) -> str:
+        if type(count) is not int or count not in self.counts:
+            raise ValueError("unsupported Nebius GPU count")
+        return f"{count}gpu-{self.cpu * count}vcpu-{self.memory_gib * count}gb"
 
+
+# Cheapest first, then faster: a run that fits several classes takes the first one under its cap.
 SPOT_GPUS = {
-    "H100": SpotGpu(Decimal("1.20")),
-    # 2026-11-20: us-central2-b, the one US H200 x1 pool, cleared at exactly $3.20. Bids with a $3.20
-    # limit sat Open (instances STATUS_NEW) for the whole boot window, attempt after attempt. The
-    # cap leaves headroom over that market; Mithril bills the clearing price, not the limit. The
-    # charged rate is unchanged.
-    "H200": SpotGpu(Decimal("3.20"), keep_running_usd=Decimal("3.51")),
+    "H100": SpotGpu("gpu-h100-sxm", 16, 200, Decimal("1.26")),
+    "H200": SpotGpu("gpu-h200-sxm", 16, 200, Decimal("1.56")),
 }
 
 

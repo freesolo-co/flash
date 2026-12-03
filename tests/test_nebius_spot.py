@@ -7,23 +7,22 @@ from types import SimpleNamespace
 import pytest
 
 from flash.providers.core.registry import get_provider, validated_provider_preferences
-from flash.providers.mithril import api, prices, queue
-from flash.providers.mithril.pricing import accepts_price
+from flash.providers.nebius import api, prices, queue
+from flash.providers.nebius.pricing import accepts_price
 
 
 @pytest.mark.parametrize(
     ("gpu", "value", "accepted"),
     [
         ("H100", "0.79", True),
-        ("H100", "1.10", True),
-        ("H100", "1.20", True),  # the cap is inclusive
-        ("H100", "1.21", False),
-        ("H100", "2.10", False),  # the former cap no longer admits
-        ("H200", "2.39", True),
-        ("H200", "3.20", True),  # the charged rate is admitted with headroom to win the auction
-        ("H200", "3.21", True),
-        ("H200", "3.51", True),  # the cap is inclusive
-        ("H200", "3.52", False),
+        ("H100", "0.99", True),
+        ("H100", "1.26", True),  # the cap (the rate) is inclusive
+        ("H100", "1.27", False),
+        ("H100", "2.10", False),
+        ("H200", "1.55", True),
+        ("H200", "1.56", True),  # the cap (the rate) is inclusive
+        ("H200", "1.57", False),
+        ("H200", "3.20", False),  # the former rate no longer admits
         ("L40S", "1.00", False),
         ("H100", "NaN", False),
         ("H100", "Infinity", False),
@@ -64,11 +63,11 @@ def test_queue_deadline_does_not_provision():
 
 
 def test_spot_handle_roundtrips_through_cleanup_identity():
-    from flash.providers.mithril.handles import SpotJobHandle
+    from flash.providers.nebius.handles import SpotJobHandle
     from flash.runner.lifecycle.cleanup import _remote_resource_identity
 
     handle = SpotJobHandle(
-        instance_id="bid_test",
+        instance_id="computeinstance-test",
         gpu="H200",
         hourly_usd=1,
         attempt=0,
@@ -82,7 +81,7 @@ def test_spot_handle_roundtrips_through_cleanup_identity():
     assert _remote_resource_identity(handle.to_dict()) == (
         "spot",
         0,
-        "bid_test",
+        "computeinstance-test",
         "flash-test-a0",
         "flash-test",
     )
@@ -98,7 +97,7 @@ def test_spot_estimate_is_offline_and_uses_fixed_cap(monkeypatch):
     config = {"model_id": "Qwen/Qwen3.5-9B", "method": "sft", "steps": 100, "gpu_type": "H100"}
     spot = estimate_cost(RunConfig(**config, provider="spot"))
     modal = estimate_cost(RunConfig(**config, provider="modal"))
-    assert spot.gpu_hourly_usd == 3.20  # quoted at the costliest class an H100 run may take
+    assert spot.gpu_hourly_usd == 1.56  # quoted at the costliest class an H100 run may take
     assert spot.total_usd < modal.total_usd
     assert spot.provider == "spot"
 
@@ -229,7 +228,7 @@ def test_orphan_sweep_compares_original_run_ids(monkeypatch, run_id, callbacks):
 def test_capsule_rejects_public_container_before_using_worker_sas(monkeypatch):
     from contextlib import contextmanager
 
-    from flash.providers.mithril import bootstrap
+    from flash.providers.nebius import bootstrap
 
     @contextmanager
     def container(token=None):
@@ -250,8 +249,8 @@ def test_capsule_rejects_public_container_before_using_worker_sas(monkeypatch):
 def test_stopped_spot_worker_requeues_until_price_recovers(monkeypatch):
     from flash.core.spec import GpuSpec, JobSpec, TrainSpec
     from flash.providers.core.base import Candidate
-    from flash.providers.mithril import jobs
-    from flash.providers.mithril.handles import SpotJobHandle
+    from flash.providers.nebius import jobs
+    from flash.providers.nebius.handles import SpotJobHandle
     from flash.runner.lifecycle import status
     from flash.runner.supervise.retry_decision import (
         FailureObservation,
@@ -268,7 +267,7 @@ def test_stopped_spot_worker_requeues_until_price_recovers(monkeypatch):
         train=TrainSpec(hf_repo="org/artifacts"),
     )
     handle = SpotJobHandle(
-        instance_id="bid_test",
+        instance_id="computeinstance-test",
         gpu="H100",
         hourly_usd=1,
         attempt=0,
@@ -294,8 +293,8 @@ def test_stopped_spot_worker_requeues_until_price_recovers(monkeypatch):
     assert plan.retry
 
     states = []
-    prices_to_check = iter([[], [], [prices.Offer("H100", 1, "it_test", 0.9, 1500, "test")]])
-    monkeypatch.setattr(queue, "quota_available", lambda *a, **kw: True)
+    prices_to_check = iter([[], [], [prices.Offer("H100", 1, 0.9, "test")]])
+    monkeypatch.setattr(queue, "slot_available", lambda *a, **kw: True)
     monkeypatch.setattr(queue, "affordable_offers", lambda **kw: next(prices_to_check))
     monkeypatch.setattr(status, "get_status", lambda run: SimpleNamespace(state="queued"))
     monkeypatch.setattr(status, "_update", lambda run, state: states.append(state))
@@ -333,12 +332,12 @@ def test_spot_signal_interruption_is_preemption(spot, error, failure):
 
 
 @pytest.mark.parametrize("algorithm", ["sft", "grpo", "custom"])
-def test_mithril_signal_preemption_requeues_without_retry_budget(monkeypatch, algorithm):
+def test_nebius_signal_preemption_requeues_without_retry_budget(monkeypatch, algorithm):
     from flash.core.spec import GpuSpec, JobSpec, TrainSpec
     from flash.providers._lifecycle.instances.poll_instance import _TerminalArtifacts
     from flash.providers.core.base import Candidate
-    from flash.providers.mithril import jobs
-    from flash.providers.mithril.handles import SpotJobHandle
+    from flash.providers.nebius import jobs
+    from flash.providers.nebius.handles import SpotJobHandle
     from flash.runner.supervise.retry_decision import (
         FailureObservation,
         RetryState,
@@ -352,7 +351,7 @@ def test_mithril_signal_preemption_requeues_without_retry_budget(monkeypatch, al
         train=TrainSpec(hf_repo="org/repo"),
     )
     handle = SpotJobHandle(
-        instance_id="bid_test",
+        instance_id="computeinstance-test",
         gpu="H100",
         hourly_usd=1,
         attempt=0,
@@ -389,17 +388,17 @@ def test_mithril_signal_preemption_requeues_without_retry_budget(monkeypatch, al
 
 
 def test_entry_and_running_caps_do_not_change_fixed_customer_rates():
-    from flash.providers.mithril.pricing import SPOT_GPUS, hourly_rate
+    from flash.providers.nebius.pricing import SPOT_GPUS, hourly_rate
 
-    assert list(SPOT_GPUS) == ["H100", "H200"]  # Mithril offers only these
-    assert [hourly_rate(gpu) for gpu in SPOT_GPUS] == [1.2, 3.2]
-    # H100's cap is its rate; H200's sits above its rate so bids win when the market clears there
-    assert [str(shape.keep_running_usd) for shape in SPOT_GPUS.values()] == ["1.20", "3.51"]
+    assert list(SPOT_GPUS) == ["H100", "H200"]  # Nebius Spot offers only these
+    assert [hourly_rate(gpu) for gpu in SPOT_GPUS] == [1.26, 1.56]
+    # each class's cap is its rate
+    assert [str(shape.keep_running_usd) for shape in SPOT_GPUS.values()] == ["1.26", "1.56"]
     assert not any(hasattr(shape, "entry_below_usd") for shape in SPOT_GPUS.values())
 
 
 def test_runs_on_h100_may_take_h200_but_not_the_reverse():
-    from flash.providers.mithril.pricing import interchangeable
+    from flash.providers.nebius.pricing import interchangeable
 
     assert interchangeable("H100", 1) == ("H100", "H200")
     assert interchangeable("H100", 8) == ("H100", "H200")
@@ -417,12 +416,12 @@ def test_runs_on_h100_may_take_h200_but_not_the_reverse():
 def test_queue_takes_whichever_acceptable_class_comes_up_first(monkeypatch, live, expected):
     from flash.runner.lifecycle import status
 
-    offers = [prices.Offer(gpu, 1, f"it_{gpu}", 1.5, 1500, "r") for gpu in live]
+    offers = [prices.Offer(gpu, 1, 1.5, "r") for gpu in live]
     answers = iter([[], offers])
     now = [0.0]
     monkeypatch.setattr(queue.time, "time", lambda: now[0])
     monkeypatch.setattr(queue.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
-    monkeypatch.setattr(queue, "quota_available", lambda *a, **kw: True)
+    monkeypatch.setattr(queue, "slot_available", lambda *a, **kw: True)
     monkeypatch.setattr(queue, "affordable_offers", lambda **kw: next(answers))
     monkeypatch.setattr(status, "get_status", lambda run: SimpleNamespace(state="queued"))
     monkeypatch.setattr(status, "_update", lambda run, state: None)
@@ -434,8 +433,8 @@ def test_queue_takes_whichever_acceptable_class_comes_up_first(monkeypatch, live
 
 def test_attempt_spec_names_the_class_that_came_up(monkeypatch):
     from flash.core.spec import GpuSpec, JobSpec
-    from flash.providers.mithril import jobs
-    from flash.providers.mithril import queue as spot_queue
+    from flash.providers.nebius import jobs
+    from flash.providers.nebius import queue as spot_queue
 
     spec = JobSpec(
         run_id="r", model="Qwen/Qwen3.5-9B-Base", gpu=GpuSpec(type="H100", provider="spot")
@@ -445,7 +444,7 @@ def test_attempt_spec_names_the_class_that_came_up(monkeypatch):
 
     def wait(gpus, run_id, **kw):
         seen["waited_for"] = gpus
-        return prices.Offer("H200", 1, "it_h200", 1.5, 1500, "r")
+        return prices.Offer("H200", 1, 1.5, "r")
 
     monkeypatch.setattr(spot_queue, "wait_for_price", wait)
 
@@ -459,10 +458,10 @@ def test_attempt_spec_names_the_class_that_came_up(monkeypatch):
     assert seen == {"waited_for": ("H100", "H200"), "gpu": "H200"}
 
 
-def test_mithril_boot_window_and_failure(monkeypatch):
-    """A filled bid gets 30 minutes to boot; a VM that never boots is a boot_timeout, not a stall."""
+def test_nebius_boot_window_and_failure(monkeypatch):
+    """A VM gets 30 minutes to boot; a VM that never boots is a boot_timeout, not a stall."""
     from flash.providers.core.base import PollResult
-    from flash.providers.mithril import jobs as mithril_jobs
+    from flash.providers.nebius import jobs as nebius_jobs
 
     captured = {}
     polled = PollResult(True)
@@ -475,12 +474,12 @@ def test_mithril_boot_window_and_failure(monkeypatch):
         )
         return polled
 
-    monkeypatch.setattr(mithril_jobs, "poll_instance_job", fake_poll)
-    monkeypatch.setattr(mithril_jobs, "require_scope", lambda _: None)
+    monkeypatch.setattr(nebius_jobs, "poll_instance_job", fake_poll)
+    monkeypatch.setattr(nebius_jobs, "require_scope", lambda _: None)
     handle = SimpleNamespace(
         to_dict=lambda: {
             "provider": "spot",
-            "instance_id": "bid_test",
+            "instance_id": "computeinstance-test",
             "name": "run-a0",
             "run_id": "run",
             "phase": "custom",
@@ -494,75 +493,11 @@ def test_mithril_boot_window_and_failure(monkeypatch):
         }
     )
     spec = SimpleNamespace(run_id="run", phase="custom", train=SimpleNamespace(hf_repo="org/repo"))
-    assert mithril_jobs.poll(handle, spec, deadline_at=10_000) is polled
-    assert captured["load_timeout_s"] == mithril_jobs.BOOT_TIMEOUT_S == 1800
+    assert nebius_jobs.poll(handle, spec, deadline_at=10_000) is polled
+    assert captured["load_timeout_s"] == nebius_jobs.BOOT_TIMEOUT_S == 1800
     assert captured["failure"] == "boot_timeout"
     # a running VM whose worker never became live is a same-shape retry, not a memory stall.
     assert captured["first_liveness_failure"] == "boot_stalled"
-
-
-def test_a_vm_that_never_booted_does_not_bench_its_region(monkeypatch):
-    from flash.providers.core.base import PollResult
-    from flash.providers.mithril import api as mithril_api
-    from flash.providers.mithril import jobs as mithril_jobs
-    from flash.providers.mithril import region_health
-
-    timed_out = PollResult(False, failure="boot_timeout", detail="remained starting")
-    monkeypatch.setattr(mithril_jobs, "poll_instance_job", lambda adapter, **kw: timed_out)
-    monkeypatch.setattr(mithril_jobs, "require_scope", lambda _: None)
-    bid = {"fid": "bid_test", "region": "af-south1-a", "instances": []}
-    monkeypatch.setattr(mithril_api, "_bid", lambda bid_id: bid)
-    handle = SimpleNamespace(
-        to_dict=lambda: {
-            "provider": "spot",
-            "instance_id": "bid_test",
-            "name": "run-a0",
-            "run_id": "run",
-            "phase": "custom",
-            "hf_repo": "org/repo",
-            "attempt": 0,
-            "gpu": "H200",
-            "gpu_count": 1,
-            "hourly_usd": 2.5,
-            "scope": "x",
-            "started_ts": 1.0,
-        }
-    )
-    spec = SimpleNamespace(run_id="run", phase="custom", train=SimpleNamespace(hf_repo="org/repo"))
-    # One VM that never booted (filled or not) must not keep every run off a healthy region: the
-    # boot timeout only rebids, and no cooldown entry is written.
-    bid["instances"] = ["inst_x"]
-    log = io.StringIO()
-    assert mithril_jobs.poll(handle, spec, log=log, deadline_at=10_000) is timed_out
-    assert "skipping" not in log.getvalue()
-    assert region_health._load(region_health._path()) == {}
-
-
-def test_region_cooldown_is_not_a_run_record_and_keeps_every_mark(monkeypatch, tmp_path):
-    from flash.providers.mithril import region_health
-    from flash.runner.lifecycle import state
-
-    monkeypatch.setattr(state, "RUNS_DIR", str(tmp_path))
-    monkeypatch.setattr(
-        region_health, "_path", lambda: tmp_path / ".spot-region-health" / "cooldown.json"
-    )
-    region_health.mark_refused("us-central2-b", "it_a")
-    region_health.mark_refused("eu-x", "it_b")
-    assert region_health.refused("us-central2-b", "it_a")
-    assert region_health.refused("eu-x", "it_b")
-    assert not list(tmp_path.glob("*.json"))  # run scanners read top-level *.json as run records
-
-
-def test_refused_shape_is_retried_after_two_minutes(monkeypatch, tmp_path):
-    """A quota refusal (often an org cap that clears as bids end) must not idle freed GPUs."""
-    from flash.providers.mithril import region_health
-
-    monkeypatch.setattr(
-        region_health, "_path", lambda: tmp_path / ".spot-region-health" / "cooldown.json"
-    )
-    region_health.mark_refused("us-central2-a", "it_h100", now=1000.0)
-    assert region_health.refused("us-central2-a", "it_h100", now=1000.0 + 119)
-    assert not region_health.refused("us-central2-a", "it_h100", now=1000.0 + 120)
 
 
 def test_spot_allocation_prefers_cheaper_1x_h200_over_8x_h100():
@@ -615,12 +550,12 @@ def test_spot_quote_names_spot_as_unsupported_when_no_shape_fits(monkeypatch):
 def test_spot_shape_price_is_class_rate_times_cards():
     from decimal import Decimal
 
-    from flash.providers.mithril.pricing import shape_price
+    from flash.providers.nebius.pricing import shape_price
 
-    assert shape_price("H100", 1) == Decimal("1.20")
-    assert shape_price("H200", 1) == Decimal("3.20")
-    assert shape_price("H100", 8) == Decimal("9.60")
-    assert shape_price("H200", 8) == Decimal("25.60")
+    assert shape_price("H100", 1) == Decimal("1.26")
+    assert shape_price("H200", 1) == Decimal("1.56")
+    assert shape_price("H100", 8) == Decimal("10.08")
+    assert shape_price("H200", 8) == Decimal("12.48")
 
 
 def test_spot_quote_keeps_ceiling_error_when_a_wider_spot_shape_fits(monkeypatch):
@@ -661,22 +596,22 @@ def test_spot_allocate_keeps_ceiling_error_when_a_wider_spot_shape_fits(monkeypa
 
 
 def _launch_with_poll(monkeypatch, poll, on_handle):
-    """Launch one bid offline whose supervision raises; return what it raised and terminated."""
+    """Launch one VM offline whose supervision raises; return what it raised and terminated."""
     import flash.runtime_capsule
     from flash.core.spec import GpuSpec, JobSpec
-    from flash.providers.mithril import jobs
-    from flash.providers.mithril import queue as spot_queue
+    from flash.providers.nebius import jobs
+    from flash.providers.nebius import queue as spot_queue
 
     spec = JobSpec(
         run_id="r", model="Qwen/Qwen3.5-9B-Base", gpu=GpuSpec(type="H100", provider="spot")
     )
-    offer = prices.Offer("H100", 1, "it_h100", 1.5, 1500, "r")
+    offer = prices.Offer("H100", 1, 1.5, "r")
     monkeypatch.setattr(jobs, "scope_fingerprint", lambda: "scope")
     monkeypatch.setattr(spot_queue, "wait_for_price", lambda *a, **k: offer)
     monkeypatch.setattr(jobs, "build_payload", lambda *a, **k: {"env": {}})
     monkeypatch.setattr(flash.runtime_capsule, "build_capsule", lambda *a: ("capsule", None))
     monkeypatch.setattr(jobs, "worker_image_for_gpu", lambda gpu: "image")
-    monkeypatch.setattr(api, "create", lambda **kw: "bid_live")
+    monkeypatch.setattr(api, "create", lambda **kw: "computeinstance-live")
     terminated = []
     monkeypatch.setattr(api, "terminate", terminated.append)
     monkeypatch.setattr(jobs, "poll", poll)
@@ -690,8 +625,8 @@ def _launch_with_poll(monkeypatch, poll, on_handle):
 
 
 @pytest.mark.parametrize("persistence", ["recorded", "missing", "interrupted"])
-def test_shutdown_keeps_only_a_durably_recorded_bid(monkeypatch, persistence):
-    """A redeploy stops supervision; the next plane re-attaches to the recorded live bid."""
+def test_shutdown_keeps_only_a_durably_recorded_vm(monkeypatch, persistence):
+    """A redeploy stops supervision; the next plane re-attaches to the recorded live VM."""
     from flash._internal.background import TaskStopped
 
     def stop(*args, **kwargs):
@@ -705,115 +640,14 @@ def test_shutdown_keeps_only_a_durably_recorded_bid(monkeypatch, persistence):
         assert len(persisted) == 1
         assert terminated == []
     else:
-        assert terminated == ["bid_live"]
+        assert terminated == ["computeinstance-live"]
 
 
-def test_failed_supervision_still_terminates_the_bid(monkeypatch):
+def test_failed_supervision_still_terminates_the_vm(monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError("poll failed")
 
     assert _launch_with_poll(monkeypatch, fail, lambda handle: None) == (
         RuntimeError,
-        ["bid_live"],
+        ["computeinstance-live"],
     )
-
-
-def _unfilled_handle():
-    return SimpleNamespace(
-        to_dict=lambda: {
-            "provider": "spot",
-            "instance_id": "bid_test",
-            "name": "run-a0",
-            "run_id": "run",
-            "phase": "custom",
-            "hf_repo": "org/repo",
-            "attempt": 2,
-            "gpu": "H200",
-            "gpu_count": 1,
-            "hourly_usd": 3.2,
-            "scope": "x",
-            "started_ts": 1.0,
-        }
-    )
-
-
-@pytest.mark.parametrize(
-    ("bid_status", "instances", "requeued"),
-    [
-        ("Open", [], True),  # never matched in the auction
-        ("Open", ["STATUS_NEW"], True),  # 2026-11-20: H200 bids at the clearing price
-        ("Allocated", ["STATUS_NEW"], False),  # a VM was assigned and never booted
-        ("Open", ["STATUS_STARTING"], False),
-    ],
-)
-def test_a_boot_timeout_on_a_bid_that_never_filled_requeues_as_capacity(
-    monkeypatch, bid_status, instances, requeued
-):
-    from flash.providers.core.base import PollResult
-    from flash.providers.mithril import api as mithril_api
-    from flash.providers.mithril import jobs as mithril_jobs
-
-    timed_out = PollResult(False, failure="boot_timeout", detail="remained starting")
-    monkeypatch.setattr(mithril_jobs, "poll_instance_job", lambda adapter, **kw: timed_out)
-    monkeypatch.setattr(mithril_jobs, "require_scope", lambda _: None)
-    bid = {
-        "fid": "bid_test",
-        "status": bid_status,
-        "region": "us-central2-b",
-        "instance_type": "it_h200",
-        "limit_price": "$3.20",
-    }
-    monkeypatch.setattr(mithril_api, "_bid", lambda bid_id, **kw: bid)
-    monkeypatch.setattr(
-        mithril_api, "_instances", lambda bid_id, **kw: [{"status": s} for s in instances]
-    )
-    spec = SimpleNamespace(run_id="run", phase="custom", train=SimpleNamespace(hf_repo="org/repo"))
-    log = io.StringIO()
-    result = mithril_jobs.poll(_unfilled_handle(), spec, log=log, deadline_at=10_000)
-    if requeued:
-        assert result.failure == "no_capacity"
-        assert "never filled Spot bid bid_test" in result.detail
-        assert "it_h200 in us-central2-b, limit $3.20" in result.detail
-        assert "never filled" in log.getvalue()
-    else:
-        assert result is timed_out
-
-
-def test_an_unreadable_bid_keeps_the_boot_timeout(monkeypatch):
-    from flash.providers.core.base import PollResult
-    from flash.providers.mithril import api as mithril_api
-    from flash.providers.mithril import jobs as mithril_jobs
-
-    timed_out = PollResult(False, failure="boot_timeout", detail="remained starting")
-    monkeypatch.setattr(mithril_jobs, "poll_instance_job", lambda adapter, **kw: timed_out)
-    monkeypatch.setattr(mithril_jobs, "require_scope", lambda _: None)
-
-    def down(*a, **kw):
-        raise mithril_api.MithrilApiError("down")
-
-    monkeypatch.setattr(mithril_api, "_bid", down)
-    spec = SimpleNamespace(run_id="run", phase="custom", train=SimpleNamespace(hf_repo="org/repo"))
-    assert mithril_jobs.poll(_unfilled_handle(), spec, deadline_at=10_000) is timed_out
-
-
-def test_an_unfilled_bid_requeues_without_spending_the_infra_budget():
-    """Five unfilled bids used to exhaust the budget and fail the run with boot_timeout."""
-    from flash.core.spec import GpuSpec, JobSpec
-    from flash.providers.core.allocator import Candidate
-    from flash.runner.supervise.retry_decision import (
-        FailureObservation,
-        RetryState,
-        transition_failure,
-    )
-
-    spec = JobSpec(
-        run_id="r", model="Qwen/Qwen3.5-9B-Base", gpu=GpuSpec(type="H200", provider="spot")
-    )
-    chosen = Candidate("spot", "H200", 1, 141, 1)
-    state = RetryState.initial_for_spec(spec)
-    for attempt in range(state.infra_retries + 3):
-        state, plan = transition_failure(
-            state, FailureObservation("no_capacity", chosen, (chosen,)), attempt=attempt
-        )
-        assert plan.retry
-    assert state.infra_used == 0
