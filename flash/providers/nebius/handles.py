@@ -56,9 +56,9 @@ class SpotJobHandle(InstanceJobHandle):
 
 
 def require_scope(handle):
-    from flash.providers.nebius.config import scope_fingerprint
+    from flash.providers.nebius.config import owns_scope
 
-    if handle.scope != scope_fingerprint():
+    if not owns_scope(handle.scope):
         raise RuntimeError(
             "Nebius Spot credentials or environment differ from this attempt's owner"
         )

@@ -26,7 +26,7 @@ from flash.providers.artifacts.channel import (
 )
 from flash.providers.core.base import JobHandle, get_gpu_info
 from flash.providers.nebius import api, queue_board
-from flash.providers.nebius.config import scope_fingerprint
+from flash.providers.nebius.config import regions, scope_fingerprint
 from flash.providers.nebius.handles import SpotJobHandle, require_scope
 from flash.providers.nebius.pricing import hourly_rate
 from flash.runner.supervise.errors import _RunCancelled
@@ -233,7 +233,7 @@ def submit_attempt(
     count = gpu_count_of(spec)
     if count > get_gpu_info(allocated).max_count:
         raise ValueError(f"Nebius Spot does not support {count} GPUs of class {allocated}")
-    owner_scope = scope_fingerprint()
+    owner_scope = scope_fingerprint()  # fails before queueing when Spot is not configured
     from flash.providers.nebius.pricing import interchangeable
     from flash.providers.nebius.queue import wait_for_price
 
@@ -268,6 +268,10 @@ def submit_attempt(
     capsule, _ = build_capsule("instance-bootstrap")
     # building the payload and capsule takes time; a cancel recorded meanwhile must stop the create.
     _raise_if_cancelled(spec.run_id)
+    site = regions().get(offer.region)
+    if site is not None and site.tenant_id:
+        # with several accounts, the account the VM is created under owns it
+        owner_scope = scope_fingerprint(site.tenant_id)
     sandbox_id = api.create(
         name=name,
         offer=offer,

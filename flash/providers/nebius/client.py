@@ -53,7 +53,8 @@ def _status_code(stderr: bytes) -> str:
     return ""
 
 
-def call(*args, body=None, deadline_at=None, timeout_s=60):
+def call(*args, body=None, deadline_at=None, timeout_s=60, profile=""):
+    """Run one ``nebius`` CLI command as ``profile`` (the CLI's default profile when empty)."""
     budget = min(timeout_s, deadline_at - time.time()) if deadline_at is not None else timeout_s
     if budget <= 0:
         raise TimeoutError("Nebius operation exceeded run deadline")
@@ -66,6 +67,7 @@ def call(*args, body=None, deadline_at=None, timeout_s=60):
         f"{int(budget)}s",
         "--retries",
         "1",
+        *(["--profile", profile] if profile else []),
         *args,
     ]
     # Payloads contain runtime credentials: never pass them in argv or log CLI stderr.
@@ -88,9 +90,9 @@ def call(*args, body=None, deadline_at=None, timeout_s=60):
         raise NebiusApiError("Nebius operation failed or timed out") from None
 
 
-def items(*args, deadline_at=None):
+def items(*args, deadline_at=None, profile=""):
     """Every item a Nebius ``list --all`` call returns, validated as a list of objects."""
-    data = call(*args, "--all", deadline_at=deadline_at)
+    data = call(*args, "--all", deadline_at=deadline_at, profile=profile)
     rows = data.get("items", []) if isinstance(data, dict) else None
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise NebiusApiError("Nebius returned an invalid list")
