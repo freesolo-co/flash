@@ -217,3 +217,56 @@ def test_listing_and_deleting_use_the_account_that_owns_the_vm(monkeypatch, fake
     assert fake.deleted == ["computeinstance-second"]
     # the listed rows the CLI returned are not mutated
     assert api.PROFILE_KEY not in fake.instances["project-main-eunorth"][0]
+
+
+def _two_class_offers():
+    # both accounts sell H100 and H200 in eu-north1; second also sells H100 in uk-south2 cheaper.
+    return [
+        Offer("H200", 1, 0.80, "main/eu-north1"),
+        Offer("H200", 1, 0.80, "second/eu-north1"),
+        Offer("H100", 1, 0.90, "second/eu-north1"),
+        Offer("H100", 1, 0.85, "second/uk-south2"),
+        Offer("H100", 1, 0.90, "main/eu-north1"),
+    ]
+
+
+def test_failover_order_is_class_by_job_cost_then_account_order():
+    from flash.providers.nebius import offer_failures, queue
+
+    seconds = {"H100": 100.0, "H200": 200.0}  # H100 finishes the job for less
+
+    def cost_of(offer):
+        return offer.hourly_usd * seconds[offer.gpu] / 3600
+
+    offers = _two_class_offers()
+    order = []
+    while offers:
+        best = queue.best_offer(offers, cost_of)
+        order.append((best.gpu, best.region))
+        offers = [o for o in offers if o is not best]
+        offer_failures.record("run", best.region, best.gpu, rule_out=True)
+    # H100 on account 1, then H100 on account 2 (its cheapest region first), then H200 likewise.
+    assert order == [
+        ("H100", "main/eu-north1"),
+        ("H100", "second/uk-south2"),
+        ("H100", "second/eu-north1"),
+        ("H200", "main/eu-north1"),
+        ("H200", "second/eu-north1"),
+    ]
+
+
+def test_quota_refusal_on_the_first_account_moves_to_the_next(monkeypatch):
+    from flash.providers.nebius import offer_failures, queue
+
+    offers = [Offer("H100", 1, 0.90, "main/eu-north1"), Offer("H100", 1, 0.90, "second/eu-north1")]
+    monkeypatch.setattr(queue, "affordable_offers", lambda **_: list(offers))
+    monkeypatch.setattr(queue, "slot_available", lambda *_a, **_k: True)
+    monkeypatch.setattr(queue, "_raise_if_cancelled", lambda *_: None)
+    monkeypatch.setattr("flash.runner.lifecycle.status._update", lambda *a, **k: None)
+
+    def pick():
+        return queue.wait_for_price("H100", "run", deadline_at=time.time() + 100).region
+
+    assert pick() == "main/eu-north1"
+    offer_failures.record("run", "main/eu-north1", "H100", rule_out=True)  # quota refused
+    assert pick() == "second/eu-north1"

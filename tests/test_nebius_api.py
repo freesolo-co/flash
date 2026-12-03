@@ -559,8 +559,14 @@ def test_quota_refusal_requeues_and_is_recorded(monkeypatch, fake):
     assert recorded == ["H200"]
     from flash.providers.nebius import offer_failures
 
-    # the first refusal is retried once; the second rules the pair out for the run.
-    assert offer_failures.ruled_out("test") == frozenset()
+    # the account will refuse again: the pair is ruled out at once, so the run moves on.
+    assert offer_failures.ruled_out("test") == {("eu-north1", "H200")}
+
+
+def test_account_refusal_rules_the_pair_out_at_once(monkeypatch, fake):
+    from flash.providers.nebius import offer_failures
+
+    fake.create_error = client.NebiusApiError(code="PermissionDenied")
     with pytest.raises(CapacityUnavailableError):
         launch(monkeypatch)
     assert offer_failures.ruled_out("test") == {("eu-north1", "H200")}
