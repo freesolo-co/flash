@@ -1,13 +1,32 @@
-"""Recheck the exact shape immediately before bidding; never spend while waiting."""
+"""Recheck slot and price immediately before creating a VM; never spend while waiting."""
 
 import contextlib
+import threading
 import time
 
 from flash.providers.core.base import CapacityLookupError
-from flash.providers.mithril import queue_board
-from flash.providers.mithril.capacity import quota_available
-from flash.providers.mithril.client import MithrilApiError
-from flash.providers.mithril.prices import affordable_offers
+from flash.providers.nebius import queue_board
+from flash.providers.nebius.capacity import slot_available
+from flash.providers.nebius.client import NebiusApiError
+from flash.providers.nebius.prices import affordable_offers
+
+# After a region refuses a create for quota or capacity, its offers for that class go last for this
+# long, so retries try the other affordable regions and classes first. Never excluded: a refused
+# region that is the only affordable one is still retried.
+REFUSAL_COOLDOWN_S = 300
+_refusals: dict[tuple[str, str], float] = {}
+_refusals_lock = threading.Lock()
+
+
+def record_region_refusal(region, gpu):
+    with _refusals_lock:
+        _refusals[(region, gpu)] = time.time()
+
+
+def _recently_refused(offer):
+    with _refusals_lock:
+        at = _refusals.get((offer.region, offer.gpu))
+    return at is not None and time.time() - at < REFUSAL_COOLDOWN_S
 
 
 def _raise_if_cancelled(run_id):
@@ -50,38 +69,41 @@ def _account_error(run_id):
     return None
 
 
-def _queue_reason(lookup_failed, shaped_offers, view, account_error=None):
+def _queue_reason(lookup_failed, slots_full, view, account_error=None):
     """Why the run is still waiting, as ``(reason, detail)``; quota evidence wins over price.
 
-    An account or billing refusal wins over everything: no bid can succeed until it is fixed.
+    An account or billing refusal wins over everything: no create can succeed until it is fixed.
     """
     if account_error:
         return queue_board.REASON_ACCOUNT, account_error
-    if shaped_offers and not lookup_failed:
-        # an offer below the cap exists, and every such shape's quota lookup answered "used up".
-        return queue_board.REASON_QUOTA, "project Spot quota for every affordable shape is in use"
+    if slots_full:
+        return queue_board.REASON_QUOTA, (
+            "every Nebius region with a Spot price under the cap has all its preemptible VM "
+            "slots in use"
+        )
     if view is not None and view.quota_refused_at is not None:
         minutes = max(0, int((view.at - view.quota_refused_at) // 60))
         return (
             queue_board.REASON_QUOTA,
-            f"Mithril refused a Flash bid for GPU quota {minutes} min ago",
+            f"Nebius refused a Flash create for GPU quota {minutes} min ago",
         )
     if lookup_failed:
-        return queue_board.REASON_LOOKUP, "Mithril prices or quotas could not be read; retrying"
-    return queue_board.REASON_PRICE, (
-        "no matching Spot offer in a US region is at or below the GPU price cap"
+        return queue_board.REASON_LOOKUP, "Nebius prices or quota could not be read; retrying"
+    return (
+        queue_board.REASON_PRICE,
+        "no matching Nebius Spot price is at or below the GPU price cap",
     )
 
 
-def wait_for_price(gpu, run_id, *, gpu_count=1, disk_gb=0, deadline_at, log=None):
-    """Wait for any acceptable class to be below its cap with free quota; never spend meanwhile.
+def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None):
+    """Wait for any fitting class below its cap in a region with a free slot; never spend meanwhile.
 
     ``gpu`` is one class or a tuple of interchangeable classes (``pricing.interchangeable``). The
     run takes whichever comes up first; when several qualify at once, priority order then price.
     While it waits, status and log say why, where the run stands among Flash's queued Spot runs,
     and a rough ETA when recent allocations support one.
     """
-    from flash.providers.mithril.pricing import priority
+    from flash.providers.nebius.pricing import priority
     from flash.runner.lifecycle.startup import record_startup_stage
     from flash.runner.lifecycle.status import _update
     from flash.runner.supervise.errors import _RunCancelled
@@ -90,38 +112,42 @@ def wait_for_price(gpu, run_id, *, gpu_count=1, disk_gb=0, deadline_at, log=None
 
     while time.time() < deadline_at:
         _raise_if_cancelled(run_id)
-        lookup_failed, shaped = False, []
+        lookup_failed = slots_full = False
         try:
-            shaped = [
-                offer
-                for offer in affordable_offers(deadline_at=deadline_at)
-                if offer.gpu in gpus and offer.count == gpu_count and offer.disk_gb >= disk_gb
-            ]
             offers = [
                 offer
-                for offer in shaped
-                if quota_available(offer.instance_type, deadline_at=deadline_at)
+                for offer in affordable_offers(deadline_at=deadline_at)
+                if offer.gpu in gpus and offer.count == gpu_count
             ]
+            # one slot check per region, only for regions that have a fitting offer.
+            open_regions = {
+                region
+                for region in {offer.region for offer in offers}
+                if slot_available(region, deadline_at=deadline_at)
+            }
+            slots_full = bool(offers) and not open_regions
+            offers = [offer for offer in offers if offer.region in open_regions]
             if offers:
-                # a cancel landing during the lookups must win: never hand back an offer to bid on.
+                # a cancel landing during the lookups must win: never hand back an offer to create.
                 _raise_if_cancelled(run_id)
                 if _update(run_id, "provisioning") is False:
                     queue_board.leave(run_id, allocated=False)
                     raise _RunCancelled(f"run {run_id} went terminal while queued")
-                # First class to come up wins; ties: class priority, price, region.
+                # Not recently refused first, then cheapest class (then fastest), then the
+                # cheapest region's live price.
                 return min(
                     offers,
                     key=lambda offer: (
+                        _recently_refused(offer),
                         priority(offer.gpu),
                         offer.hourly_usd,
                         offer.region,
-                        offer.instance_type,
                     ),
                 )
-        except (CapacityLookupError, MithrilApiError):
+        except (CapacityLookupError, NebiusApiError, TimeoutError):
             lookup_failed = True
         view = queue_board.join(run_id, gpus)
-        reason, detail = _queue_reason(lookup_failed, shaped, view, _account_error(run_id))
+        reason, detail = _queue_reason(lookup_failed, slots_full, view, _account_error(run_id))
         _update(run_id, "queued")
         record_startup_stage(
             run_id,

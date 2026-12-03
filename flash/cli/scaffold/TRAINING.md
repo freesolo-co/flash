@@ -419,15 +419,14 @@ Select Spot directly in your editable training TOML:
 
 ```toml
 [gpu]
-spot = false # set true for Mithril Spot; false uses regular training
+spot = false # set true for Nebius Spot; false uses regular training
 ```
 
-Spot only uses Mithril, which offers H100 and H200. Each has one rate per GPU-hour, $1.20
-for H100 and $3.20 for H200, which is what Spot charges. Each also has a price cap: a run starts
-while the live price is at or below it and keeps running up to it. The H100 cap is its rate,
-$1.20. The H200 cap is $3.51, so H200 bids still win when the market clears at the rate.
-A queued run waits for every class
-that fits its plan (an H100 run also takes an H200) and launches on whichever comes up first.
+Spot only uses Nebius preemptible VMs, with H100 and H200. Each has one rate per GPU-hour,
+$1.26 for H100 and $1.56 for H200, which is what Spot charges. The rate is also the class's price
+cap: a run starts while Nebius's live Spot price is at or below it and keeps running up to it.
+A queued run waits for every class that fits its plan (an H100 run also takes an H200) and
+launches on the first one within its cap, cheapest first, then fastest.
 
 GPU allocation and Azure artifacts are **managed**: the allocator picks the cheapest fitting
 shape (class, card count, and provider), and `train.hf_repo` remains platform-managed. GPU
@@ -1657,13 +1656,13 @@ rejected as unknown settings; no legacy optimizer or loss shim is installed.
 
 ### Spot recovery checkpoints
 
-With `[gpu] provider = "spot"` (or `spot = true`), Flash uses Mithril and manages recovery checkpoints automatically.
+With `[gpu] provider = "spot"` (or `spot = true`), Flash uses Nebius Spot and manages recovery checkpoints automatically.
 A greedy scheduler uses the latest step duration, targeting at most 10 minutes of
 unsaved training: 5-minute steps save every 2 steps; 1-minute steps every 10.
 The first and final completed steps also save. Steps lasting 10 minutes or longer save after every step. Slow steps or uploads can exceed
 the recovery target. Omit `train.save_every`. Set `spot = false` for regular training.
 An optional `train.save_at_steps` schedule adds model exports to those automatic
-saves; it cannot disable them. After preemption, the replacement Mithril Spot VM
+saves; it cannot disable them. After preemption, the replacement Nebius Spot VM
 resumes the latest fully uploaded trainer checkpoint. An interrupted upload is
 not a valid resume point.
 

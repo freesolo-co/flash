@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from flash.core.spec import GpuSpec
-from flash.providers.mithril.pricing import quote_rate, tariff
+from flash.providers.nebius.pricing import quote_rate, tariff
 from flash.runner.lifecycle.state import RunStatus
 from tests.test_charge_pricing import _spec
 
@@ -41,11 +41,11 @@ def test_every_spot_quote_uses_the_top_spot_rate():
     from flash.providers.core.allocator import _cheapest_allocation
     from flash.providers.core.base import Candidate
 
-    assert quote_rate() == 3.20  # the H200 rate, the costliest class
+    assert quote_rate() == 1.56  # the H200 rate, the costliest class
     allocation = _cheapest_allocation(
         [Candidate("spot", "H100", 1.4, 80, 1)], need=47, cost_per_step=None, provider_rank={}
     )
-    assert (allocation.gpu, allocation.hourly_usd) == ("H100", 3.20)
+    assert (allocation.gpu, allocation.hourly_usd) == ("H100", 1.56)
 
 
 @pytest.mark.parametrize(
@@ -94,7 +94,7 @@ def test_recorded_submit_rates_survive_a_later_rate_change(monkeypatch):
     from decimal import Decimal
     from types import SimpleNamespace
 
-    from flash.providers.mithril import pricing
+    from flash.providers.nebius import pricing
     from flash.runner.accounting.spot_usage import rate_factor
 
     status = SimpleNamespace(
@@ -104,7 +104,10 @@ def test_recorded_submit_rates_survive_a_later_rate_change(monkeypatch):
     monkeypatch.setattr(
         pricing,
         "SPOT_GPUS",
-        {"H100": pricing.SpotGpu(Decimal("3.00")), "H200": pricing.SpotGpu(Decimal("4.00"))},
+        {
+            "H100": pricing.SpotGpu("gpu-h100-sxm", 16, 200, Decimal("3.00")),
+            "H200": pricing.SpotGpu("gpu-h200-sxm", 16, 200, Decimal("4.00")),
+        },
     )
     assert rate_factor(status) == pytest.approx(2.1 / 2.6)
 
@@ -146,7 +149,7 @@ def test_custom_session_mixing_classes_is_billed_per_attempt(tmp_path, monkeypat
     assert charged == pytest.approx(
         quote_rate() * 0.5 * (H100_RATE + H200_RATE) / (2 * quote_rate())
     )
-    assert charged == pytest.approx(0.5 * (1.20 + 3.20) / 2)  # $1.10 at the current table
+    assert charged == pytest.approx(0.5 * (1.26 + 1.56) / 2)  # $0.705 at the current table
 
 
 def test_allocation_admits_a_pinned_class_even_when_only_another_is_cheap(monkeypatch):
@@ -154,7 +157,7 @@ def test_allocation_admits_a_pinned_class_even_when_only_another_is_cheap(monkey
     the queue can then take an H200 that is below its cap."""
     from flash.providers.core.base import AllocationConstraints
     from flash.providers.core.registry import get_provider
-    from flash.providers.mithril import prices
+    from flash.providers.nebius import prices
 
     monkeypatch.setattr(prices, "affordable_offers", lambda **kw: pytest.fail("no live prices"))
     candidates = get_provider("spot").live_candidates(
@@ -183,6 +186,6 @@ def test_supervisor_records_the_class_actually_rented(chosen, remote, expected):
 def test_submit_records_the_spot_tariff_only_for_spot_runs():
     from flash.runner.lifecycle.submit import _spot_tariff
 
-    assert _spot_tariff(spot_spec("H100")) == tariff() == {"H100": 1.2, "H200": 3.2}
+    assert _spot_tariff(spot_spec("H100")) == tariff() == {"H100": 1.26, "H200": 1.56}
     regular = replace(spot_spec(), gpu=GpuSpec(type="H100", count=1, provider="modal"))
     assert _spot_tariff(regular) is None

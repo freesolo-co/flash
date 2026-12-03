@@ -433,8 +433,8 @@ def cancel_run(run_id: str) -> RunStatus:
     _persist_cancellation_fence = fence.persist
     if not entered_deployed and not initial_active:
         # A training run with no serving to fence becomes `cancelled` before any provider call or
-        # lock wait. The queue, the bid path and handle persistence all check this state, so
-        # nothing is bid for afterwards, and the caller sees `cancelled` at once instead of after
+        # lock wait. The queue, the create path and handle persistence all check this state, so
+        # nothing is created afterwards, and the caller sees `cancelled` at once instead of after
         # a provider sweep that took minutes.
         _persist_cancellation_fence()
 

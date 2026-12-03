@@ -41,7 +41,7 @@ class _SubmitContext:
     seen_sandboxes: dict[str, dict] = field(default_factory=dict)
     last_detail: str | None = None
     current_claim: AttemptLaunchClaim | None = None
-    # the last attempt ended because Spot refused the bid, so the next one is a queue requeue.
+    # the last attempt ended because Spot refused the create, so the next one is a queue requeue.
     last_requeue_refused: bool = False
     # an account or billing refusal was already logged loudly; later requeues stay one line.
     account_refusal_logged: bool = False
@@ -149,9 +149,9 @@ def _mark_attempt_boundary(ctx: _SubmitContext, attempt: int) -> None:
         return
     line = f"---- attempt {attempt} starts here; everything above it is from earlier attempts ----"
     if ctx.last_requeue_refused:
-        # a refused bid never ran anything; say so, so the counter is not read as a failure count.
+        # a refused create never ran anything; say so, so the counter is not read as a failure count.
         line = (
-            f"---- attempt {attempt}: a new Spot bid after the last one was refused or never "
+            f"---- attempt {attempt}: a new Spot create after the last one was refused or never "
             "appeared (queue requeue, not a training failure) ----"
         )
     with contextlib.suppress(Exception):
@@ -219,7 +219,7 @@ def _allocate_attempt(ctx: _SubmitContext, prepared):
     from flash.providers.core.base import PollResult
 
     label, waiting = (
-        ("Spot", "Mithril capacity below the GPU price cap")
+        ("Spot", "Nebius capacity below the GPU price cap")
         if queued == "spot"
         else ("Lambda", "Lambda Cloud capacity for a fitting instance type")
     )
@@ -305,7 +305,7 @@ def _build_candidate_plan(ctx: _SubmitContext, prepared, allocation):
 
     summary = allocation_summary(allocation)
     if allocation.provider == "spot":
-        # Spot allocation only picks the plan; the GPU comes when the queue's bid is accepted.
+        # Spot allocation only picks the plan; the GPU comes when the queue's VM is created.
         summary = summary.replace("allocated ", "planned ", 1) + "; joining the Spot queue"
     print(summary, file=ctx.log, flush=True)
     if (chosen.provider, chosen.gpu, getattr(chosen, "gpu_count", 1)) != (
@@ -477,7 +477,7 @@ def _submit_provider(ctx: _SubmitContext, prepared, candidate_plan):
         # provisioned, or the outcome is unknown and bounded reconciliation found nothing yet (the
         # next attempt cancels any late resource before it creates). Both requeue; only the first
         # may be described as "nothing provisioned". The retry plan decides whether to requeue.
-        from flash.providers.mithril import queue_board
+        from flash.providers.nebius import queue_board
 
         if getattr(exc, "definitive", True) is False:
             lead = UNKNOWN_CREATE_DETAIL
@@ -673,11 +673,11 @@ def _handle_failure(ctx: _SubmitContext, prepared, outcome):
 
 
 def _spot_requeue_line(run_id: str, attempt: int, detail: str | None, *, loud=True) -> str:
-    """A refused Spot bid is a step back into the queue, not a failed training attempt.
+    """A refused Spot create is a step back into the queue, not a failed training attempt.
 
     An account or billing refusal is logged loudly once (``loud``), then as one line per requeue.
     """
-    from flash.providers.mithril import queue_board
+    from flash.providers.nebius import queue_board
 
     view = queue_board.view(run_id)
     where = (
@@ -686,18 +686,18 @@ def _spot_requeue_line(run_id: str, attempt: int, detail: str | None, *, loud=Tr
         else "back in the queue"
     )
     if (detail or "").startswith(SUBMIT_FAILED_DETAIL):
-        head = f"Spot bid {attempt}: submit failed before a GPU was assigned; {where}"
+        head = f"Spot attempt {attempt}: submit failed before a GPU was assigned; {where}"
     elif (detail or "").startswith(UNKNOWN_CREATE_DETAIL):
-        # a timeout or 5xx: a bid may still appear late, so promise nothing about billing.
+        # a timeout or transport failure: a VM may still appear late, so promise nothing about billing.
         head = (
-            f"Spot bid {attempt}: create outcome unknown and no bid has appeared; {where}; any "
-            "late bid will be cancelled before the next attempt bids"
+            f"Spot attempt {attempt}: create outcome unknown and no VM has appeared; {where}; any "
+            "late VM will be deleted before the next attempt creates one"
         )
     elif queue_board.is_account_refusal(detail):
         start = detail.index(queue_board.ACCOUNT_REFUSAL_PREFIX)
         problem = detail[start:].split("; an operator", 1)[0]
         head = (
-            f"Spot bid {attempt}: {problem}; an operator must fix the provider account; {where}; "
+            f"Spot attempt {attempt}: {problem}; an operator must fix the provider account; {where}; "
             "nothing was provisioned or billed; retrying until the account is fixed"
         )
         if not loud:
@@ -706,7 +706,7 @@ def _spot_requeue_line(run_id: str, attempt: int, detail: str | None, *, loud=Tr
     else:
         cause = "quota full" if queue_board.is_quota_refusal(detail) else "capacity"
         head = (
-            f"Spot bid {attempt}: provider refused ({cause}); {where}; nothing was provisioned "
+            f"Spot attempt {attempt}: provider refused ({cause}); {where}; nothing was provisioned "
             "or billed"
         )
     return f"{head}\n--- provider detail ---\n{(detail or '')[:2000]}\n---"

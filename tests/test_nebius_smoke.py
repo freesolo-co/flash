@@ -15,12 +15,12 @@ from flash.providers.core.base import PollResult
 @pytest.fixture
 def smoke(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    module = importlib.import_module("smoke_mithril_sft")
+    module = importlib.import_module("smoke_nebius_sft")
     monkeypatch.setattr(module, "configured", lambda: True)
     return module
 
 
-@pytest.mark.parametrize("cap", ["3.52", "NaN", "Infinity", "0", "-1"])
+@pytest.mark.parametrize("cap", ["1.57", "NaN", "Infinity", "0", "-1"])
 def test_paid_entry_override_cannot_raise_hold_cap_or_touch_storage(smoke, monkeypatch, cap):
     monkeypatch.setattr(smoke, "ArtifactStore", lambda: pytest.fail("must validate before storage"))
     with pytest.raises(ValueError, match="hold cap"):
@@ -59,7 +59,7 @@ def test_interruption_race_always_resumes_with_additional_steps(smoke, monkeypat
         )
 
     def submit(spec, *, on_handle, **kwargs):
-        on_handle(SimpleNamespace(to_dict=lambda: {"instance_id": "bid_test"}))
+        on_handle(SimpleNamespace(to_dict=lambda: {"instance_id": "computeinstance-test"}))
         assert cancelled.wait(2), "monitor never cancelled the first bid"
         return PollResult(ok=failure is None, failure=failure)
 
@@ -76,24 +76,24 @@ def test_interruption_race_always_resumes_with_additional_steps(smoke, monkeypat
 
 
 def test_paid_override_changes_admission_without_changing_billing_or_hold(smoke, monkeypatch):
-    from flash.providers.mithril import pricing
+    from flash.providers.nebius import pricing
 
     monkeypatch.setattr(pricing, "SPOT_GPUS", dict(pricing.SPOT_GPUS))
     rate = pricing.SPOT_GPUS["H200"].hourly_usd
-    assert Decimal("2.00") < rate  # the override must lower the hold below the charged rate
+    assert Decimal("1.50") < rate  # the override must lower the hold below the charged rate
 
     def stop_before_storage():
-        assert pricing.SPOT_GPUS["H200"].keep_running_usd == Decimal("2.00")
+        assert pricing.SPOT_GPUS["H200"].keep_running_usd == Decimal("1.50")
         assert pricing.hourly_rate("H200") == float(rate)
         raise RuntimeError("stop before paid resources")
 
     monkeypatch.setattr(smoke, "ArtifactStore", stop_before_storage)
     with pytest.raises(RuntimeError, match="stop before paid resources"):
-        smoke.run("unused", gpu="H200", entry_price_cap=Decimal("2.00"))
+        smoke.run("unused", gpu="H200", entry_price_cap=Decimal("1.50"))
 
 
 def test_paid_cap_bounds_every_class_the_run_could_take(smoke, monkeypatch):
-    from flash.providers.mithril import pricing
+    from flash.providers.nebius import pricing
 
     monkeypatch.setattr(pricing, "SPOT_GPUS", dict(pricing.SPOT_GPUS))
 

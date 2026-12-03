@@ -3,7 +3,7 @@
 
 def parse_handle(data):
     if data.get("provider") == "spot":
-        from flash.providers.mithril.handles import SpotJobHandle
+        from flash.providers.nebius.handles import SpotJobHandle
 
         return SpotJobHandle.from_dict(data)
     if data.get("provider") == "lambda":

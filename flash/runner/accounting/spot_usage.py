@@ -73,7 +73,7 @@ def record(status, prev: dict | None, hb: dict, *, same_attempt: bool) -> None:
 
 def submitted_rates(status) -> dict[str, float]:
     """The Spot tariff this run was quoted under: recorded at submit, else the legacy table."""
-    from flash.providers.mithril.pricing import LEGACY_SPOT_RATES
+    from flash.providers.nebius.pricing import LEGACY_SPOT_RATES
 
     recorded = getattr(status, "submitted_spot_rates", None)
     if isinstance(recorded, dict):

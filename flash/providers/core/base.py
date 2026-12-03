@@ -189,7 +189,7 @@ def get_gpu_info(name: str) -> GpuClass:
 def providers_for(name: str) -> tuple[str, ...]:
     """The training substrate supporting this validated GPU class."""
     from flash.providers.lambda_.pricing import LAMBDA_GPUS
-    from flash.providers.mithril.pricing import SPOT_GPUS
+    from flash.providers.nebius.pricing import SPOT_GPUS
 
     gpu = get_gpu_info(name)
     carriers = ["modal"]

@@ -31,8 +31,8 @@ def _cheapest_allocation(
     ``preferred_width`` (an auto-sized Lambda run) ranks Lambda shapes wider than it after every
     shape within it, so a wider rental is chosen only when no narrower one is rentable now.
     """
-    from flash.providers.mithril.pricing import priority as spot_priority
-    from flash.providers.mithril.pricing import shape_price as spot_shape_price
+    from flash.providers.nebius.pricing import priority as spot_priority
+    from flash.providers.nebius.pricing import shape_price as spot_shape_price
 
     primary = cost_per_step if cost_per_step is not None else (lambda c: c.total_hourly_usd)
     unnamed_rank = len(provider_rank)
@@ -56,7 +56,7 @@ def _cheapest_allocation(
         ),
     )
     # Spot prioritizes GPU class, then current price; fixed entry rates price estimates.
-    from flash.providers.mithril.pricing import quote_rate as spot_quote_rate
+    from flash.providers.nebius.pricing import quote_rate as spot_quote_rate
 
     # Spot quotes the costliest class the run may take; billing scales to the class rented.
     ranked = [

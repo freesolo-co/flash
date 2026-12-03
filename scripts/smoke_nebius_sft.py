@@ -1,10 +1,11 @@
-"""Paid Mithril Spot SFT and durable checkpoint resume qualification.
+"""Paid Nebius Spot SFT and durable checkpoint resume qualification.
 
-Set FLASH_MITHRIL_* and authenticate Mithril and Azure artifact storage, then run:
-    python scripts/smoke_mithril_sft.py --run-paid-test --repo owner/private-test-dataset
-The first bid is cancelled after checkpoint 1 becomes durable (it may finish step 2
-before cancellation). A fresh VM restores the latest checkpoint and trains through step 4. Each attempt is limited to 45 minutes; only this
-run's bids are cancelled.
+Set FLASH_NEBIUS_TENANT_ID and FLASH_NEBIUS_REGIONS, authenticate the nebius CLI and Azure artifact
+storage, then run:
+    python scripts/smoke_nebius_sft.py --run-paid-test --repo owner/private-test-dataset
+The first VM is deleted after checkpoint 1 becomes durable (it may finish step 2
+before deletion). A fresh VM restores the latest checkpoint and trains through step 4. Each attempt
+is limited to 45 minutes; only this run's VMs are deleted.
 """
 
 import argparse
@@ -22,8 +23,8 @@ from smoke_modal_sft import prepare
 
 from flash.artifacts.api import ArtifactStore
 from flash.providers._lifecycle.net.worker import publish_source_snapshot
-from flash.providers.mithril import api, jobs
-from flash.providers.mithril.config import configured
+from flash.providers.nebius import api, jobs
+from flash.providers.nebius.config import configured
 from flash.runner.lifecycle.state import RunStatus, _save_status
 from flash.runner.lifecycle.status import _update
 
@@ -62,8 +63,8 @@ def resume_attempt(spec, snapshot, on_handle):
 
 def run(repo, gpu="H100", model="Qwen/Qwen3.5-9B", entry_price_cap=None):
     if not configured():
-        raise ValueError("Authenticate Mithril and configure FLASH_MITHRIL_* first")
-    from flash.providers.mithril.pricing import SPOT_GPUS
+        raise ValueError("Authenticate the nebius CLI and configure FLASH_NEBIUS_* first")
+    from flash.providers.nebius.pricing import SPOT_GPUS
 
     if entry_price_cap is not None:
         cap = Decimal(str(entry_price_cap))
@@ -71,7 +72,7 @@ def run(repo, gpu="H100", model="Qwen/Qwen3.5-9B", entry_price_cap=None):
             raise ValueError("Test cap must be positive and no greater than the hold cap")
         # Explicit paid-test-only override that can only lower caps. A queued run may launch on
         # any interchangeable class, so the test cap bounds every one of them, not just ``gpu``.
-        from flash.providers.mithril.pricing import interchangeable
+        from flash.providers.nebius.pricing import interchangeable
 
         for name in interchangeable(gpu, 1) or (gpu,):
             SPOT_GPUS[name] = replace(
@@ -149,7 +150,8 @@ def run(repo, gpu="H100", model="Qwen/Qwen3.5-9B", entry_price_cap=None):
             done = f"sft/{run_id}/DONE"
             if done in hub.list_repo_files(repo, repo_type="dataset"):
                 hub.delete_file(repo_id=repo, repo_type="dataset", path_in_repo=done)
-            _update(run_id, "queued", spec=spec.to_dict())
+            # status updates never rewrite the spec: requeue the extended one as a fresh status
+            _save_status(RunStatus(run_id=run_id, state="queued", spec=spec.to_dict()))
             resume_attempt(spec, snapshot, persisted)
             assert checkpoint_is_durable(hub, repo, run_id, spec.train.max_steps)
             _update(run_id, "done")

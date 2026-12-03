@@ -643,7 +643,7 @@ def _offline_gpu_shape(config: RunConfig) -> tuple[str, int, int, str, float]:
         info = GPU_INFO[gpu]
         counts = rentable_gpu_counts(min(safe_gpu_count, info.max_count))
         if provider == "spot":
-            from flash.providers.mithril.pricing import SPOT_GPUS
+            from flash.providers.nebius.pricing import SPOT_GPUS
 
             counts = tuple(n for n in counts if n in SPOT_GPUS[gpu].counts)
         elif provider == "lambda":
@@ -662,7 +662,7 @@ def _offline_gpu_shape(config: RunConfig) -> tuple[str, int, int, str, float]:
 
             if provider == "spot":
                 # quote the costliest class this run may take; billing scales to the rented one.
-                from flash.providers.mithril.pricing import quote_rate
+                from flash.providers.nebius.pricing import quote_rate
 
                 hourly = quote_rate()
             elif provider == "lambda":
@@ -675,8 +675,8 @@ def _offline_gpu_shape(config: RunConfig) -> tuple[str, int, int, str, float]:
             step_seconds = sharded_step_seconds(
                 config, gpu, count, "" if provider == "auto" else provider
             )
-            from flash.providers.mithril.pricing import priority as spot_priority
-            from flash.providers.mithril.pricing import shape_price as spot_shape_price
+            from flash.providers.nebius.pricing import priority as spot_priority
+            from flash.providers.nebius.pricing import shape_price as spot_shape_price
 
             ranked.append(
                 (
@@ -711,7 +711,7 @@ def _spot_can_hold(config: RunConfig, need: float) -> bool:
     """Whether any Spot shape, at any card count it rents, holds the run on its launched ranks."""
     from flash.providers.core.base import GPU_INFO
     from flash.providers.core.sharding import combined_vram_gb
-    from flash.providers.mithril.pricing import SPOT_GPUS
+    from flash.providers.nebius.pricing import SPOT_GPUS
 
     return any(
         combined_vram_gb(GPU_INFO[gpu].vram_gb, executed_gpu_count(config, count)) >= need
@@ -754,7 +754,7 @@ def _raise_no_fitting_shape(
     # falls through to the pool-wide message, which reports the count that would fit.
     if provider == "spot" and not config.gpu_type and not _spot_can_hold(config, need):
         # a restrictive card ceiling keeps the ceiling-aware message below instead.
-        from flash.providers.mithril.pricing import spot_unsupported_message
+        from flash.providers.nebius.pricing import spot_unsupported_message
 
         raise ValueError(spot_unsupported_message(config.model_id, config.method, need))
     if provider == "lambda" and not config.gpu_type and not _lambda_can_hold(config, need):

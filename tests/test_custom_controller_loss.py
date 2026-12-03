@@ -84,14 +84,14 @@ def test_spot_address_lookup_outage_is_retryable_not_a_500(monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from flash.providers.mithril import api, handles
-    from flash.providers.mithril.client import MithrilApiError
+    from flash.providers.nebius import api, handles
+    from flash.providers.nebius.client import NebiusApiError
     from flash.server.platform.deps import require_key
     from flash.server.routes import custom
 
     remote = {
         "provider": "spot",
-        "instance_id": "bid_test",
+        "instance_id": "computeinstance-test",
         "name": "flash-spot-run-2",
         "run_id": "spot-run",
         "hf_repo": "owner/repo",
@@ -115,7 +115,7 @@ def test_spot_address_lookup_outage_is_retryable_not_a_500(monkeypatch):
     monkeypatch.setattr(handles, "require_scope", lambda handle: None)
 
     def outage(instance_id):
-        raise MithrilApiError(status=503)
+        raise NebiusApiError
 
     monkeypatch.setattr(api, "public_ip", outage)
     client = TestClient(app, raise_server_exceptions=False)
