@@ -71,8 +71,12 @@ Each region and class gets one retry per run. A preemption, a VM Nebius never ga
 pair; after its second failure the run never asks for it again and takes the next pair in
 the usual order (H100 first, then the cheapest live price). After an eu-north1 H100 fails
 twice, a run that also accepts H200 tries H200 in eu-north1, then in us-central1. When
-every affordable pair has failed twice, the run fails with `spot_capacity_exhausted`
-("No Spot capacity ..."), an infrastructure failure, instead of queueing again. A run
+every affordable pair has failed twice, the run keeps waiting: five minutes after its last
+failure its counts are cleared and it tries every pair again, in the same order. Only after
+8 hours of running out of pairs does it fail with `spot_capacity_exhausted` ("No Spot
+capacity ...", an infrastructure failure); a VM that stays up for 30 minutes had real
+capacity and restarts that clock. While it waits, the queue reason is
+`spot_capacity_cycling` with when it retries and how long until it gives up. A run
 waiting only because no price is under its cap still waits. Counts are kept under
 `RUNS_DIR/.spot-queue/offer_failures.json`, so they survive a control-plane restart.
 

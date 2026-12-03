@@ -685,7 +685,7 @@ def test_h100_first_then_price_each_pair_retried_once(monkeypatch):
         prices.Offer("H200", 1, 1.2, "eu-north1"),
         prices.Offer("H100", 1, 0.89, "eu-north1"),
     ]
-    _queue_offline(monkeypatch, iter([offers] * 10))
+    _queue_offline(monkeypatch, iter([offers] * 50))
 
     def pick():
         offer = queue.wait_for_price(("H100", "H200"), "run", deadline_at=500, log=io.StringIO())
@@ -700,10 +700,14 @@ def test_h100_first_then_price_each_pair_retried_once(monkeypatch):
         ("H200", "us-central1"),
         ("H200", "us-central1"),
     ]
-    from flash.providers.core.base import SpotCapacityExhaustedError
-
-    with pytest.raises(SpotCapacityExhaustedError, match="No Spot capacity"):
-        pick()
+    # out of pairs: the run waits out the pause, then starts a new round from the first pair.
+    log = io.StringIO()
+    start = queue.time.time()
+    offer = queue.wait_for_price(("H100", "H200"), "run", deadline_at=10_000, log=log)
+    assert (offer.gpu, offer.region) == ("H100", "eu-north1")
+    assert queue.time.time() - start >= offer_failures.CYCLE_PAUSE_S
+    assert "trying them all again in" in log.getvalue()  # the queue line while it waits
+    assert "trying them all again" in log.getvalue().splitlines()[-1]
 
 
 def test_unaffordable_prices_still_wait_rather_than_fail(monkeypatch):
@@ -790,3 +794,28 @@ def test_spot_handle_keeps_its_region():
     legacy = handle.to_dict()
     del legacy["region"]
     assert SpotJobHandle.from_dict(legacy).region == ""
+
+
+def test_no_capacity_clock_restarts_after_a_vm_that_had_real_capacity():
+    from flash.providers.nebius import offer_failures
+
+    for _ in range(2):
+        offer_failures.record("run", "eu-north1", "H100")
+    first = offer_failures.out_of_pairs("run")
+    assert first.action == "wait"
+    # a VM that trained for an hour before Nebius reclaimed it proves capacity was there.
+    offer_failures.record(
+        "run", "eu-north1", "H100", vm_uptime_s=offer_failures.CAPACITY_PROVEN_S + 1
+    )
+    assert offer_failures._load(offer_failures._path())["run"]["since"] is None
+
+
+def test_offer_failures_read_the_1_5_4_format():
+    import json
+
+    from flash.providers.nebius import offer_failures
+
+    path = offer_failures._path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"run": [["eu-north1", "H100", 2, time.time()]]}))
+    assert offer_failures.ruled_out("run") == {("eu-north1", "H100")}
