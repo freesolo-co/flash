@@ -34,7 +34,9 @@ plane:
 
 Keep the existing worker image, Azure artifact and runtime-secret configuration. The Nebius
 profile stays on the control plane; workers receive only their runtime credentials. Use
-dedicated projects for Flash training.
+dedicated projects for Flash training. The service account must be able to list the tenant's
+projects: Flash looks for its VMs in every project of the tenant, so a VM in a region later
+removed from `FLASH_NEBIUS_REGIONS` is still polled, deleted and swept, never leaked.
 
 ## Admission, prices and recovery
 
@@ -60,7 +62,9 @@ training retries; waiting respects cancellation and the run deadline.
 
 A region's slot count includes preemptible VMs from other owners in that project. Two
 queued runs may see the same free slot; the loser's create is refused for quota and
-requeued. A definitively refused create requeues only after reconciliation finds no VM
+requeued. After a quota or capacity refusal, that region's offers for that class go last
+for five minutes, so retries try the other affordable regions and classes first; a refused
+region that is the only affordable one is still retried. A definitively refused create requeues only after reconciliation finds no VM
 under the attempt's name; an ambiguous create is rechecked once and otherwise requeued,
 and the next attempt deletes any VM the earlier one created late before it creates.
 

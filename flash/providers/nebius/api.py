@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from flash.providers.core.base import CapacityUnavailableError, UnreconciledCreateError
 from flash.providers.nebius.client import CAPACITY_CODES, NebiusApiError, call, items
-from flash.providers.nebius.config import regions
+from flash.providers.nebius.config import regions, tenant_id
 from flash.providers.nebius.pricing import SPOT_GPUS
 
 # A custom session's controller connects straight to the VM (TLS, pinned per attempt).
@@ -29,18 +29,42 @@ def _owned(item, run_id=None):
     return run_id is None or labels.get("flash-run") == run_id
 
 
+# How long the tenant's project list is reused before it is listed again.
+TENANT_PROJECTS_TTL_S = 300
+_tenant_projects = (0.0, ())  # (listed at, project ids)
+
+
+def _projects(*, deadline_at=None):
+    """Every project to search for Flash VMs: the configured regions' and the rest of the tenant's.
+
+    Ownership is the tenant, so a VM in a region since dropped from ``FLASH_NEBIUS_REGIONS`` must
+    stay visible to polls, deletes and the orphan sweep; otherwise it would read as gone and keep
+    billing. A failed tenant listing raises (fail closed) rather than hiding VMs.
+    """
+    global _tenant_projects
+    listed_at, listed = _tenant_projects
+    if not listed or time.time() - listed_at > TENANT_PROJECTS_TTL_S:
+        ids = [
+            (project.get("metadata") or {}).get("id")
+            for project in items(
+                "iam", "v2", "project", "list", "--parent-id", tenant_id(), deadline_at=deadline_at
+            )
+        ]
+        if not all(isinstance(value, str) and value.startswith("project-") for value in ids):
+            raise NebiusApiError("Nebius returned an invalid project list")
+        listed = tuple(ids)
+        _tenant_projects = (time.time(), listed)
+    configured = [region.project_id for region in regions().values()]
+    return list(dict.fromkeys([*configured, *listed]))
+
+
 def _project_instances(*, deadline_at=None):
-    """Every VM in every configured region's project (each region is its own Nebius project)."""
+    """Every VM in every project of the tenant (each region is its own Nebius project)."""
     return [
         item
-        for region in regions().values()
+        for project in _projects(deadline_at=deadline_at)
         for item in items(
-            "compute",
-            "instance",
-            "list",
-            "--parent-id",
-            region.project_id,
-            deadline_at=deadline_at,
+            "compute", "instance", "list", "--parent-id", project, deadline_at=deadline_at
         )
     ]
 
@@ -178,7 +202,7 @@ def _cancel_earlier_attempts(run_id, attempt, *, deadline_at):
             terminate(item["metadata"]["id"])
 
 
-def _raise_definitive_refusal(error, cause, gpu, run_id):
+def _raise_definitive_refusal(error, cause, gpu, run_id, region):
     """Requeue a create Nebius definitively refused, naming account blocks and quota refusals.
 
     Reconciliation found no VM under this attempt's name, so nothing was created: requeue (a new
@@ -202,6 +226,10 @@ def _raise_definitive_refusal(error, cause, gpu, run_id):
     elif code in CAPACITY_CODES:
         # The preemptible-VM or GPU quota was full when the create landed; the queue reports it.
         queue_board.record_quota_refusal(gpu)
+        # ...and the queue tries the other affordable regions and classes first for a while.
+        from flash.providers.nebius.queue import record_region_refusal
+
+        record_region_refusal(region, gpu)
     raise CapacityUnavailableError(
         f"Nebius refused the Spot create ({cause}); requeuing", cause=cause
     ) from None
@@ -329,7 +357,7 @@ def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, di
         if existing:
             return existing
         if code:
-            _raise_definitive_refusal(error, cause, gpu, payload["run_id"])
+            _raise_definitive_refusal(error, cause, gpu, payload["run_id"], offer.region)
         # A timeout, transport failure or unreadable answer may still have created the VM after the
         # listing above. Look once more after a bounded pause and adopt a late VM. If none appeared,
         # requeue: the next attempt deletes any VM this one creates late before it creates.

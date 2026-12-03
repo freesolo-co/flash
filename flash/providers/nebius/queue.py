@@ -1,6 +1,7 @@
 """Recheck slot and price immediately before creating a VM; never spend while waiting."""
 
 import contextlib
+import threading
 import time
 
 from flash.providers.core.base import CapacityLookupError
@@ -8,6 +9,24 @@ from flash.providers.nebius import queue_board
 from flash.providers.nebius.capacity import slot_available
 from flash.providers.nebius.client import NebiusApiError
 from flash.providers.nebius.prices import affordable_offers
+
+# After a region refuses a create for quota or capacity, its offers for that class go last for this
+# long, so retries try the other affordable regions and classes first. Never excluded: a refused
+# region that is the only affordable one is still retried.
+REFUSAL_COOLDOWN_S = 300
+_refusals: dict[tuple[str, str], float] = {}
+_refusals_lock = threading.Lock()
+
+
+def record_region_refusal(region, gpu):
+    with _refusals_lock:
+        _refusals[(region, gpu)] = time.time()
+
+
+def _recently_refused(offer):
+    with _refusals_lock:
+        at = _refusals.get((offer.region, offer.gpu))
+    return at is not None and time.time() - at < REFUSAL_COOLDOWN_S
 
 
 def _raise_if_cancelled(run_id):
@@ -114,10 +133,16 @@ def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None):
                 if _update(run_id, "provisioning") is False:
                     queue_board.leave(run_id, allocated=False)
                     raise _RunCancelled(f"run {run_id} went terminal while queued")
-                # Cheapest class first (then fastest), then the cheapest region's live price.
+                # Not recently refused first, then cheapest class (then fastest), then the
+                # cheapest region's live price.
                 return min(
                     offers,
-                    key=lambda offer: (priority(offer.gpu), offer.hourly_usd, offer.region),
+                    key=lambda offer: (
+                        _recently_refused(offer),
+                        priority(offer.gpu),
+                        offer.hourly_usd,
+                        offer.region,
+                    ),
                 )
         except (CapacityLookupError, NebiusApiError, TimeoutError):
             lookup_failed = True

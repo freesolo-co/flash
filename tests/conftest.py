@@ -342,6 +342,15 @@ def _private_spot_queue_board(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _private_spot_region_state(monkeypatch):
+    """Per-test tenant project cache and region refusal history; never shared between tests."""
+    from flash.providers.nebius import api, queue
+
+    monkeypatch.setattr(api, "_tenant_projects", (0.0, ()))
+    monkeypatch.setattr(queue, "_refusals", {})
+
+
+@pytest.fixture(autouse=True)
 def _reset_status_reporter_before_test():
     from flash.runner.lifecycle import reporting
 

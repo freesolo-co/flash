@@ -89,6 +89,8 @@ class FakeNebius:
 
     def __call__(self, *args, body=None, deadline_at=None):
         self.calls.append(args)
+        if args[:4] == ("iam", "v2", "project", "list"):
+            return {"items": [{"metadata": {"id": project}} for project in self.instances]}
         if args[:3] == ("compute", "instance", "list"):
             return {"items": list(self.instances[args[args.index("--parent-id") + 1]])}
         if args[:3] == ("compute", "instance", "create"):
@@ -480,6 +482,51 @@ def test_quota_refusal_requeues_and_is_recorded(monkeypatch, fake):
         launch(monkeypatch)
     assert raised.value.definitive is not False
     assert recorded == ["H200"]
+    assert set(queue._refusals) == {("eu-north1", "H200")}
+
+
+def test_a_refused_region_goes_last_so_retries_try_the_others(monkeypatch):
+    offers = [Offer("H100", 1, 0.99, "eu-north1"), Offer("H100", 1, 1.10, "us-central1")]
+    _queue(monkeypatch, offers, {"eu-north1", "us-central1"})
+    queue.record_region_refusal("eu-north1", "H100")
+    chosen = queue.wait_for_price("H100", "run", deadline_at=time.time() + 100)
+    assert chosen.region == "us-central1"
+
+
+def test_a_refused_region_is_deprioritized_never_excluded_and_recovers(monkeypatch):
+    offers = [Offer("H100", 1, 0.99, "eu-north1")]
+    _queue(monkeypatch, offers, {"eu-north1"})
+    queue.record_region_refusal("eu-north1", "H100")
+    # the only affordable offer is still taken: a refusal must not stall the queue.
+    assert queue.wait_for_price("H100", "run", deadline_at=time.time() + 100).region == "eu-north1"
+    # once the cooldown passes, the cheaper refused region wins again.
+    offers.append(Offer("H100", 1, 1.10, "us-central1"))
+    _queue(monkeypatch, offers, {"eu-north1", "us-central1"})
+    queue._refusals[("eu-north1", "H100")] -= queue.REFUSAL_COOLDOWN_S + 1
+    assert queue.wait_for_price("H100", "run", deadline_at=time.time() + 100).region == "eu-north1"
+
+
+def test_vms_stay_visible_after_their_region_leaves_the_config(monkeypatch, fake):
+    """Ownership is the tenant: dropping a region must not hide (and so leak) a live VM."""
+    dropped = REGIONS["us-central1"]["project_id"]
+    fake.instances[dropped].append(owned_vm(id="computeinstance-orphan"))
+    configure(monkeypatch, {"eu-north1": REGIONS["eu-north1"]})
+    assert api.get_instance("computeinstance-orphan")["status"] == "running"
+    assert [vm["metadata"]["id"] for vm in api.list_instances()] == ["computeinstance-orphan"]
+    api.terminate("computeinstance-orphan")
+    assert fake.deleted == ["computeinstance-orphan"]
+
+
+def test_a_failed_tenant_project_listing_fails_closed(monkeypatch, fake):
+    def broken(*args, **kwargs):
+        if args[:4] == ("iam", "v2", "project", "list"):
+            raise client.NebiusApiError("Nebius operation failed or timed out")
+        return fake(*args, **kwargs)
+
+    monkeypatch.setattr(api, "call", broken)
+    monkeypatch.setattr(client, "call", broken)
+    with pytest.raises(client.NebiusApiError):
+        api.get_instance("computeinstance-anything")
 
 
 def test_permission_refusal_names_the_account(monkeypatch, fake):
