@@ -265,7 +265,14 @@ def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, di
         ).hexdigest(),
     }
 
-    def reconcile():
+    def reconcile(*, refused=False):
+        """The id of this attempt's VM to adopt, or None when there is none.
+
+        ``refused``: Nebius definitively refused the create. A quota refusal still leaves a dead
+        record of the VM (ERROR, then deleted ~20 s later); nothing ran, so it is deleted here and
+        the refusal handled as one instead of failing the run as unreconciled (2026-12-03: every
+        create in eu-north1 was refused for its public IPv4 quota and 37 runs failed this way).
+        """
         matches = [
             item
             for item in list_instances(run_id=payload["run_id"], deadline_at=deadline_at)
@@ -279,6 +286,12 @@ def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, di
         if item["metadata"].get("labels") != labels:
             raise UnreconciledCreateError("Nebius attempt name belongs to another launch")
         if _state(item) in _STOPPED:
+            if refused:
+                # The next attempt deletes earlier attempts' VMs before it creates, so a dead
+                # record whose deletion is not yet confirmed is harmless.
+                with contextlib.suppress(NebiusApiError, TimeoutError):
+                    terminate(item["metadata"]["id"])
+                return None
             raise UnreconciledCreateError(
                 f"Nebius attempt VM is {_state(item).lower()}, not adoptable"
             )
@@ -365,16 +378,16 @@ def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, di
         else:
             cause = "invalid create response"
 
-        def reconciled():
+        def reconciled(*, refused=False):
             try:
-                return reconcile()
+                return reconcile(refused=refused)
             except (NebiusApiError, TimeoutError):
                 raise UnreconciledCreateError(
                     "Nebius launch reconciliation unavailable; refusing duplicate allocation",
                     cause=cause,
                 ) from None
 
-        existing = reconciled()
+        existing = reconciled(refused=bool(code))
         if existing:
             return existing
         if code:
