@@ -150,12 +150,13 @@ def terminate(instance_id):
     raise NebiusApiError("Nebius deletion is not confirmed")
 
 
-def pricing_policy(gpu, project, *, deadline_at):
+def pricing_policy(gpu, project, *, region, deadline_at):
     """Reconcile a deterministic immutable Spot pricing policy; never silently raise the cap."""
     shape = SPOT_GPUS[gpu]
+    platform = shape.platform_in(region)
     name = (
         "flashspot"
-        + hashlib.sha256(f"{shape.platform}:{shape.keep_running_usd}".encode()).hexdigest()[:20]
+        + hashlib.sha256(f"{platform}:{shape.keep_running_usd}".encode()).hexdigest()[:20]
     )
 
     def find():
@@ -165,7 +166,7 @@ def pricing_policy(gpu, project, *, deadline_at):
             if policy["metadata"].get("name") == name:
                 spec = policy["spec"]
                 if (
-                    spec["compute_instance_spec"]["v1"]["platform"] != shape.platform
+                    spec["compute_instance_spec"]["v1"]["platform"] != platform
                     or Decimal(str(spec["pricing"]["max_price_v1"]["max_price"]))
                     != shape.keep_running_usd
                 ):
@@ -186,7 +187,7 @@ def pricing_policy(gpu, project, *, deadline_at):
             "--name",
             name,
             "--compute-instance-spec-v1-platform",
-            shape.platform,
+            platform,
             "--pricing-max-price-v1-max-price",
             str(shape.keep_running_usd),
             deadline_at=deadline_at,
@@ -313,7 +314,9 @@ def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, di
                 cause="earlier attempt cleanup unavailable",
             ) from None
     try:
-        policy_id = pricing_policy(gpu, config.project_id, deadline_at=deadline_at)
+        policy_id = pricing_policy(
+            gpu, config.project_id, region=offer.region, deadline_at=deadline_at
+        )
     except (NebiusApiError, TimeoutError):
         # nothing was created yet: wait in the queue rather than fail the run.
         raise CapacityUnavailableError(
@@ -324,7 +327,10 @@ def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, di
     body = {
         "metadata": {"parent_id": config.project_id, "name": name, "labels": labels},
         "spec": {
-            "resources": {"platform": shape.platform, "preset": shape.preset(gpu_count)},
+            "resources": {
+                "platform": shape.platform_in(offer.region),
+                "preset": shape.preset(gpu_count),
+            },
             "boot_disk": {
                 "attach_mode": "READ_WRITE",
                 "managed_disk": {

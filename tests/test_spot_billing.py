@@ -9,7 +9,7 @@ from flash.providers.nebius.pricing import quote_rate, tariff
 from flash.runner.lifecycle.state import RunStatus
 from tests.test_charge_pricing import _spec
 
-H100_RATE, H200_RATE = tariff()["H100"], tariff()["H200"]  # the current per-class rates
+H100_RATE, H200_RATE, B200_RATE = (tariff()[gpu] for gpu in ("H100", "H200", "B200"))  # per class
 
 
 def spot_spec(gpu="H100", *, legacy_preference=False):
@@ -41,19 +41,20 @@ def test_every_spot_quote_uses_the_top_spot_rate():
     from flash.providers.core.allocator import _cheapest_allocation
     from flash.providers.core.base import Candidate
 
-    assert quote_rate() == 1.56  # the H200 rate, the costliest class
+    assert quote_rate() == 2.06  # the B200 rate, the costliest class
     allocation = _cheapest_allocation(
         [Candidate("spot", "H100", 1.4, 80, 1)], need=47, cost_per_step=None, provider_rank={}
     )
-    assert (allocation.gpu, allocation.hourly_usd) == ("H100", 1.56)
+    assert (allocation.gpu, allocation.hourly_usd) == ("H100", 2.06)
 
 
 @pytest.mark.parametrize(
     ("usage", "factor"),
     [
-        ({"H100": 10}, H100_RATE / H200_RATE),  # all on H100: its rate of the H200 quote rate
-        ({"H200": 10}, 1.0),
-        ({"H100": 5, "H200": 5}, (H100_RATE + H200_RATE) / (2 * H200_RATE)),  # half and half
+        ({"H100": 10}, H100_RATE / B200_RATE),  # all on H100: its rate of the B200 quote rate
+        ({"H200": 10}, H200_RATE / B200_RATE),
+        ({"B200": 10}, 1.0),
+        ({"H100": 5, "B200": 5}, (H100_RATE + B200_RATE) / (2 * B200_RATE)),  # half and half
         (None, 1.0),  # no ledger (runs launched before this accounting): the quote
     ],
 )
@@ -186,6 +187,6 @@ def test_supervisor_records_the_class_actually_rented(chosen, remote, expected):
 def test_submit_records_the_spot_tariff_only_for_spot_runs():
     from flash.runner.lifecycle.submit import _spot_tariff
 
-    assert _spot_tariff(spot_spec("H100")) == tariff() == {"H100": 1.26, "H200": 1.56}
+    assert _spot_tariff(spot_spec("H100")) == tariff() == {"H100": 1.26, "H200": 1.56, "B200": 2.06}
     regular = replace(spot_spec(), gpu=GpuSpec(type="H100", count=1, provider="modal"))
     assert _spot_tariff(regular) is None

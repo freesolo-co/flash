@@ -4,7 +4,8 @@ These are user-selected thresholds, not current market prices or capacity guaran
 ``hourly_usd`` is what Flash estimates and charges. ``keep_running_usd`` is the cap: a VM is created
 only while Nebius's live Spot price is at or below it, and it is the max price of the Nebius Spot
 pricing policy the VM runs under, which keeps a running VM up to it. The cap equals the rate unless
-a class sets it apart. GPU priority follows insertion order (cheapest, then fastest): H100, H200.
+a class sets it apart. The queue takes the cheapest live price whatever the class; insertion order
+(H100, H200, B200) only breaks a tie.
 """
 
 from dataclasses import dataclass
@@ -24,10 +25,16 @@ class SpotGpu:
     counts: tuple[int, ...] = (1, 8)
     # the cap and pricing-policy max price. Unset, it is the rate.
     keep_running_usd: Decimal | None = None
+    # regions whose Nebius platform for this class has another name, as (region, platform)
+    region_platforms: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if self.keep_running_usd is None:
             object.__setattr__(self, "keep_running_usd", self.hourly_usd)
+
+    def platform_in(self, region: str) -> str:
+        """The Nebius platform this class runs on in ``region``."""
+        return dict(self.region_platforms).get(region, self.platform)
 
     def preset(self, count: int) -> str:
         if type(count) is not int or count not in self.counts:
@@ -35,10 +42,19 @@ class SpotGpu:
         return f"{count}gpu-{self.cpu * count}vcpu-{self.memory_gib * count}gb"
 
 
-# Cheapest first, then faster: a run that fits several classes takes the first one under its cap.
+# Each class's rate is what Flash charges and the most it pays Nebius (its cap). The queue takes the
+# cheapest live price among the classes a run fits; this order only breaks a tie.
 SPOT_GPUS = {
     "H100": SpotGpu("gpu-h100-sxm", 16, 200, Decimal("1.26")),
     "H200": SpotGpu("gpu-h200-sxm", 16, 200, Decimal("1.56")),
+    # me-west1 names its B200 platform gpu-b200-sxm-a.
+    "B200": SpotGpu(
+        "gpu-b200-sxm",
+        20,
+        224,
+        Decimal("2.06"),
+        region_platforms=(("me-west1", "gpu-b200-sxm-a"),),
+    ),
 }
 
 
