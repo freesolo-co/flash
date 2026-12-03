@@ -247,6 +247,54 @@ def _raise_definitive_refusal(error, cause, gpu, run_id, region):
     ) from None
 
 
+def needs_public_ip(payload) -> bool:
+    """Whether this attempt's VM must be reachable from the internet.
+
+    Only a custom session is: its controller connects straight to the VM (``CUSTOM_SESSION_PORT``,
+    published only for custom runs). Training workers only dial out (registry, Hugging Face, Azure,
+    the control plane), which Nebius's default egress gateway serves without a public address. A
+    public IPv4 per VM made the region's small ``vpc.ipv4-address.public.count`` quota cap how many
+    Spot VMs could run at once.
+    """
+    try:
+        return json.loads(payload.get("job_spec_json") or "{}").get("algorithm") == "custom"
+    except (TypeError, ValueError, AttributeError):
+        return True  # unreadable spec: keep the old, always-reachable behavior
+
+
+def _instance_body(
+    *, name, labels, config, platform, preset, disk_gb, policy_id, user_data, public_ip
+):
+    """The Nebius ``compute instance create`` body for one Spot attempt."""
+    interface = {"name": "eth0", "subnet_id": config.subnet_id, "ip_address": {}}
+    if public_ip:
+        interface["public_ip_address"] = {}
+    return {
+        "metadata": {"parent_id": config.project_id, "name": name, "labels": labels},
+        "spec": {
+            "resources": {"platform": platform, "preset": preset},
+            "boot_disk": {
+                "attach_mode": "READ_WRITE",
+                "managed_disk": {
+                    "name": name + "-boot",
+                    "spec": {
+                        "type": "NETWORK_SSD_NON_REPLICATED",
+                        # Fast ephemeral scratch for image layers and training; NRD disks
+                        # require 93-GiB units.
+                        "size_gibibytes": max(279, ((int(disk_gb) + 92) // 93) * 93),
+                        "source_image_id": config.image_id,
+                    },
+                },
+            },
+            "network_interfaces": [interface],
+            "recovery_policy": "FAIL",
+            "preemptible": {"on_preemption": "STOP"},
+            "spot_pricing_policy": {"id": policy_id},
+            "cloud_init_user_data": user_data,
+        },
+    }
+
+
 def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, disk_gb, deadline_at):
     from flash.providers.nebius.bootstrap import startup_script
 
@@ -324,40 +372,17 @@ def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, di
             cause="pricing policy unavailable",
         ) from None
     user_data = startup_script(payload, capsule, image_reference, deadline_at=deadline_at)
-    body = {
-        "metadata": {"parent_id": config.project_id, "name": name, "labels": labels},
-        "spec": {
-            "resources": {
-                "platform": shape.platform_in(offer.region),
-                "preset": shape.preset(gpu_count),
-            },
-            "boot_disk": {
-                "attach_mode": "READ_WRITE",
-                "managed_disk": {
-                    "name": name + "-boot",
-                    "spec": {
-                        "type": "NETWORK_SSD_NON_REPLICATED",
-                        # Fast ephemeral scratch for image layers and training; NRD disks
-                        # require 93-GiB units.
-                        "size_gibibytes": max(279, ((int(disk_gb) + 92) // 93) * 93),
-                        "source_image_id": config.image_id,
-                    },
-                },
-            },
-            "network_interfaces": [
-                {
-                    "name": "eth0",
-                    "subnet_id": config.subnet_id,
-                    "ip_address": {},
-                    "public_ip_address": {},
-                }
-            ],
-            "recovery_policy": "FAIL",
-            "preemptible": {"on_preemption": "STOP"},
-            "spot_pricing_policy": {"id": policy_id},
-            "cloud_init_user_data": user_data,
-        },
-    }
+    body = _instance_body(
+        name=name,
+        labels=labels,
+        config=config,
+        platform=shape.platform_in(offer.region),
+        preset=shape.preset(gpu_count),
+        disk_gb=disk_gb,
+        policy_id=policy_id,
+        user_data=user_data,
+        public_ip=needs_public_ip(payload),
+    )
     try:
         # The CLI waits for the create operation; give it room so the outcome is rarely unknown.
         result = call(

@@ -56,6 +56,11 @@ regions `gpu-b200-sxm`. RTX Pro 6000 is `gpu-rtx6000` in us-central1 and `gpu-rt
 eu-south1 and uk-south2; its region's `image_id` must be a CUDA 13 host image (for example
 Nebius's public `ubuntu24.04-cuda13.0`).
 
+Only custom sessions get a public IPv4 address: their controller connects straight to the VM.
+Training VMs reach the registry, Hugging Face, Azure and the control plane through Nebius's
+default egress gateway, so the region's `vpc.ipv4-address.public.count` quota (3 by default)
+no longer caps how many training VMs can run at once.
+
 Flash reads Nebius's public Spot prices for every configured region. A queued run waits for
 every class with at least its allocated class's VRAM (an H100 run also takes an H200, a B200
 or a 1-card RTX Pro 6000) and launches on the lowest estimated job cost within its cap: live

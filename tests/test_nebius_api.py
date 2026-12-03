@@ -175,6 +175,34 @@ def launch(monkeypatch, *, count=1, gpu="H200", attempt=0, region="eu-north1", r
     )
 
 
+@pytest.mark.parametrize(
+    ("job_spec_json", "public"),
+    [
+        ('{"algorithm": "sft"}', False),
+        ('{"algorithm": "grpo"}', False),
+        ("{}", False),
+        ('{"algorithm": "custom"}', True),  # its controller connects straight to the VM
+        ("not json", True),  # unreadable: keep the always-reachable behavior
+    ],
+)
+def test_only_custom_sessions_take_a_public_ipv4(monkeypatch, fake, job_spec_json, public):
+    monkeypatch.setattr(bootstrap, "startup_script", lambda *a, **kw: "#!/bin/bash\ntrue\n")
+    api.create(
+        name="flash-test-a0",
+        offer=Offer("H200", 1, 1.5, "eu-north1"),
+        payload={**payload(), "job_spec_json": job_spec_json},
+        image_reference="worker",
+        gpu="H200",
+        gpu_count=1,
+        capsule=b"capsule",
+        disk_gb=500,
+        deadline_at=time.time() + 100,
+    )
+    (interface,) = fake.created[0]["spec"]["network_interfaces"]
+    assert interface["ip_address"] == {}
+    assert ("public_ip_address" in interface) is public
+
+
 # --- configuration ---------------------------------------------------------------------------
 
 
