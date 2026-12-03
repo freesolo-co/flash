@@ -50,13 +50,20 @@ def _account_error(run_id):
     return None
 
 
-def _queue_reason(lookup_failed, slots_full, view, account_error=None):
+def _queue_reason(lookup_failed, slots_full, view, account_error=None, *, cycling=None):
     """Why the run is still waiting, as ``(reason, detail)``; quota evidence wins over price.
 
     An account or billing refusal wins over everything: no create can succeed until it is fixed.
     """
     if account_error:
         return queue_board.REASON_ACCOUNT, account_error
+    if cycling is not None:
+        left_h = max(0.0, offer_failures.NO_CAPACITY_TIMEOUT_S - (time.time() - cycling.since))
+        return queue_board.REASON_CYCLING, (
+            "every affordable Nebius GPU and region failed this run twice; trying them all again "
+            f"in {max(1, round(cycling.retry_in_s / 60))} min (gives up after "
+            f"{left_h / 3600:.1f} more hours without capacity)"
+        )
     if slots_full:
         return queue_board.REASON_QUOTA, (
             "every Nebius region with a Spot price under the cap has all its preemptible VM "
@@ -94,24 +101,43 @@ def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None):
     while time.time() < deadline_at:
         _raise_if_cancelled(run_id)
         lookup_failed = slots_full = False
+        cycling = None
         try:
             offers = [
                 offer
                 for offer in affordable_offers(deadline_at=deadline_at)
                 if offer.gpu in gpus and offer.count == gpu_count
             ]
-            # A pair that failed this run twice (preempted, never booted, refused) is never asked
-            # for again; when that leaves nothing affordable, there is no Spot capacity to wait for.
+            # A pair that failed this run twice (preempted, never booted, refused) is skipped this
+            # round. With every affordable pair skipped, the run pauses, then starts a new round;
+            # only after NO_CAPACITY_TIMEOUT_S out of pairs does it give up.
             ruled_out = offer_failures.ruled_out(run_id)
             if offers and all((offer.region, offer.gpu) in ruled_out for offer in offers):
-                queue_board.leave(run_id, allocated=False)
-                tried = ", ".join(
-                    f"{gpu} in {region}" for region, gpu in sorted(ruled_out, key=lambda p: p[::-1])
-                )
-                raise SpotCapacityExhaustedError(
-                    "No Spot capacity: every affordable GPU and region failed this run twice "
-                    f"({tried}); not retrying"
-                )
+                try:
+                    cycling = offer_failures.out_of_pairs(run_id)
+                except Exception:
+                    cycling = offer_failures.OutOfPairs("wait", time.time(), 60.0)
+                if cycling.action == "give_up":
+                    queue_board.leave(run_id, allocated=False)
+                    tried = ", ".join(
+                        f"{gpu} in {region}"
+                        for region, gpu in sorted(ruled_out, key=lambda p: p[::-1])
+                    )
+                    hours = offer_failures.NO_CAPACITY_TIMEOUT_S / 3600
+                    raise SpotCapacityExhaustedError(
+                        f"No Spot capacity: every affordable GPU and region kept failing this run "
+                        f"for {hours:g} hours ({tried}); giving up"
+                    )
+                if cycling.action == "retry":
+                    ruled_out = frozenset()
+                    cycling = None
+                    if log is not None:
+                        print(
+                            "Spot: every affordable GPU and region failed twice; "
+                            "trying them all again",
+                            file=log,
+                            flush=True,
+                        )
             offers = [offer for offer in offers if (offer.region, offer.gpu) not in ruled_out]
             # one slot check per region, only for regions that have a fitting offer.
             open_regions = {
@@ -135,7 +161,9 @@ def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None):
         except (CapacityLookupError, NebiusApiError, TimeoutError):
             lookup_failed = True
         view = queue_board.join(run_id, gpus)
-        reason, detail = _queue_reason(lookup_failed, slots_full, view, _account_error(run_id))
+        reason, detail = _queue_reason(
+            lookup_failed, slots_full, view, _account_error(run_id), cycling=cycling
+        )
         _update(run_id, "queued")
         record_startup_stage(
             run_id,
