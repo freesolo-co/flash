@@ -56,7 +56,7 @@ launches on the first one within its cap: cheapest class first (H100, then H200)
 cheapest live price, in any configured region with a free preemptible-VM slot. The
 attempt's spec names the class rented. Allocation never reads live prices: it picks the
 highest-priority fitting catalog shape, so a run is always admitted and waits in the queue
-until a fitting class is below its cap. Malformed, unavailable or stale (over five minutes)
+until a fitting class is below its cap. Malformed, unavailable or stale (over 15 minutes)
 prices fail closed. Jobs recheck every 60 seconds without creating VMs or consuming
 training retries; waiting respects cancellation and the run deadline.
 

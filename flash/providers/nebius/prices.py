@@ -8,8 +8,13 @@ from flash.providers.nebius.config import regions
 from flash.providers.nebius.pricing import SPOT_GPUS, accepts_price
 
 URL = "https://api.nebius.cloud/billing/v1alpha1/spot-price"
-# A price snapshot older than this is not evidence of the current market.
-MAX_SNAPSHOT_AGE_S = 300
+# A price snapshot older than this is not evidence of the current market. Nebius serves snapshots
+# that are routinely 250-300 s old (from replicas of differing age), so a 300 s limit failed about
+# half the lookups and left runs queued. Admission on a slightly older price is safe: each VM runs
+# under a pricing policy whose max price is the cap, so Nebius never charges above it.
+MAX_SNAPSHOT_AGE_S = 900
+# Tolerated clock skew between Nebius's snapshot timestamp and this host.
+SNAPSHOT_CLOCK_SKEW_S = 60
 
 
 @dataclass(frozen=True)
@@ -36,7 +41,7 @@ def affordable_offers(*, deadline_at=None) -> list[Offer]:
                 data = response.json()
                 snapshot = datetime.fromisoformat(data["snapshotTime"].replace("Z", "+00:00"))
                 age = (datetime.now(UTC) - snapshot).total_seconds()
-                if not 0 <= age <= MAX_SNAPSHOT_AGE_S:
+                if not -SNAPSHOT_CLOCK_SKEW_S <= age <= MAX_SNAPSHOT_AGE_S:
                     raise ValueError("stale spot prices")
                 for item in data["items"]:
                     region = item["region"]
