@@ -50,7 +50,8 @@ removed from `FLASH_NEBIUS_REGIONS` is still polled, deleted and swept, never le
 The policy lives in `flash/providers/nebius/pricing.py`. Each class's rate is also its cap:
 a VM is created only while Nebius's live Spot price for that class is at or below it, and
 the VM runs under a Nebius Spot pricing policy whose max price is the cap, so it keeps
-running up to it. Supported counts are 1 and 8 GPUs, except RTX Pro 6000, which is 1 GPU only.
+running up to it. Spot rents exactly one GPU per run, whatever the model: a run no single card
+can hold (over 180 GB, a B200) is refused on Spot rather than spread over several cards.
 me-west1 names its B200 platform `gpu-b200-sxm-a` (`SpotGpu.region_platforms`), the other
 regions `gpu-b200-sxm`. RTX Pro 6000 is `gpu-rtx6000` in us-central1 and `gpu-rtx6000-a` in
 eu-south1 and uk-south2; its region's `image_id` must be a CUDA 13 host image (for example

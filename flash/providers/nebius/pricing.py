@@ -23,7 +23,8 @@ class SpotGpu:
     memory_gib: int
     # the charged rate, and by default the one cap: start at or below it, keep running up to it
     hourly_usd: Decimal
-    counts: tuple[int, ...] = (1, 8)
+    # Spot rents one card per VM, whatever the class: runs that need more are refused, not sharded.
+    counts: tuple[int, ...] = (1,)
     # the cap and pricing-policy max price. Unset, it is the rate.
     keep_running_usd: Decimal | None = None
     # regions whose Nebius platform for this class has another name, as (region, platform)
@@ -56,14 +57,12 @@ SPOT_GPUS = {
         Decimal("2.06"),
         region_platforms=(("me-west1", "gpu-b200-sxm-a"),),
     ),
-    # One card only: Flash caps RTX Pro 6000 at max_count=1 (PCIe, no NVLink). Its Blackwell sm120
-    # needs a CUDA 13 host image. eu-south1 and uk-south2 name the platform gpu-rtx6000-a.
+    # Its Blackwell sm120 needs a CUDA 13 host image. eu-south1 and uk-south2 name the platform gpu-rtx6000-a.
     "RTX Pro 6000": SpotGpu(
         "gpu-rtx6000",
         24,
         218,
         Decimal("1.10"),
-        counts=(1,),
         region_platforms=(("eu-south1", "gpu-rtx6000-a"), ("uk-south2", "gpu-rtx6000-a")),
     ),
 }

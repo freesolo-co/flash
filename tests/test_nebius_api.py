@@ -347,9 +347,7 @@ def test_offers_span_every_configured_region_under_the_cap(monkeypatch):
     offers = prices.affordable_offers()
     assert {(o.gpu, o.count, o.region) for o in offers} == {
         ("H100", 1, "eu-north1"),
-        ("H100", 8, "eu-north1"),
         ("H200", 1, "eu-north1"),
-        ("H200", 8, "eu-north1"),
         ("RTX Pro 6000", 1, "us-central1"),
     }
 
@@ -452,7 +450,7 @@ def test_count_must_match_the_plan(monkeypatch):
     ("region", "gpu", "count", "preset"),
     [
         ("eu-north1", "H100", 1, "1gpu-16vcpu-200gb"),
-        ("us-central1", "H200", 8, "8gpu-128vcpu-1600gb"),
+        ("us-central1", "B200", 1, "1gpu-20vcpu-224gb"),
     ],
 )
 def test_create_uses_the_offer_regions_project_and_a_capped_policy(
