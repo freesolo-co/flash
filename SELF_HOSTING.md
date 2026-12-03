@@ -49,17 +49,16 @@ removed from `FLASH_NEBIUS_REGIONS` is still polled, deleted and swept, never le
 The policy lives in `flash/providers/nebius/pricing.py`. Each class's rate is also its cap:
 a VM is created only while Nebius's live Spot price for that class is at or below it, and
 the VM runs under a Nebius Spot pricing policy whose max price is the cap, so it keeps
-running up to it. Supported counts are 1 and 8 GPUs. B200 is last in priority, so a run takes
-it only when no H100 or H200 is within its cap; me-west1 names its B200 platform
+running up to it. Supported counts are 1 and 8 GPUs. me-west1 names its B200 platform
 `gpu-b200-sxm-a` (`SpotGpu.region_platforms`), the other regions `gpu-b200-sxm`.
 
 Flash reads Nebius's public Spot prices for every configured region. A queued run waits for
 every class with at least its allocated class's VRAM (an H100 run also takes an H200 or a
-B200) and launches on the first one within its cap: class priority first (H100, H200, then
-B200), then the
-cheapest live price, in any configured region with a free preemptible-VM slot. The
-attempt's spec names the class rented. Allocation never reads live prices: it picks the
-highest-priority fitting catalog shape, so a run is always admitted and waits in the queue
+B200) and launches on the cheapest live price within its cap, whatever the class (a B200
+under an H100's price wins; class order H100, H200, B200 only breaks a tie), in any
+configured region with a free preemptible-VM slot. The attempt's spec names the class
+rented. Allocation never reads live prices: it picks the fitting catalog shape with the
+lowest fixed rate x cards, which sets only the smallest class the run accepts, so a run is always admitted and waits in the queue
 until a fitting class is below its cap. Malformed, unavailable or stale (over 15 minutes)
 prices fail closed. Jobs recheck every 60 seconds without creating VMs or consuming
 training retries; waiting respects cancellation and the run deadline.
@@ -73,8 +72,9 @@ and the next attempt deletes any VM the earlier one created late before it creat
 Each region and class gets one retry per run. A preemption, a VM Nebius never gave hardware
 (it never boots), or a create refused for quota or capacity counts as a failure of that
 pair; after its second failure the run never asks for it again and takes the next pair in
-the usual order (H100 first, then the cheapest live price). After an eu-north1 H100 fails
-twice, a run that also accepts H200 tries H200 in eu-north1, then in us-central1. When
+the usual order (the cheapest live price). With eu-north1 H100 at $0.90, B200 at $0.99 in
+us-central1 and me-west1 and us-central1 H200 at $1.35, an H100 run tries eu-north1 H100
+twice, then each B200 region twice, then us-central1 H200 twice. When
 every affordable pair has failed twice, the run keeps waiting: five minutes after its last
 failure its counts are cleared and it tries every pair again, in the same order. Only after
 8 hours of running out of pairs does it fail with `spot_capacity_exhausted` ("No Spot

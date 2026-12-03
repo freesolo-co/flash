@@ -4,8 +4,8 @@ These are user-selected thresholds, not current market prices or capacity guaran
 ``hourly_usd`` is what Flash estimates and charges. ``keep_running_usd`` is the cap: a VM is created
 only while Nebius's live Spot price is at or below it, and it is the max price of the Nebius Spot
 pricing policy the VM runs under, which keeps a running VM up to it. The cap equals the rate unless
-a class sets it apart. GPU priority follows insertion order (cheapest, then fastest): H100, H200,
-B200.
+a class sets it apart. The queue takes the cheapest live price whatever the class; insertion order
+(H100, H200, B200) only breaks a tie.
 """
 
 from dataclasses import dataclass
@@ -47,8 +47,7 @@ SPOT_GPUS = {
     "H100": SpotGpu("gpu-h100-sxm", 16, 200, Decimal("1.26")),
     "H200": SpotGpu("gpu-h200-sxm", 16, 200, Decimal("1.56")),
     # Charged at the H200 rate, so adding it raised no quote (quotes use the costliest class).
-    # Last in priority: a run takes it only once no H100 or H200 is within its cap. me-west1
-    # names its B200 platform gpu-b200-sxm-a.
+    # me-west1 names its B200 platform gpu-b200-sxm-a.
     "B200": SpotGpu(
         "gpu-b200-sxm",
         20,

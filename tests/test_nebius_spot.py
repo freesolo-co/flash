@@ -689,38 +689,54 @@ def test_offer_failures_count_per_run_and_pair():
     assert offer_failures.ruled_out("other") == frozenset()
 
 
-def test_h100_first_then_price_each_pair_retried_once(monkeypatch):
-    """eu-north1 H100 is tried twice, then H200 by price: eu-north1, then us-central1."""
+def test_cheapest_live_price_first_whatever_the_class_each_pair_retried_once(monkeypatch):
+    """Every pair is tried twice in live-price order: a B200 under an H200 comes first."""
     from flash.providers.nebius import offer_failures
 
     offers = [
         prices.Offer("H200", 1, 1.35, "us-central1"),
+        prices.Offer("B200", 1, 0.99, "me-west1"),
         prices.Offer("H200", 1, 1.2, "eu-north1"),
         prices.Offer("H100", 1, 0.89, "eu-north1"),
+        prices.Offer("B200", 1, 0.95, "us-central1"),
     ]
+    gpus = ("H100", "H200", "B200")
     _queue_offline(monkeypatch, iter([offers] * 50))
 
     def pick():
-        offer = queue.wait_for_price(("H100", "H200"), "run", deadline_at=500, log=io.StringIO())
+        offer = queue.wait_for_price(gpus, "run", deadline_at=500, log=io.StringIO())
         offer_failures.record("run", offer.region, offer.gpu)
         return offer.gpu, offer.region
 
-    assert [pick() for _ in range(6)] == [
+    assert [pick() for _ in range(10)] == [
         ("H100", "eu-north1"),
         ("H100", "eu-north1"),
+        ("B200", "us-central1"),
+        ("B200", "us-central1"),
+        ("B200", "me-west1"),
+        ("B200", "me-west1"),
         ("H200", "eu-north1"),
         ("H200", "eu-north1"),
         ("H200", "us-central1"),
         ("H200", "us-central1"),
     ]
-    # out of pairs: the run waits out the pause, then starts a new round from the first pair.
+    # out of pairs: the run waits out the pause, then starts a new round from the cheapest pair.
     log = io.StringIO()
     start = queue.time.time()
-    offer = queue.wait_for_price(("H100", "H200"), "run", deadline_at=10_000, log=log)
+    offer = queue.wait_for_price(gpus, "run", deadline_at=10_000, log=log)
     assert (offer.gpu, offer.region) == ("H100", "eu-north1")
     assert queue.time.time() - start >= offer_failures.CYCLE_PAUSE_S
     assert "trying them all again in" in log.getvalue()  # the queue line while it waits
     assert "trying them all again" in log.getvalue().splitlines()[-1]
+
+
+def test_a_b200_cheaper_than_the_h100_is_taken_first(monkeypatch):
+    offers = [prices.Offer("H100", 1, 1.1, "eu-north1"), prices.Offer("B200", 1, 0.99, "me-west1")]
+    _queue_offline(monkeypatch, iter([offers] * 5))
+    offer = queue.wait_for_price(
+        ("H100", "H200", "B200"), "run", deadline_at=500, log=io.StringIO()
+    )
+    assert (offer.gpu, offer.region) == ("B200", "me-west1")
 
 
 def test_unaffordable_prices_still_wait_rather_than_fail(monkeypatch):
