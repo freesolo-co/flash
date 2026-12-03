@@ -42,17 +42,17 @@ class SpotGpu:
         return f"{count}gpu-{self.cpu * count}vcpu-{self.memory_gib * count}gb"
 
 
-# Cheapest first, then faster: a run that fits several classes takes the first one under its cap.
+# Each class's rate is what Flash charges and the most it pays Nebius (its cap). The queue takes the
+# cheapest live price among the classes a run fits; this order only breaks a tie.
 SPOT_GPUS = {
     "H100": SpotGpu("gpu-h100-sxm", 16, 200, Decimal("1.26")),
     "H200": SpotGpu("gpu-h200-sxm", 16, 200, Decimal("1.56")),
-    # Charged at the H200 rate, so adding it raised no quote (quotes use the costliest class).
     # me-west1 names its B200 platform gpu-b200-sxm-a.
     "B200": SpotGpu(
         "gpu-b200-sxm",
         20,
         224,
-        Decimal("1.56"),
+        Decimal("2.06"),
         region_platforms=(("me-west1", "gpu-b200-sxm-a"),),
     ),
 }

@@ -97,7 +97,7 @@ def test_spot_estimate_is_offline_and_uses_fixed_cap(monkeypatch):
     config = {"model_id": "Qwen/Qwen3.5-9B", "method": "sft", "steps": 100, "gpu_type": "H100"}
     spot = estimate_cost(RunConfig(**config, provider="spot"))
     modal = estimate_cost(RunConfig(**config, provider="modal"))
-    assert spot.gpu_hourly_usd == 1.56  # quoted at the costliest class an H100 run may take
+    assert spot.gpu_hourly_usd == 2.06  # quoted at the costliest class an H100 run may take
     assert spot.total_usd < modal.total_usd
     assert spot.provider == "spot"
 
@@ -391,9 +391,9 @@ def test_entry_and_running_caps_do_not_change_fixed_customer_rates():
     from flash.providers.nebius.pricing import SPOT_GPUS, hourly_rate
 
     assert list(SPOT_GPUS) == ["H100", "H200", "B200"]  # priority order
-    assert [hourly_rate(gpu) for gpu in SPOT_GPUS] == [1.26, 1.56, 1.56]
+    assert [hourly_rate(gpu) for gpu in SPOT_GPUS] == [1.26, 1.56, 2.06]
     # each class's cap is its rate
-    assert [str(shape.keep_running_usd) for shape in SPOT_GPUS.values()] == ["1.26", "1.56", "1.56"]
+    assert [str(shape.keep_running_usd) for shape in SPOT_GPUS.values()] == ["1.26", "1.56", "2.06"]
     assert not any(hasattr(shape, "entry_below_usd") for shape in SPOT_GPUS.values())
 
 
@@ -406,10 +406,10 @@ def test_runs_may_take_a_bigger_class_but_not_a_smaller_one():
     assert interchangeable("B200", 1) == ("B200",)
 
 
-def test_b200_adds_no_quote_increase_and_names_its_platform_per_region():
+def test_b200_quotes_at_its_rate_and_names_its_platform_per_region():
     from flash.providers.nebius.pricing import SPOT_GPUS, quote_rate
 
-    assert quote_rate() == 1.56  # unchanged: B200 is charged at the H200 rate
+    assert quote_rate() == 2.06  # quotes use the costliest class a run may land on
     b200 = SPOT_GPUS["B200"]
     assert b200.platform_in("us-central1") == "gpu-b200-sxm"
     assert b200.platform_in("me-west1") == "gpu-b200-sxm-a"

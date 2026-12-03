@@ -33,7 +33,7 @@ def cmd_gpus(args) -> int:
         'Set provider = "spot" (or spot = true) for Nebius Spot. Spot rates are fixed '
         "estimates and charges.\n"
         "Spot classes: H100, H200, B200 (a run takes the cheapest live Nebius price). One rate each, "
-        "$1.26, $1.56 and $1.56 per GPU-hour, which is also each class's price cap: jobs start while the live "
+        "$1.26, $1.56 and $2.06 per GPU-hour, which is also each class's price cap: jobs start while the live "
         "Nebius price is at or below it and keep running up to it. A spot run takes the first "
         "fitting class within its cap at the cheapest live price.\n"
         'Set provider = "lambda" for Lambda Cloud on-demand (A10, A100 SXM 40GB, H100, B200; no H200) '
