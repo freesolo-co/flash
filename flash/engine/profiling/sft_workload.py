@@ -90,6 +90,7 @@ class _TokenizeSftImageRow(Protocol):
         descriptors: list[str],
         *,
         package_root: str | Path | None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> _ImageRowResult: ...
 
 
@@ -414,8 +415,13 @@ def _fit_image_row(
     package_root,
     max_length: int,
     text_only_prompt_messages: Callable,
+    tools: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict], FittedObservationRow]:
-    """normalize and tokenize one image row; observation images ride in their completion turns."""
+    """normalize and tokenize one image row; observation images ride in their completion turns.
+
+    the row's ``tools`` reach every render of it, as they do a text row's, so the tool block sits
+    in the prompt (never the loss) and the image placeholders keep their place after it.
+    """
     if completion_has_images(completion_messages):
         prompt_view, completion_messages, descriptors = normalize_observation_conversation(
             image.normalize, example, prompt_messages, completion_messages, package_root
@@ -425,7 +431,7 @@ def _fit_image_row(
         prompt_view, descriptors = normalized.messages, list(normalized.descriptors)
         completion_messages = text_only_prompt_messages(completion_messages)
     fitted = fit_observation_conversation(
-        image.tokenize,
+        partial(image.tokenize, tools=tools),
         prompt_view,
         completion_messages,
         descriptors,
@@ -503,6 +509,7 @@ def _tokenize_prompt_rows(
                 package_root=package_root,
                 max_length=max_length,
                 text_only_prompt_messages=text_only_prompt_messages,
+                tools=tools,
             )
             completion_messages = fitted.completion_messages
             input_ids, loss_mask, multimodal_inputs, fitted_length, mask_applied = fitted.result
@@ -520,7 +527,8 @@ def _tokenize_prompt_rows(
                 ),
                 "multimodal_inputs": multimodal_inputs,
             }
-            text = render_transcript([*prompt_view, *completion_messages])
+            render = partial(render_transcript, tools=tools)
+            text = render([*prompt_view, *completion_messages])
             sampled_texts.append(text)
             # charge the whole visual expansion before measuring reasoning against the cap. it shifts
             # every completion position by the same amount when the images are in the prompt; an
@@ -529,7 +537,7 @@ def _tokenize_prompt_rows(
             reasoning_by_index[row_index] = _row_reasoning(
                 prompt_view,
                 completion_messages,
-                render=render_transcript,
+                render=render,
                 tokenizer=tokenizer,
                 max_length=max_length - visual_inflation,
             )
@@ -898,11 +906,9 @@ def prepare_sft_workload(
         completion_messages = decode_tool_call_arguments(
             completion_messages, row_id=example.get("id")
         )
-        sft_tools.reject_image_row_tools(
-            example,
-            image_bearing=record_has_images(example, prompt_messages)
-            or completion_has_images(completion_messages),
-        )
+        # validated while rows are collected, so a malformed declaration fails with its own
+        # message before any tokenizer or processor is resolved.
+        sft_tools.sft_row_tools(example)
         prompt_rows.append((example, prompt_messages, completion_messages, coerced_scalar_output))
     if spec.thinking:
         _require_reasoning_when_thinking(prompt_rows)

@@ -191,9 +191,11 @@ class RetailEnv(EnvironmentMultiTurn):
 - Reply with `{"role": "tool", "tool_call_id": ..., "name": ..., "content": ...}` messages (and/or
   `user` messages); the template renders them in its native tool-response format. Only environment
   replies carry these fields — the initial prompt stays role/content.
-- Supported on text-only multi-turn GRPO. Single-turn and image-bearing runs with `tool_schemas`
-  are refused at startup, as are `[train].stop_sequences` that overlap the tool-call grammar. A
-  dataset row may also carry `tools` (as SFT rows do), but it must equal `tool_schemas`.
+- Supported on multi-turn GRPO, text and image-bearing alike: an image prompt (and any
+  image-bearing reply from an `image_observations` environment) renders through the processor with
+  the same `tools=`, so it is the text render plus the image placeholders. Single-turn runs with
+  `tool_schemas` are refused at startup, as are `[train].stop_sequences` that overlap the tool-call
+  grammar. A dataset row may also carry `tools` (as SFT rows do), but it must equal `tool_schemas`.
 
 If the environment class can return image-bearing user observations from `step_episode`, declare
 `image_observations = True` on that class. This is a class capability, not a TOML setting: Flash uses
@@ -294,7 +296,8 @@ declarations as `tools`, each turn reaches `step_episode` with the parsed call i
 `messages[-1]["tool_calls"]` (and the raw call text as `assistant_response`), its `role: "tool"`
 replies go back on the next request, and the episode ends on `done` or the turn budget. A
 single-reply suite also receives the raw call text. An uploaded episode case records the whole
-transcript (calls and tool results included) as its input. Images with `tool_schemas` are refused.
+transcript (calls and tool results included) as its input. Image cases send their images alongside
+the `tools`, which needs a deployment whose serving accepts tools on image-bearing requests.
 
 **It is also a three-example smoke test, not a dataset audit.** `flash env test` runs the
 contract checks against the **first 3 rows only** (`_DEFAULT_EPISODES = 3`, and it iterates
@@ -940,6 +943,9 @@ Pick SFT when you already have good answers and want the model to imitate them.
   are tokenized in conversation order exactly like prompt images and masked out of the loss, so
   only the assistant turns are supervised. Images in assistant (or tool) messages are rejected.
   The image limits (32 images, total source and decoded bytes) apply to the whole conversation.
+  An image row may carry `tools` like a text row: the processor renders the same tool block, the
+  same tool calls and tool results, plus the image placeholders, and the loss stays on the
+  assistant turns.
   When the row exceeds `max_context_tokens`, it is trimmed to the longest prefix that ends on a
   whole assistant turn instead of being cut mid-screenshot; raise `max_context_tokens` to keep
   later turns.
