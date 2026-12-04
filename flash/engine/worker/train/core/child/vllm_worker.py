@@ -16,6 +16,33 @@ class FlashGPUWorker(Worker):
     def load_model(self, *args, **kwargs):
         return super().load_model(*args, **kwargs)
 
+    @training_phase("vllm_memory_profile")
+    def determine_available_memory(self, *args, **kwargs):
+        # vLLM's profile run is the first forward, so torch.compile (or its cache load) lands here.
+        return super().determine_available_memory(*args, **kwargs)
+
+    @training_phase("kv_cache_init")
+    def initialize_from_config(self, *args, **kwargs):
+        return super().initialize_from_config(*args, **kwargs)
+
     @training_phase("compilation_and_warmup")
     def compile_or_warm_up_model(self):
+        time_graph_capture(getattr(self, "model_runner", None))
         return super().compile_or_warm_up_model()
+
+
+def time_graph_capture(runner):
+    """Time cuda-graph capture inside compilation_and_warmup. Never raises."""
+    capture = getattr(runner, "capture_model", None)
+    if capture is None or getattr(capture, "_flash_timed", False):
+        return
+
+    def timed(*args, **kwargs):
+        with training_phase("cuda_graph_capture"):
+            return capture(*args, **kwargs)
+
+    timed._flash_timed = True
+    try:
+        runner.capture_model = timed
+    except Exception:
+        return

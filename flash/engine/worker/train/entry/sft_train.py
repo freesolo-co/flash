@@ -187,6 +187,8 @@ _CHILD_ENV_EXACT = frozenset(
         "TRANSFORMERS_OFFLINE",
         "TOKENIZERS_PARALLELISM",
         "FLASH_VERL_PYTHON",
+        # tenant-private compile-cache mount (core/child/compile_cache); unset unless one exists.
+        "FLASH_COMPILE_CACHE_ROOT",
     }
     # the baked per-sm kernel cache is addressed ONLY through these vars, and the child is the
     # interpreter that actually trains: a cache the child never sees is no cache at all, so without

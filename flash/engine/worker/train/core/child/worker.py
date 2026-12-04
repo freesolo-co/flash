@@ -2,8 +2,10 @@
 
 import os
 
+from verl.single_controller.base.decorator import Dispatch, register
 from verl.workers.engine_workers import ActorRolloutRefWorker, TrainingWorker
 
+from flash.engine.worker.runtime.phases import training_phase
 from flash.engine.worker.train.core.child.batch import normalize_position_ids
 from flash.engine.worker.train.core.child.startup import initialize_process
 
@@ -59,3 +61,10 @@ class FlashActorRolloutWorker(ActorRolloutRefWorker):
         claims_path = os.environ.get("FLASH_RANK_DEVICE_CLAIMS")
         if uuid and claims_path:
             claim_device(self.rank, claims_path, uuid)
+
+    # re-registered with upstream's dispatch mode: an undecorated override would drop the worker
+    # group binding. covers actor (and ref) model build and FSDP wrap on every rank.
+    @register(dispatch_mode=Dispatch.ONE_TO_ALL)
+    def init_model(self):
+        with training_phase("actor_model_init"):
+            return super().init_model()

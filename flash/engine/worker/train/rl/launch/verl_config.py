@@ -34,7 +34,10 @@ from flash.engine.worker.train.entry.prompt_rows import (
     prompt_message_features,
 )
 from flash.engine.worker.train.entry.sft_train import _hydra_val
-from flash.engine.worker.verl.capabilities import rollout_max_num_seqs
+from flash.engine.worker.verl.capabilities import (
+    rollout_cudagraph_capture_sizes,
+    rollout_max_num_seqs,
+)
 from flash.engine.worker.verl.parallelism import (
     ULYSSES_SEQUENCE_PARALLEL_SIZE,
     resolve_reshard_after_forward,
@@ -309,6 +312,11 @@ def _actor_overrides(cfg: dict) -> list[str]:
     ]
 
 
+def _cudagraph_capture_sizes_override(max_num_seqs: int) -> str:
+    sizes = ",".join(str(size) for size in rollout_cudagraph_capture_sizes(max_num_seqs))
+    return f"actor_rollout_ref.rollout.cudagraph_capture_sizes=[{sizes}]"
+
+
 def _rollout_overrides(cfg: dict) -> list[str]:
     """configure generation, batching, and rollout engine behavior."""
     return [
@@ -332,6 +340,11 @@ def _rollout_overrides(cfg: dict) -> list[str]:
         # per-slot recurrent state from that number, both up front -- so a 32-sequence run paid a
         # 1024-sequence reservation and OOMed during capture with most of the card still free.
         f"actor_rollout_ref.rollout.max_num_seqs={rollout_max_num_seqs(int(cfg['prompts_per_step']) * int(cfg['group_size']))}",
+        # capture graphs only up to that slot count instead of vllm's 2x default; with lora every
+        # rung is captured twice, so the unused top half was pure startup time.
+        _cudagraph_capture_sizes_override(
+            rollout_max_num_seqs(int(cfg["prompts_per_step"]) * int(cfg["group_size"]))
+        ),
         # multi-turn runs flash's own agent loop, registered in the child by flash_grpo_plugin. the
         # stock single_turn_agent generates once and returns; it has no notion of an environment
         # reply, so a multi-turn env on the default loop would train on first turns only.
