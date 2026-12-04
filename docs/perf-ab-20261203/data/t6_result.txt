@@ -1,0 +1,3 @@
+initial retry budget: RetryState(infra_retries=5, oom_retries=5, cache_retries=1, infra_used=0, oom_used=0, usable_vram_floor=0.0, drop_weight_cache=False, cache_retry_shape=None, last_decision=None)
+current            attempts=5 gpus=L40S -> A100 SXM -> RTX Pro 6000 -> H200 -> B200  wasted=$12.05  (not retrying: no candidate has more than 180 GB usable vram)
+same-shape, cap 1  attempts=2 gpus=L40S -> L40S  wasted=$2.83  (not retrying: stall retry cap (1) reached)

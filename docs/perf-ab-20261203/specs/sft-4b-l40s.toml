@@ -1,0 +1,15 @@
+project = "7363b0cc-3a22-4ecb-837d-49bba1967813"
+model = "Qwen/Qwen3.5-4B"
+algorithm = "sft"
+
+[environment]
+id = "github:DavidBShan/flash-ab-envs-20261203@05f86893539d30068190133f0d4f6b289c428ca2:sft/environment.py"
+secrets = ["FLASH_AB_FLAGS"]
+
+[train]
+max_steps = 40
+lora_rank = 32
+
+
+[gpu]
+type = "L40S"

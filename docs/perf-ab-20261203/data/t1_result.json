@@ -1,0 +1,189 @@
+[
+ {
+  "model": "Qwen3.5-4B",
+  "algo": "sft",
+  "current_plan": "1xRTX Pro 6000",
+  "need_gb": 48,
+  "job_cost_plan": "1xH100",
+  "old_set": [
+   "H200",
+   "B200",
+   "RTX Pro 6000"
+  ],
+  "new_set": [
+   "H100",
+   "H200",
+   "B200",
+   "RTX Pro 6000"
+  ],
+  "usd_per_1k_steps": {
+   "H100": 0.75,
+   "H200": 0.85,
+   "B200": 1.12,
+   "RTX Pro 6000": 1.32
+  },
+  "old_best": 0.85,
+  "old_worst": 1.32,
+  "new_best": 0.75
+ },
+ {
+  "model": "Qwen3.5-4B",
+  "algo": "grpo",
+  "current_plan": "1xRTX Pro 6000",
+  "need_gb": 80,
+  "job_cost_plan": "1xRTX Pro 6000",
+  "old_set": [
+   "H200",
+   "B200",
+   "RTX Pro 6000"
+  ],
+  "new_set": [
+   "H100",
+   "H200",
+   "B200",
+   "RTX Pro 6000"
+  ],
+  "usd_per_1k_steps": {
+   "H100": 94.74,
+   "H200": 117.43,
+   "B200": 155.07,
+   "RTX Pro 6000": 91.81
+  },
+  "old_best": 91.81,
+  "old_worst": 155.07,
+  "new_best": 91.81
+ },
+ {
+  "model": "Qwen3.5-9B",
+  "algo": "sft",
+  "current_plan": "1xRTX Pro 6000",
+  "need_gb": 32,
+  "job_cost_plan": "1xH100",
+  "old_set": [
+   "H200",
+   "B200",
+   "RTX Pro 6000"
+  ],
+  "new_set": [
+   "H100",
+   "H200",
+   "B200",
+   "RTX Pro 6000"
+  ],
+  "usd_per_1k_steps": {
+   "H100": 1.57,
+   "H200": 1.77,
+   "B200": 2.33,
+   "RTX Pro 6000": 2.74
+  },
+  "old_best": 1.77,
+  "old_worst": 2.74,
+  "new_best": 1.57
+ },
+ {
+  "model": "Qwen3.5-9B",
+  "algo": "grpo",
+  "current_plan": "1xRTX Pro 6000",
+  "need_gb": 80,
+  "job_cost_plan": "1xH100",
+  "old_set": [
+   "H200",
+   "B200",
+   "RTX Pro 6000"
+  ],
+  "new_set": [
+   "H100",
+   "H200",
+   "B200",
+   "RTX Pro 6000"
+  ],
+  "usd_per_1k_steps": {
+   "H100": 105.79,
+   "H200": 129.86,
+   "B200": 171.49,
+   "RTX Pro 6000": 111.09
+  },
+  "old_best": 111.09,
+  "old_worst": 171.49,
+  "new_best": 105.79
+ },
+ {
+  "model": "Qwen3.8-27B",
+  "algo": "sft",
+  "current_plan": "1xRTX Pro 6000",
+  "need_gb": 80,
+  "job_cost_plan": "1xH100",
+  "old_set": [
+   "H200",
+   "B200",
+   "RTX Pro 6000"
+  ],
+  "new_set": [
+   "H100",
+   "H200",
+   "B200",
+   "RTX Pro 6000"
+  ],
+  "usd_per_1k_steps": {
+   "H100": 4.5,
+   "H200": 5.06,
+   "B200": 6.69,
+   "RTX Pro 6000": 7.85
+  },
+  "old_best": 5.06,
+  "old_worst": 7.85,
+  "new_best": 4.5
+ },
+ {
+  "model": "Qwen3.8-27B",
+  "algo": "grpo",
+  "current_plan": "1xB200",
+  "need_gb": 151,
+  "job_cost_plan": "1xB200",
+  "old_set": [
+   "B200"
+  ],
+  "new_set": [
+   "B200"
+  ],
+  "usd_per_1k_steps": {
+   "H100": 145.42,
+   "H200": 174.47,
+   "B200": 230.39,
+   "RTX Pro 6000": 180.29
+  },
+  "old_best": 230.39,
+  "old_worst": 230.39,
+  "new_best": 230.39
+ },
+ {
+  "model": "Qwen3.6-35B-A3B",
+  "algo": "sft",
+  "current_plan": "1xH200",
+  "need_gb": 119,
+  "job_cost_plan": "1xH200",
+  "old_set": [
+   "H200",
+   "B200"
+  ],
+  "new_set": [
+   "H200",
+   "B200"
+  ],
+  "usd_per_1k_steps": {
+   "H100": 11.4,
+   "H200": 12.91,
+   "B200": 17.05,
+   "RTX Pro 6000": 19.3
+  },
+  "old_best": 12.91,
+  "old_worst": 17.05,
+  "new_best": 12.91
+ },
+ {
+  "model": "Qwen3.6-35B-A3B",
+  "algo": "grpo",
+  "current": "ERR UnsupportedGpuError: Spot is not supported for Qwen/Qwen3.6-35B-A3B with algorithm 'grpo': it needs a",
+  "job_cost": "ERR UnsupportedGpuError: Spot is not supported for Qwen/Qwen3.6-35B-A3B with algorithm 'grpo': it needs a"
+ }
+]

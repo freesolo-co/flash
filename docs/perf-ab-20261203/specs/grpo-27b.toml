@@ -1,0 +1,13 @@
+project = "7363b0cc-3a22-4ecb-837d-49bba1967813"
+model = "Qwen/Qwen3.8-27B"
+algorithm = "grpo"
+
+[environment]
+id = "github:DavidBShan/flash-ab-envs-20261203@05f86893539d30068190133f0d4f6b289c428ca2:grpo/environment.py"
+secrets = ["FLASH_AB_FLAGS"]
+
+[train]
+max_steps = 10
+lora_rank = 32
+max_completion_tokens = 384
+max_context_tokens = 1024
