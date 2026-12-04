@@ -169,3 +169,60 @@ def test_moe_sft_budget_counts_every_expert_adapter():
 def test_moe_sft_budget_stays_planned_on_an_unverified_revision():
     assert _moe_multiplier(seq_len=1024, model_revision="f" * 40) == 1
     assert _moe_multiplier(seq_len=1024) == 4
+
+
+def _gc_off_multiplier(model, *, seq_len, card_vram_gb, **kw):
+    from types import SimpleNamespace
+
+    from flash.core.catalog import MODELS
+    from flash.engine.worker.train.entry.sft_token_budget import sft_token_budget_multiplier
+
+    info = MODELS[model]
+    args = {
+        "seq_len": seq_len,
+        "micro_batch": 4,
+        "gradient_checkpointing": False,
+        "card_vram_gb": card_vram_gb,
+        "active_params_b": getattr(info, "active_params_b", None) or None,
+        "lora_rank": 16,
+        "vocab": 248_320,
+        "fused_ce": True,
+        "hidden": 4096,
+        "num_layers": 32,
+        **kw,
+    }
+    return sft_token_budget_multiplier(SimpleNamespace(model_id=model), **args)
+
+
+def test_short_rows_without_checkpointing_pack_micro_batches():
+    """Prod 2026-12-04: 38-token rows left checkpointing off and ran 8 forwards of ~52 tokens per
+    step (~2.8 s on a 9B H100); the token budget now packs them."""
+    assert _gc_off_multiplier("Qwen/Qwen3.5-9B", seq_len=38, card_vram_gb=80) == 4
+
+
+def test_long_rows_without_checkpointing_stay_inside_margin_and_headroom():
+    from flash.engine.plan.vram import sft_gc_off_peak_gb
+    from flash.engine.worker.train.entry.sft_token_budget import SFT_TOKEN_BUDGET_HEADROOM
+
+    for seq_len in (38, 256, 512, 1024, 2048):
+        k = _gc_off_multiplier("Qwen/Qwen3.5-9B", seq_len=seq_len, card_vram_gb=80)
+        if k > 1:
+            from flash.core.catalog import MODELS
+
+            peak = sft_gc_off_peak_gb(
+                MODELS["Qwen/Qwen3.5-9B"].params_b,
+                active_params_b=None,
+                seq_len=seq_len,
+                hidden=4096,
+                num_layers=32,
+                batch=4 * k,
+                lora_rank=16,
+                model_info=MODELS["Qwen/Qwen3.5-9B"],
+            )
+            assert peak <= min(SFT_TOKEN_BUDGET_HEADROOM * 80, 80 - 8.0)
+    assert _gc_off_multiplier("Qwen/Qwen3.5-9B", seq_len=2048, card_vram_gb=80) == 1
+
+
+def test_without_checkpointing_unknown_geometry_keeps_one_micro_batch():
+    assert _gc_off_multiplier("Qwen/Qwen3.5-9B", seq_len=38, card_vram_gb=80, hidden=None) == 1
+    assert _gc_off_multiplier("Qwen/Qwen3.5-9B", seq_len=38, card_vram_gb=80, num_layers=0) == 1
