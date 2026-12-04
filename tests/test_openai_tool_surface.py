@@ -567,3 +567,29 @@ def test_all_of_fields_survive_next_to_an_explicit_object_type(outer_type: bool)
     assert "properties" not in tools[0].declared or tools[0].declared["properties"] == {}
     (call,) = parse_qwen3_coder_output(_call("find", limit="3", query="QAOA"), tools).calls
     assert json.loads(call.arguments) == {"query": "QAOA", "limit": 3}
+
+
+def test_object_fields_declared_in_any_of_are_accepted() -> None:
+    payload = {
+        "type": "object",
+        "anyOf": [
+            {"properties": {"query": {"type": "string"}}, "required": ["query"]},
+            {"properties": {"id": {"type": "integer"}}, "required": ["id"]},
+        ],
+    }
+    tools = _nullable_tools(payload)
+    for value in ({"query": "hello"}, {"id": 7}):
+        (call,) = parse_qwen3_coder_output(_call("lookup", x=json.dumps(value)), tools).calls
+        assert json.loads(call.arguments)["x"] == value
+
+
+def test_a_surrogate_in_a_custom_grammar_is_a_request_error() -> None:
+    bad = {
+        "type": "custom",
+        "custom": {
+            "name": "c",
+            "format": {"type": "grammar", "grammar": {"syntax": "lark", "definition": "a\ud800"}},
+        },
+    }
+    with pytest.raises(OpenAIRequestError, match="unpaired surrogate"):
+        _parse(tools=[bad])

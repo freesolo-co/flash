@@ -62,7 +62,7 @@ from flash.serve.request.exact_json import (
 from flash.serve.request.exact_json import (
     _validate_tool_argument_complexity as _validate_tool_argument_complexity,
 )
-from flash.serve.request.schema_types import _decimal_is_integral, _matches_type
+from flash.serve.request.schema_types import _decimal_is_integral, _matches_type, _merge_all_of
 from flash.serve.request.text_scan import TOOL_CALL_END, TOOL_CALL_START
 from flash.serve.request.text_scan import skip_whitespace as _skip_whitespace
 from flash.serve.request.tool_template import last_query_index, rendered_turn_prefix
@@ -257,6 +257,7 @@ def normalize_tools(
     if any(
         _contains_unpaired_surrogate(tool.description)
         or _contains_unpaired_surrogate(tool.declared)
+        or _contains_unpaired_surrogate(tool.format)
         for tool in normalized
     ):
         raise error_type("tools cannot contain an unpaired surrogate")
@@ -532,6 +533,11 @@ def _normalize_schema(
         merged = {**target, **{key: value for key, value in raw.items() if key != "$ref"}}
         return _normalize_schema(merged, path, depth=depth, root=root, direct=direct, refs=(*refs, reference), **nested)  # fmt: skip
 
+    if raw.get("type") == "object" and {"anyOf", "oneOf"} & set(raw) and "properties" not in raw:
+        # the fields live in the branches, which flash cannot enforce one of; an open object
+        # accepts every branch's fields instead of a closed empty one that accepts none.
+        raw = {k: v for k, v in raw.items() if k not in {"anyOf", "oneOf"}}
+        raw["additionalProperties"] = True
     merged_all_of = _merge_all_of(raw, defs)
     if merged_all_of is not None:
         return _normalize_schema(merged_all_of, path, depth=depth, root=root, direct=direct, refs=refs, **nested)  # fmt: skip
@@ -603,44 +609,6 @@ def _normalize_schema(
             else dict(_ANY_SCHEMA)
         )
     return normalized
-
-
-def _merge_all_of(raw: Mapping[str, Any], defs: Mapping[str, Any]) -> dict[str, Any] | None:
-    """fold an ``allOf`` of object branches into one node, or None when there is nothing to fold.
-
-    properties are merged and required names unioned; any other keyword keeps the node's own
-    value first. a branch that is not a local object schema leaves the composition as declared.
-    """
-
-    branches = raw.get("allOf")
-    if type(branches) is not list or not branches:
-        return None
-    resolved = []
-    for branch in branches:
-        if type(branch) is dict and type(branch.get("$ref")) is str:
-            branch = defs.get(branch["$ref"])
-        if type(branch) is not dict or "allOf" in branch:
-            return None
-        resolved.append(branch)
-    merged: dict[str, Any] = {key: value for key, value in raw.items() if key != "allOf"}
-    properties: dict[str, Any] = dict(merged.get("properties") or {})
-    required: list[Any] = list(merged.get("required") or [])
-    for branch in resolved:
-        branch_properties = branch.get("properties")
-        if type(branch_properties) is dict:
-            for name, schema in branch_properties.items():
-                properties.setdefault(name, schema)
-        branch_required = branch.get("required")
-        if type(branch_required) is list:
-            required.extend(name for name in branch_required if name not in required)
-        for key, value in branch.items():
-            if key not in {"properties", "required"}:
-                merged.setdefault(key, value)
-    if properties or "properties" in merged:
-        merged["properties"] = properties
-    if required or "required" in merged:
-        merged["required"] = required
-    return merged
 
 
 def _structural_type(
