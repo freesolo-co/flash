@@ -61,6 +61,43 @@ def test_candidate_bound_failures_select_only_strictly_larger_candidates(failure
     assert restored.select_candidate((equal, larger)) == ((larger,), larger)
 
 
+@pytest.mark.parametrize(
+    ("requeue", "provider"),
+    [("quota_exhausted", "modal"), ("no_capacity", "spot"), ("no_capacity", "lambda")],
+)
+def test_a_requeue_between_stalls_does_not_grant_a_second_stall_retry(requeue, provider):
+    """stalled -> quota/capacity requeue (nothing provisioned) -> stalled: the second stall stops,
+    and the requeue itself still retries."""
+    chosen = _candidate(provider, "H100", 80)
+    retry_state, plan = transition_failure(
+        RetryState(5, 2, 1), _observe("stalled", chosen, (chosen,)), attempt=0
+    )
+    assert plan.retry
+    for attempt in (1, 2):  # repeated refusals between the two paid attempts
+        retry_state, plan = transition_failure(
+            retry_state, _observe(requeue, chosen, (chosen,)), attempt=attempt
+        )
+        assert plan.retry
+        assert retry_state.infra_used == 1
+    retry_state, plan = transition_failure(
+        retry_state, _observe("stalled", chosen, (chosen,)), attempt=3
+    )
+    assert not plan.retry
+    assert "also stalled" in plan.action
+
+
+def test_a_requeue_without_a_prior_stall_is_recorded_as_itself():
+    chosen = _candidate("modal", "H100", 80)
+    retry_state, _ = transition_failure(
+        RetryState(5, 2, 1), _observe("quota_exhausted", chosen, (chosen,)), attempt=0
+    )
+    assert retry_state.last_decision.failure == "quota_exhausted"
+    retry_state, plan = transition_failure(
+        retry_state, _observe("stalled", chosen, (chosen,)), attempt=1
+    )
+    assert plan.retry
+
+
 def test_candidate_bound_failure_stops_when_only_equal_vram_remains():
     failed = _candidate("modal", "A100 SXM", 80)
     equal = _candidate("modal", "H100", 80)

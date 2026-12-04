@@ -344,6 +344,24 @@ def _finish(
     ), plan
 
 
+def _finish_requeue(
+    state: RetryState,
+    plan: RetryPlan,
+    observation: FailureObservation,
+    attempt: int,
+) -> tuple[RetryState, RetryPlan]:
+    """``_finish`` for a requeue that provisioned nothing, keeping a consumed stall retry visible.
+
+    The stall check reads only the previous decision; recording a quota or capacity requeue in its
+    place would let the next stall retry again. Such a requeue inherits ``stalled`` instead, so
+    stall -> requeue(s) -> stall still stops (no new snapshot field, so older planes read it).
+    """
+    prior = state.last_decision
+    if prior is not None and prior.failure == "stalled" and prior.plan.retry:
+        observation = replace(observation, failure="stalled")
+    return _finish(state, plan, observation, attempt)
+
+
 def _spot_preemption_plan(state: RetryState, chosen) -> tuple[RetryState, RetryPlan]:
     if chosen is None or chosen.provider != "spot":
         return state, RetryPlan(False, "not retrying")
@@ -402,14 +420,14 @@ def transition_failure(
         # Spot or Lambda refused the create for quota/capacity before provisioning anything. Like
         # an eviction, wait for the same shape: cancellation and the run deadline bound it, not the
         # failure budget, and a larger (pricier) GPU is never substituted.
-        return _finish(
+        return _finish_requeue(
             replace(state, cache_retry_shape=None),
             RetryPlan(True, f"requeuing {chosen.provider} capacity (provider refused the create)"),
             observation,
             attempt,
         )
     if failure == QUOTA_EXHAUSTED_FAILURE and chosen is not None:
-        return _finish(
+        return _finish_requeue(
             replace(state, cache_retry_shape=None),
             RetryPlan(True, f"requeuing {chosen.provider} capacity (GPU quota is full)"),
             observation,
@@ -424,7 +442,7 @@ def transition_failure(
         # A submit that timed out or errored before any GPU was assigned is queue time, not a
         # failed training attempt: requeue like a refused create, bounded by cancellation and the
         # run deadline rather than the failure budget (custom runs have none).
-        return _finish(
+        return _finish_requeue(
             replace(state, cache_retry_shape=None),
             RetryPlan(True, f"requeuing {chosen.provider} capacity (submit failed before a GPU)"),
             observation,
