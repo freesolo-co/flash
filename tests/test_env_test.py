@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 from typing import ClassVar
 
@@ -769,10 +770,11 @@ class _ToolCallGoldEnv(_SingleTurnEnv):
     """A gold completion whose payload is a native tool call, so `content` is null by construction.
 
     Not an authoring mistake: `freesolo.datasets.target_messages` produces exactly this from a
-    record whose `output` carries tool calls, and SFT trains on it end to end. This command has no
-    text to replay, so it echoes junk and scores zero -- the same observable path as a row with no
-    gold answer at all, which is why the remedy has to be chosen on more than the policy.
+    record whose `output` carries tool calls, and SFT trains on it end to end. The replay renders
+    the call in the serving grammar, so it is replayed as the text the model would have emitted.
     """
+
+    arguments = '{"city": "paris"}'
 
     def sft_completion(self, example):
         return [
@@ -783,11 +785,42 @@ class _ToolCallGoldEnv(_SingleTurnEnv):
                     {
                         "id": "call_1",
                         "type": "function",
-                        "function": {"name": "get_weather", "arguments": '{"city": "paris"}'},
+                        "function": {"name": "get_weather", "arguments": self.arguments},
                     }
                 ],
             }
         ]
+
+
+class _UnrenderableToolCallGoldEnv(_ToolCallGoldEnv):
+    """A tool-call gold whose arguments are not a JSON object, so no call text can be rendered.
+
+    The payload is still outside `content`, so this command has nothing to send, echoes junk and
+    scores zero -- the same observable path as a row with no gold answer at all, which is why the
+    remedy has to be chosen on more than the policy.
+    """
+
+    arguments = "not json"
+
+
+def test_env_test_replays_a_native_tool_call_gold_as_call_text(monkeypatch, tmp_path, capsys):
+    """A structured tool-call gold is replayed as the qwen3-coder text the serving parser reads.
+
+    Before, the null `content` replayed as an empty turn: no call was parsed, the episode ended on
+    turn one, and a correct tool environment failed the replay gate.
+    """
+    env_dir = _environment_dir(tmp_path)
+    env = _ToolCallGoldEnv(rows=[{"input": "weather in paris?", "output": "x"}], reward=1.0)
+    _patch_loader(monkeypatch, env)
+
+    assert cmd_env_test(_args(env_dir)) == 0
+    captured = capsys.readouterr()
+    assert "episode 1: policy=replay turns=1 reward=1.000000" in captured.out
+    assert len(env.completions) == 1
+    assert "<tool_call>" in env.completions[0]
+    assert "<function=get_weather>" in env.completions[0]
+    assert "<parameter=city>\nparis\n</parameter>" in env.completions[0]
+    assert "payload outside `content`" not in captured.err
 
 
 def test_env_test_does_not_tell_a_tool_call_target_to_add_assistant_text(
@@ -800,7 +833,9 @@ def test_env_test_does_not_tell_a_tool_call_target_to_add_assistant_text(
     the action has to be "exercise the grader elsewhere", not "edit the row".
     """
     env_dir = _environment_dir(tmp_path)
-    env = _ToolCallGoldEnv(rows=[{"input": "weather in paris?", "output": "x"}], reward=0.0)
+    env = _UnrenderableToolCallGoldEnv(
+        rows=[{"input": "weather in paris?", "output": "x"}], reward=0.0
+    )
     _patch_loader(monkeypatch, env)
 
     assert cmd_env_test(_args(env_dir)) == 0
@@ -3474,3 +3509,96 @@ def test_replay_state_rejects_a_state_with_no_prompt_rather_than_using_its_trans
 
     with pytest.raises(ValueError, match="prompt is not well-formed"):
         _new_multi_turn_replay_state(_Env(), {}, {})
+
+
+def _tool_trajectory_env(steps):
+    """A real SDK multi-turn env with native `tool_schemas` and a structured tool-call gold."""
+    import json
+
+    from freesolo.environments import (
+        EnvironmentMultiTurn,
+        EnvironmentStepResult,
+        RewardResult,
+    )
+
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_order",
+                "description": "Look up one order by id.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"order_id": {"type": "string"}},
+                    "required": ["order_id"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+    ]
+
+    def call(call_id, order_id):
+        arguments = json.dumps({"order_id": order_id})
+        function = {"name": "get_order", "arguments": arguments}
+        return {"id": call_id, "type": "function", "function": function}
+
+    gold = [
+        {"role": "assistant", "content": None, "tool_calls": [call("c1", "A1"), call("c2", "B2")]},
+        {"role": "tool", "tool_call_id": "c1", "content": '{"status": "shipped"}'},
+        {"role": "tool", "tool_call_id": "c2", "content": '{"status": "pending"}'},
+        {"role": "assistant", "content": "A1 has shipped; B2 is pending."},
+    ]
+
+    class _OrderEnv(EnvironmentMultiTurn):
+        dataset: ClassVar[list] = [
+            {"input": "Where are orders A1 and B2?", "output": {"messages": gold}}
+        ]
+        tool_schemas = tools
+
+        def start_episode(self, example, prompt_text):
+            return [{"role": "user", "content": example.input}]
+
+        def max_episode_turns(self, example) -> int:
+            return 4
+
+        def step_episode(self, example, messages, assistant_response):
+            calls = messages[-1].get("tool_calls") or []
+            steps.append(calls)
+            if not calls:
+                return EnvironmentStepResult(done=True, final_response_text=assistant_response)
+            replies = [
+                {"role": "tool", "tool_call_id": c["id"], "content": '{"status": "ok"}'}
+                for c in calls
+            ]
+            return EnvironmentStepResult(done=False, messages=replies)
+
+        def score_episode(self, example, episode) -> RewardResult:
+            done = "shipped" in str(episode.response_text)
+            return RewardResult(score=1.0 if done else 0.0, threshold=1.0)
+
+    return FreesoloEnvironment(_OrderEnv(), "orders", source=None)
+
+
+def test_env_test_drives_a_tool_environment_through_its_structured_gold(
+    monkeypatch, tmp_path, capsys
+):
+    """Gold `tool_calls` reach `step_episode` as parsed calls, so the tools actually run.
+
+    Two parallel calls on turn one, the env answers both, and the gold's text answer ends the
+    episode on turn two with full reward.
+    """
+    env_dir = _environment_dir(tmp_path)
+    steps: list = []
+    _patch_loader(monkeypatch, _tool_trajectory_env(steps))
+
+    assert cmd_env_test(_args(env_dir)) == 0
+    captured = capsys.readouterr()
+    assert "episode 1: policy=replay turns=2 reward=1.000000" in captured.out
+    assert "overall: PASS" in captured.out
+    first = steps[0]
+    assert [c["function"]["name"] for c in first] == ["get_order", "get_order"]
+    assert [json.loads(c["function"]["arguments"]) for c in first] == [
+        {"order_id": "A1"},
+        {"order_id": "B2"},
+    ]
+    assert steps[1] == []
