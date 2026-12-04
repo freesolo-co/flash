@@ -34,10 +34,15 @@ else:
 
 def prepare(spec, *, attempt, payload, deadline_at):
     """Return separately attributed CPU cost; never include private adapters or environment code."""
+    import os
+
     from flash.core.catalog import MODELS
 
+    # A/B (control plane FLASH_AB_PREFETCH_GRPO=1): stage GRPO base weights on CPU as well, so the
+    # GPU does not download them while billing.
+    staged = ("sft", "grpo") if os.environ.get("FLASH_AB_PREFETCH_GRPO") == "1" else ("sft",)
     if (
-        spec.algorithm != "sft"
+        spec.algorithm not in staged
         or not payload["env"].get("FLASH_WEIGHT_CACHE_DIR")
         or spec.model not in MODELS
         or not re.fullmatch(r"[0-9a-f]{40}", spec.model_revision)
