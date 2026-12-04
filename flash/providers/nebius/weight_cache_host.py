@@ -44,6 +44,9 @@ MOUNT_TAG = "flash-weights"
 HOST_ROOT = "/mnt/flash-weights"
 CONTAINER_MOUNT = "/weight-cache"
 CACHE_ENV = "FLASH_WEIGHT_CACHE_DIR"
+# the commit the host staged: the entry is read-only, so the worker's prefetch must resolve exactly
+# this commit, not whatever a branch or tag points at by the time the worker starts.
+COMMIT_ENV = "FLASH_WEIGHT_CACHE_COMMIT"
 LAYOUT = "flash-weights-v1"
 HF_ENDPOINT = "https://huggingface.co"
 # The worker prefetch's own ignore list (engine/worker/io/prefetch.py), so a hit is a full hit.
@@ -462,10 +465,13 @@ class Stager:
 
     def apply(self, env, entry):
         """Docker args for ``entry``; without one, drop the cache env so the worker downloads."""
-        if not entry:
+        commit = getattr(self.filler, "commit", None)
+        if not entry or not commit:
             env.pop(CACHE_ENV, None)
+            env.pop(COMMIT_ENV, None)
             return []
         env[CACHE_ENV] = f"{CONTAINER_MOUNT}/hf-cache/hub"
+        env[COMMIT_ENV] = commit
         # read-only: tenant code runs in the worker container, and every other tenant in the region
         # loads this entry. a hit never writes (huggingface_hub ignores its tree-cache write error).
         return ["-v", f"{entry}:{CONTAINER_MOUNT}:ro"]

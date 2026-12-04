@@ -529,7 +529,11 @@ def test_stager_mount_failure_runs_uncached(tmp_path, quick):
     stager.start()
     entry = stager.finish(deadline_at=time.time() + 30)
     assert entry is None
-    env = {"FLASH_WEIGHT_CACHE_DIR": "/weight-cache/hf-cache/hub", "OTHER": "1"}
+    env = {
+        "FLASH_WEIGHT_CACHE_DIR": "/weight-cache/hf-cache/hub",
+        "FLASH_WEIGHT_CACHE_COMMIT": COMMIT,
+        "OTHER": "1",
+    }
     assert stager.apply(env, entry) == []
     assert env == {"OTHER": "1"}  # the worker downloads into its own disk, exactly as before
     assert hub.revisions == []
@@ -546,7 +550,10 @@ def test_stager_hit_mounts_the_entry(monkeypatch, tmp_path, quick):
     assert entry == host.entry_dir(str(tmp_path), MODEL, COMMIT)
     env = {}
     assert stager.apply(env, entry) == ["-v", f"{entry}:/weight-cache:ro"]
-    assert env == {"FLASH_WEIGHT_CACHE_DIR": "/weight-cache/hf-cache/hub"}
+    assert env == {
+        "FLASH_WEIGHT_CACHE_DIR": "/weight-cache/hf-cache/hub",
+        "FLASH_WEIGHT_CACHE_COMMIT": COMMIT,
+    }
 
 
 def test_stager_without_a_cache_is_a_no_op(tmp_path):

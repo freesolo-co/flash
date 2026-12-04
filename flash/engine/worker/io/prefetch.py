@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import time
 
 from flash._internal.diagnostics import sanitize_diagnostic
@@ -47,6 +48,16 @@ def _shared_weight_cache_dir() -> str | None:
     if not mount or not os.path.isdir(mount):
         return None
     return cache_dir
+
+
+def _staged_commit(shared_hub: str | None) -> str:
+    """The commit a read-only host-staged cache holds (FLASH_WEIGHT_CACHE_COMMIT), or "".
+
+    Prefetch must resolve exactly that commit: a branch or tag that moved after staging would
+    otherwise resolve a newer commit and try to download it into the read-only mount.
+    """
+    commit = os.environ.get("FLASH_WEIGHT_CACHE_COMMIT", "") if shared_hub else ""
+    return commit if re.fullmatch(r"[0-9a-f]{40}", commit) else ""
 
 
 def _repo_folder_name(model_id: str) -> str:
@@ -178,6 +189,7 @@ def prefetch_model(model_id: str, revision: str = "", *, context: WorkerContext)
     with liveness_heartbeat(
         "model_prefetching", progress=lambda: _hf_cache_bytes(model_id, shared_hub), context=context
     ):
+        resolved = _staged_commit(shared_hub) or revision
 
         def _download() -> None:
             _hf()._require_artifact_deadline_allowance(context=context)
@@ -185,7 +197,7 @@ def prefetch_model(model_id: str, revision: str = "", *, context: WorkerContext)
                 repo_id=model_id,
                 cache_dir=shared_hub,
                 ignore_patterns=["*.pth", "*.gguf", "original/*", "*.onnx", "*.msgpack", "*.h5"],
-                **model_revision_kwargs(revision),
+                **model_revision_kwargs(resolved),
             )
             # a shared-volume snapshot can be stale/partial (e.g. a serving preload that only
             # warmed configs): snapshot_download returns it as a cache hit without weights, and
@@ -211,7 +223,7 @@ def prefetch_model(model_id: str, revision: str = "", *, context: WorkerContext)
                         "*.h5",
                     ],
                     force_download=True,
-                    **model_revision_kwargs(revision),
+                    **model_revision_kwargs(resolved),
                 )
                 if (
                     isinstance(local_path, str)
