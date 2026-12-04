@@ -597,6 +597,9 @@ def _parameter_schema(tool, name: str) -> Mapping[str, Any] | None:
     if declared is not None:
         return declared
     if name in _ParameterNames(tool.parameters):
+        types = tool.parameters.get("additionalTypes")
+        if types is not None:
+            return {**_UNDECLARED_PARAMETER_SCHEMA, "types": types}
         return _UNDECLARED_PARAMETER_SCHEMA
     return None
 

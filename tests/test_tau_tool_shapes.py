@@ -130,7 +130,14 @@ def test_an_explicitly_open_object_parses_undeclared_arguments(value) -> None:
     parameters["required"] = ["limit"]
     normalized = normalize_tools(tools)
 
-    for undeclared, decoded in (("hi", "hi"), ("2", 2), ('{"k": [1]}', {"k": [1]})):
+    # a typed `additionalProperties` keeps its type: under `string`, every value stays text.
+    typed = value is not True
+    cases = (
+        ("hi", "hi"),
+        ("2", "2" if typed else 2),
+        ('{"k": [1]}', '{"k": [1]}' if typed else {"k": [1]}),
+    )
+    for undeclared, decoded in cases:
         text = _open_call(("limit", "3"), ("extra", undeclared))
         (call,) = parse_qwen3_coder_output(text, normalized).calls
         assert json.loads(call.arguments) == {"limit": 3, "extra": decoded}

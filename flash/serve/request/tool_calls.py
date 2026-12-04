@@ -533,12 +533,16 @@ def _normalize_schema(
         merged = {**target, **{key: value for key, value in raw.items() if key != "$ref"}}
         return _normalize_schema(merged, path, depth=depth, root=root, direct=direct, refs=(*refs, reference), **nested)  # fmt: skip
 
-    if raw.get("type") == "object" and {"anyOf", "oneOf"} & set(raw) and "properties" not in raw:
-        # the fields live in the branches, which flash cannot enforce one of; an open object
-        # accepts every branch's fields instead of a closed empty one that accepts none.
-        raw = {k: v for k, v in raw.items() if k not in {"anyOf", "oneOf"}}
-        raw["additionalProperties"] = True
     merged_all_of = _merge_all_of(raw, defs)
+    if (
+        raw.get("type") == "object"
+        and merged_all_of is None
+        and {"anyOf", "oneOf", "allOf"} & set(raw)
+    ):
+        # some fields live in branches flash cannot enforce exactly; an open object accepts every
+        # branch's fields instead of a closed one that rejects them.
+        raw = {k: v for k, v in raw.items() if k not in {"anyOf", "oneOf", "allOf"}}
+        raw["additionalProperties"] = True
     if merged_all_of is not None:
         return _normalize_schema(merged_all_of, path, depth=depth, root=root, direct=direct, refs=refs, **nested)  # fmt: skip
 
@@ -600,7 +604,16 @@ def _normalize_schema(
         )
         # an omitted `additionalProperties` stays closed, as flash has always rendered and parsed
         # it; only an explicit `true` or schema opens the object to undeclared keys.
-        normalized["additionalProperties"] = raw.get("additionalProperties", False) is not False
+        extra = raw.get("additionalProperties", False)
+        normalized["additionalProperties"] = extra is not False
+        extra_type = extra.get("type") if type(extra) is dict else None
+        if type(extra_type) is str or (
+            type(extra_type) is list and all(type(t) is str for t in extra_type)
+        ):
+            # undeclared keys decode only into the declared type (`"123"` stays a string).
+            normalized["additionalTypes"] = (
+                [extra_type] if type(extra_type) is str else list(extra_type)
+            )
     elif schema_type == "array":
         items = raw.get("items")
         normalized["items"] = (

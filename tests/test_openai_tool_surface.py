@@ -625,3 +625,48 @@ def test_fields_that_would_change_the_output_are_not_silently_ignored(
 ) -> None:
     with pytest.raises(OpenAIRequestError, match=match):
         _parse(**fields)
+
+
+def _object_tool(parameters: dict[str, Any]) -> Any:
+    return _parse(
+        tools=[{"type": "function", "function": {"name": "lookup", "parameters": parameters}}]
+    ).tools
+
+
+def test_typed_additional_properties_keep_the_declared_type() -> None:
+    tools = _object_tool({"type": "object", "additionalProperties": {"type": "string"}})
+    (call,) = parse_qwen3_coder_output(_call("lookup", x="123"), tools).calls
+    assert json.loads(call.arguments) == {"x": "123"}
+
+
+@pytest.mark.parametrize(
+    "parameters",
+    [
+        {
+            "type": "object",
+            "properties": {"common": {"type": "string"}},
+            "anyOf": [
+                {"properties": {"query": {"type": "string"}}, "required": ["query"]},
+                {"properties": {"id": {"type": "integer"}}, "required": ["id"]},
+            ],
+        },
+        {
+            "type": "object",
+            "allOf": [
+                {
+                    "allOf": [
+                        {
+                            "type": "object",
+                            "properties": {"query": {"type": "string"}},
+                            "required": ["query"],
+                        }
+                    ]
+                }
+            ],
+        },
+    ],
+)
+def test_branch_owned_fields_are_accepted(parameters: dict[str, Any]) -> None:
+    tools = _object_tool(parameters)
+    (call,) = parse_qwen3_coder_output(_call("lookup", query="hello"), tools).calls
+    assert json.loads(call.arguments)["query"] == "hello"
