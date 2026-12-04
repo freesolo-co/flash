@@ -1705,3 +1705,96 @@ def test_a_reload_that_snapshotted_first_cannot_answer_a_later_miss():
     assert router.resolve("committed-late/final", org_id="org-1") == expected, (
         "storage was re-read but did not resolve to the exact records it returned"
     )
+
+
+class _PayloadPool(FakePool):
+    def __init__(self) -> None:
+        super().__init__()
+        self.payloads: list = []
+
+    async def generate(self, base_model, payload, record, *, expected_checkpoint=None):
+        self.payloads.append(payload)
+        return await super().generate(
+            base_model, payload, record, expected_checkpoint=expected_checkpoint
+        )
+
+
+def _weather_tools() -> list[dict]:
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "weather",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                    "required": ["city"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+    ]
+
+
+def _png_data_uri() -> str:
+    import base64
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (2, 2), (1, 2, 3)).save(buffer, format="PNG")
+    return f"data:image/png;base64,{base64.b64encode(buffer.getvalue()).decode()}"
+
+
+@pytest.mark.parametrize(
+    "tool_choice",
+    ["required", {"type": "function", "function": {"name": "weather"}}],
+    ids=["required", "named"],
+)
+def test_chat_route_forwards_forced_tool_choice_with_images_and_store(tool_choice) -> None:
+    pool = _PayloadPool()
+    client = _serve(pool, _router_for("qa", QWEN))
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": _revision_id("qa"),
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": _png_data_uri()}},
+                        {"type": "text", "text": "weather in the pictured city?"},
+                    ],
+                }
+            ],
+            "tools": _weather_tools(),
+            "tool_choice": tool_choice,
+            "store": True,
+            "metadata": {"source": "sdk"},
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    payload = pool.payloads[-1]
+    assert payload.tool_choice == tool_choice
+    assert payload.tools[0]["function"]["name"] == "weather"
+    assert "store" not in payload.model_dump()
+
+
+def test_chat_route_rejects_named_tool_choice_for_undeclared_tool() -> None:
+    pool = _PayloadPool()
+    client = _serve(pool, _router_for("qa", QWEN))
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": _revision_id("qa"),
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": _weather_tools(),
+            "tool_choice": {"type": "function", "function": {"name": "lookup"}},
+        },
+    )
+
+    assert response.status_code == 422
+    assert "'lookup', which is not a declared tool" in response.json()["detail"]
+    assert pool.payloads == []

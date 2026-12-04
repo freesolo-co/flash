@@ -399,7 +399,11 @@ def test_tool_controls_and_template_keys_are_strict() -> None:
     assert request.parallel_tool_calls is True
     assert request.chat_template_kwargs == {}
     for update, match in (
-        ({"tool_choice": "required"}, "auto or none"),
+        ({"tool_choice": "any"}, "auto, none, required"),
+        (
+            {"tool_choice": {"type": "function", "function": {"name": "missing"}}},
+            "'missing', which is not a declared tool",
+        ),
         ({"parallel_tool_calls": False}, "must be true"),
     ):
         with pytest.raises(OpenAIRequestError, match=match):

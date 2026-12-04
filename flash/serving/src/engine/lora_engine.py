@@ -461,24 +461,34 @@ class _LoraEngineImpl(TextPromptTokenizer):
             return lora_request, record
 
     def _structured_outputs_state(
-        self, payload: Any, record: Any, enable_thinking: bool
+        self,
+        payload: Any,
+        record: Any,
+        enable_thinking: bool,
+        *,
+        spec: dict[str, Any] | None = None,
     ) -> tuple[Any, bool | None, dict[str, Any] | None]:
-        """Resolve fresh request-local grammar params and reasoning state."""
-        request_spec = getattr(payload, "structured_outputs", None)
-        spec = request_spec if request_spec is not None else record.structured_outputs
+        """Resolve fresh request-local grammar params and reasoning state.
+
+        ``spec`` is an internal grammar (a forced tool_choice) used in place of the caller's or
+        the adapter's structured outputs, which it never combines with.
+        """
+        subject = (
+            "structured outputs with thinking enabled require"
+            if spec is None
+            else "a required or named tool_choice with thinking enabled requires"
+        )
+        if spec is None:
+            request_spec = getattr(payload, "structured_outputs", None)
+            spec = request_spec if request_spec is not None else record.structured_outputs
         if not spec:
             return None, None, None
 
         if enable_thinking:
             if self.reasoning_parser is None:
-                raise ValueError(
-                    "structured outputs with thinking enabled require a parser-enabled base model"
-                )
+                raise ValueError(f"{subject} a parser-enabled base model")
             if not getattr(payload, "messages", None):
-                raise ValueError(
-                    "structured outputs with thinking enabled require messages; raw prompt reasoning "
-                    "state is ambiguous"
-                )
+                raise ValueError(f"{subject} messages; raw prompt reasoning state is ambiguous")
 
         from vllm.sampling_params import StructuredOutputsParams
 

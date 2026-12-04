@@ -16,6 +16,7 @@ from flash.serve.request.tool_calls import (
     tools_active,
     validate_tool_request_contract,
 )
+from flash.serve.request.tool_choice import tool_choice_structured_outputs
 from flash.serve.runtime.sampling import (
     complete_indexed_outputs,
     indexed_outputs,
@@ -146,9 +147,22 @@ def _active_tools(payload: OpenAIGenerateRequest) -> Any:
     return normalize_tools(payload.tools)
 
 
-def _reject_tools_with_structured_outputs(payload: OpenAIGenerateRequest, structured: Any) -> None:
-    if tools_active(payload.tools, payload.tool_choice) and structured is not None:
-        raise ValueError("tools cannot be combined with logprobs or structured outputs")
+def _structured_state(
+    owner: Any, payload: OpenAIGenerateRequest, record: Any, thinking: bool
+) -> tuple[Any, bool | None, dict[str, Any] | None]:
+    """resolve the caller or adapter grammar, else the grammar a forced tool_choice needs."""
+
+    state = owner._structured_outputs_state(payload, record, thinking)
+    if state[0] is not None:
+        if tools_active(payload.tools, payload.tool_choice):
+            raise ValueError("tools cannot be combined with logprobs or structured outputs")
+        return state
+    spec = tool_choice_structured_outputs(payload.tools, payload.tool_choice)
+    if spec is None:
+        return state
+    # the same grammar path as a caller spec, so with thinking on vllm's reasoning parser starts
+    # enforcing it only after `</think>`.
+    return owner._structured_outputs_state(payload, record, thinking, spec=spec)
 
 
 def _optional_nonnegative_float(value: Any) -> float | None:
@@ -241,10 +255,7 @@ async def generate(
     if thinking and payload.logprobs:
         raise ValueError("logprobs are not supported for thinking-enabled generation")
     _validate_tool_request(owner, payload, thinking)
-    structured, reasoning_ended, parser_kwargs = owner._structured_outputs_state(
-        payload, record, thinking
-    )
-    _reject_tools_with_structured_outputs(payload, structured)
+    structured, reasoning_ended, parser_kwargs = _structured_state(owner, payload, record, thinking)
     reasoning_counter = ReasoningTokenCounter(
         owner._reasoning_usage_token_ids if thinking else None
     )
@@ -473,10 +484,7 @@ async def stream_generate(
     if thinking and payload.logprobs:
         raise ValueError("logprobs are not supported for thinking-enabled generation")
     _validate_tool_request(owner, payload, thinking)
-    structured, reasoning_ended, parser_kwargs = owner._structured_outputs_state(
-        payload, record, thinking
-    )
-    _reject_tools_with_structured_outputs(payload, structured)
+    structured, reasoning_ended, parser_kwargs = _structured_state(owner, payload, record, thinking)
     reasoning_counter = ReasoningTokenCounter(
         owner._reasoning_usage_token_ids if thinking else None
     )

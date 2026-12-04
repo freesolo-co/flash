@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 import types
 from dataclasses import dataclass
@@ -1446,3 +1447,176 @@ def test_gdn_prefill_backend_invalid_engine_arg_is_rejected() -> None:
         EngineConfig(
             model="model", engine_args={"additional_config": {"gdn_prefill_backend": "fast"}}
         )
+
+
+FORCED_TOOLS = [
+    TOOLS[0],
+    {
+        "type": "function",
+        "function": {
+            "name": "search-web",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+        },
+    },
+]
+FORCED_CALL = (
+    "<tool_call>\n<function=weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n"
+    "</tool_call>"
+)
+
+
+def _run_tool_request(runtime: VllmLoraRuntime, request: GenerationRequest, streaming: bool):
+    if not streaming:
+        return asyncio.run(runtime.generate(request))
+
+    async def collect():
+        return [event async for event in runtime.stream(request)]
+
+    final = asyncio.run(collect())[-1]
+    assert isinstance(final, StreamFinished)
+    return final
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["buffered", "streaming"])
+@pytest.mark.parametrize(
+    ("tool_choice", "alternatives"),
+    [
+        ("required", "weather|search-web"),
+        ({"type": "function", "function": {"name": "weather"}}, "weather"),
+    ],
+    ids=["required", "named"],
+)
+def test_forced_tool_choice_constrains_the_answer_to_open_a_declared_call(
+    streaming, tool_choice, alternatives
+) -> None:
+    runtime = VllmLoraRuntime(EngineConfig(model="model", tool_parser="qwen3_coder"))
+    asyncio.run(runtime.start())
+    engine = _Engine.latest
+    assert engine is not None
+    engine.responses.append([_output(FORCED_CALL, [1, 2])])
+    request = GenerationRequest(
+        messages=[{"role": "user", "content": "weather in paris?"}],
+        tools=FORCED_TOOLS,
+        tool_choice=tool_choice,
+        parallel_tool_calls=True,
+    )
+
+    result = _run_tool_request(runtime, request, streaming)
+
+    call = engine.generate_calls[0]
+    regex = call["sampling"].kwargs["structured_outputs"].kwargs["regex"]
+    assert regex == rf"\s*<tool_call>\n<function=({alternatives})>\n[\s\S]*"
+    assert re.fullmatch(regex, FORCED_CALL)
+    assert re.fullmatch(regex, "\n\n" + FORCED_CALL + "\n" + FORCED_CALL)
+    assert not re.fullmatch(regex, "Sure. " + FORCED_CALL)
+    assert not re.fullmatch(regex, "<tool_call>\n<function=undeclared>\n")
+    assert call["reasoning_ended"] is True
+    # the declared tools still reach the template, so the model sees every declaration.
+    assert len(runtime._tokenizer.template_calls[0]["tools"]) == 2
+    assert result.choices[0].finish_reason == "tool_calls"
+    assert result.choices[0].tool_calls[0].name == "weather"
+    assert result.choices[0].tool_calls[0].arguments == '{"city":"Paris"}'
+    asyncio.run(runtime.close())
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["buffered", "streaming"])
+def test_forced_tool_choice_with_thinking_defers_the_constraint_past_reasoning(streaming) -> None:
+    runtime = VllmLoraRuntime(
+        EngineConfig(model="model", tool_parser="qwen3_coder", reasoning_parser="qwen3")
+    )
+    asyncio.run(runtime.start())
+    engine = _Engine.latest
+    assert engine is not None
+    engine.responses.append([_output("let me look.</think>\n\n" + FORCED_CALL, [1, 2, 3])])
+    request = GenerationRequest(
+        messages=[{"role": "user", "content": "weather in paris?"}],
+        tools=FORCED_TOOLS,
+        tool_choice="required",
+        parallel_tool_calls=True,
+        thinking=True,
+    )
+
+    result = _run_tool_request(runtime, request, streaming)
+
+    call = engine.generate_calls[0]
+    assert "regex" in call["sampling"].kwargs["structured_outputs"].kwargs
+    # vllm's reasoning parser starts enforcing the grammar only after `</think>`.
+    assert call["reasoning_ended"] is False
+    assert call["reasoning_parser_kwargs"]["chat_template_kwargs"]["enable_thinking"] is True
+    assert result.choices[0].finish_reason == "tool_calls"
+    assert result.choices[0].tool_calls[0].name == "weather"
+    asyncio.run(runtime.close())
+
+
+def test_forced_tool_choice_with_thinking_requires_a_reasoning_parser() -> None:
+    runtime = VllmLoraRuntime(EngineConfig(model="model", tool_parser="qwen3_coder"))
+    asyncio.run(runtime.start())
+    request = GenerationRequest(
+        messages=[{"role": "user", "content": "weather in paris?"}],
+        tools=FORCED_TOOLS,
+        tool_choice={"type": "function", "function": {"name": "search-web"}},
+        parallel_tool_calls=True,
+        thinking=True,
+    )
+    with pytest.raises(PromptError, match="tool_choice with thinking requires a configured"):
+        asyncio.run(runtime.generate(request))
+    assert _Engine.latest is not None
+    assert _Engine.latest.generate_calls == []
+    asyncio.run(runtime.close())
+
+
+def test_forced_tool_choice_still_rejects_an_adapter_structured_default(adapter_dir) -> None:
+    runtime = VllmLoraRuntime(EngineConfig(model="model", tool_parser="qwen3_coder"))
+    asyncio.run(runtime.start())
+    asyncio.run(
+        runtime.register_adapter(
+            AdapterSpec(
+                adapter_id="adapter",
+                path=str(adapter_dir),
+                incarnation="incarnation-1",
+                structured_outputs=SCHEMA,
+            )
+        )
+    )
+    request = GenerationRequest(
+        adapter_id="adapter",
+        expected_incarnation="incarnation-1",
+        messages=[{"role": "user", "content": "weather in paris?"}],
+        tools=FORCED_TOOLS,
+        tool_choice="required",
+        parallel_tool_calls=True,
+    )
+    with pytest.raises(PromptError, match="tools cannot be combined"):
+        asyncio.run(runtime.generate(request))
+    asyncio.run(runtime.close())
+
+
+def test_auto_and_none_tool_choice_add_no_constraint() -> None:
+    runtime = VllmLoraRuntime(EngineConfig(model="model", tool_parser="qwen3_coder"))
+    asyncio.run(runtime.start())
+    engine = _Engine.latest
+    assert engine is not None
+    for choice in ("auto", "none"):
+        engine.responses.append([_output("plain text", [1])])
+        asyncio.run(
+            runtime.generate(
+                GenerationRequest(
+                    messages=[{"role": "user", "content": "hi"}],
+                    tools=FORCED_TOOLS,
+                    tool_choice=choice,
+                    parallel_tool_calls=True,
+                )
+            )
+        )
+    assert [call["sampling"].kwargs["structured_outputs"] for call in engine.generate_calls] == [
+        None,
+        None,
+    ]
+    assert "tools" in runtime._tokenizer.template_calls[0]
+    assert "tools" not in runtime._tokenizer.template_calls[1]
+    asyncio.run(runtime.close())
