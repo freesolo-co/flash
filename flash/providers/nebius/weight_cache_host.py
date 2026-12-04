@@ -440,4 +440,6 @@ class Stager:
             env.pop(CACHE_ENV, None)
             return []
         env[CACHE_ENV] = f"{CONTAINER_MOUNT}/hf-cache/hub"
-        return ["-v", f"{entry}:{CONTAINER_MOUNT}"]
+        # read-only: tenant code runs in the worker container, and every other tenant in the region
+        # loads this entry. a hit never writes (huggingface_hub ignores its tree-cache write error).
+        return ["-v", f"{entry}:{CONTAINER_MOUNT}:ro"]

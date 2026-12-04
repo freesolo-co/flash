@@ -215,34 +215,6 @@ def _offer_cost(spec):
     return cost_of
 
 
-def _classes_fitting_need(spec, count: int) -> tuple[str, ...]:
-    """Every Spot class whose ``count`` cards hold what this run NEEDS.
-
-    ``interchangeable`` only admits classes with at least the planned card's VRAM, which keeps a
-    cheaper-per-step H100 out of a run planned on a 96 GB card it does not need.
-    """
-    from flash.providers.core.allocator import required_vram_gb
-    from flash.providers.core.base import get_gpu_info
-    from flash.providers.core.sharding import combined_vram_gb
-    from flash.providers.nebius.pricing import SPOT_GPUS
-
-    try:
-        need = required_vram_gb(
-            spec.model,
-            spec.algorithm,
-            train=spec.train,
-            thinking=bool(getattr(spec, "thinking", False)),
-            model_revision=getattr(spec, "model_revision", "") or "",
-        )
-    except Exception:
-        return ()
-    return tuple(
-        name
-        for name, shape in SPOT_GPUS.items()
-        if count in shape.counts and combined_vram_gb(get_gpu_info(name).vram_gb, count) >= need
-    )
-
-
 def submit_attempt(
     spec,
     *,
@@ -252,6 +224,7 @@ def submit_attempt(
     runtime_secrets=None,
     source_snapshot=None,
     deadline_at=None,
+    admissible_gpus=(),
 ):
     from flash.core.spec import gpu_count_of
     from flash.runtime_capsule import build_capsule
@@ -262,13 +235,18 @@ def submit_attempt(
     if count > get_gpu_info(allocated).max_count:
         raise ValueError(f"Nebius Spot does not support {count} GPUs of class {allocated}")
     owner_scope = scope_fingerprint()  # fails before queueing when Spot is not configured
-    from flash.providers.nebius.pricing import interchangeable
+    # every Spot class the allocator kept for this attempt competes (it already applied the run's
+    # memory need, executed width and any retry vram floor); the queue picks the lowest job cost.
+    # without that list, only classes at least as large as the allocated one.
+    from flash.providers.nebius.pricing import SPOT_GPUS, interchangeable
     from flash.providers.nebius.queue import wait_for_price
 
-    # every class that fits what the run needs competes; the queue picks the lowest job cost.
-    classes = (
-        _classes_fitting_need(spec, count) or interchangeable(allocated, count) or (allocated,)
+    admitted = tuple(
+        name
+        for name in dict.fromkeys(admissible_gpus or ())
+        if count in getattr(SPOT_GPUS.get(name), "counts", ())
     )
+    classes = admitted or interchangeable(allocated, count) or (allocated,)
     offer = wait_for_price(
         classes,
         spec.run_id,

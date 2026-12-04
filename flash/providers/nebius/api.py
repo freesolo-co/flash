@@ -552,7 +552,8 @@ def create(
         return _submit_create(body, config, deadline_at)
     except (NebiusApiError, KeyError, TypeError, ValueError) as error:
         code = getattr(error, "code", "")
-        if code and filesystem_id:
+        # a full GPU pool is not the filesystem's fault: no cacheless retry (or cacheless marking).
+        if code and filesystem_id and code not in CAPACITY_CODES:
             existing, error = _create_without_filesystem(
                 error, body, config, deadline_at, lambda: reconcile(refused=True)
             )

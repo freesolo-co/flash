@@ -281,7 +281,9 @@ def test_a_capacity_refusal_is_not_blamed_on_the_filesystem(monkeypatch, nebius)
     nebius.create_error = NebiusApiError("full", code="ResourceExhausted")
     with pytest.raises(CapacityUnavailableError):
         create(monkeypatch, plan=PLAN)
-    assert len(nebius.created) == 2  # with the filesystem, then once without
+    # a full GPU pool is not the filesystem's fault: one create, no cacheless retry
+    assert len(nebius.created) == 1
+    assert "filesystems" in nebius.created[0]["spec"]
     assert api._filesystem_refused == {}
 
 
@@ -514,7 +516,7 @@ def test_stager_hit_mounts_the_entry(monkeypatch, tmp_path, quick):
     entry = stager.finish(deadline_at=time.time() + 30, report=reports.append)
     assert entry == host.entry_dir(str(tmp_path), MODEL, COMMIT)
     env = {}
-    assert stager.apply(env, entry) == ["-v", f"{entry}:/weight-cache"]
+    assert stager.apply(env, entry) == ["-v", f"{entry}:/weight-cache:ro"]
     assert env == {"FLASH_WEIGHT_CACHE_DIR": "/weight-cache/hf-cache/hub"}
 
 

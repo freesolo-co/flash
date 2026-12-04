@@ -446,7 +446,7 @@ def _handle_callback(ctx: _SubmitContext, prepared, candidate_plan):
 
 def _submit_provider(ctx: _SubmitContext, prepared, candidate_plan):
     claim, _, attempt_runtime_secrets, _ = prepared
-    _, chosen, _, run_spec = candidate_plan
+    candidates, chosen, _, run_spec = candidate_plan
     from flash.providers.core.base import (
         CapacityUnavailableError,
         PollResult,
@@ -472,6 +472,17 @@ def _submit_provider(ctx: _SubmitContext, prepared, candidate_plan):
         }
         if attempt_runtime_secrets:
             submit_kwargs["runtime_secrets"] = attempt_runtime_secrets
+        if chosen.provider == "spot":
+            # spot picks the class when a VM comes up: offer it only what allocation kept (the
+            # need fit and any retry vram floor), at the chosen card count.
+            count = getattr(chosen, "gpu_count", 1)
+            submit_kwargs["_admissible_gpus"] = tuple(
+                dict.fromkeys(
+                    c.gpu
+                    for c in candidates or ()
+                    if c.provider == "spot" and getattr(c, "gpu_count", 1) == count
+                )
+            )
         return provider.submit_attempt(run_spec, **submit_kwargs), False
     except _TerminalHandleRace:
         raise

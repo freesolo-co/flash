@@ -107,3 +107,33 @@ def test_sft_gc_on_peak_counts_every_packed_sequence():
 def test_old_log_prob_bypass_only_with_one_update_per_rollout(epochs, bypass):
     overrides = verl_config._bypass_old_log_prob_overrides({"ppo_epochs": epochs})
     assert ("algorithm.rollout_correction.bypass_mode=True" in overrides) is bypass
+
+
+def test_bypass_still_reports_entropy_from_the_update():
+    overrides = verl_config._bypass_old_log_prob_overrides({"ppo_epochs": 1})
+    assert "actor_rollout_ref.actor.calculate_entropy=True" in overrides
+
+
+@pytest.mark.parametrize(
+    "unmeasured",
+    [{"fp8_kv": True}, {"target_parameters": ["mlp.experts.gate_up_proj"]}, {"multimodal": True}],
+)
+def test_bypass_stays_off_where_the_rollout_gap_was_not_measured(unmeasured):
+    assert verl_config._bypass_old_log_prob_overrides({"ppo_epochs": 1, **unmeasured}) == []
+
+
+def test_update_entropy_stands_in_for_the_skipped_old_log_prob_entropy():
+    from flash.engine.worker.train.rl.child.metrics import _metric_line
+
+    bypass = _metric_line({"step": 3, "data": {"actor/entropy_loss": 0.42, "actor/pg_loss": 0.1}})
+    assert "actor/entropy:0.42" in bypass
+    both = _metric_line({"step": 3, "data": {"actor/entropy": 0.5, "actor/entropy_loss": 0.42}})
+    assert "actor/entropy:0.5" in both
+    assert "actor/entropy:0.42" not in both
+
+
+def test_thinking_raises_the_grpo_update_estimate_like_the_planner():
+    from flash.engine.plan.vram import grpo_update_peak_gb
+
+    plain = grpo_update_peak_gb(9.0, 8192)
+    assert grpo_update_peak_gb(9.0, 8192, thinking=True) > plain

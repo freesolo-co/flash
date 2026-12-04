@@ -47,7 +47,13 @@ def sft_token_budget_multiplier(
                 active_params_b=active_params_b,
             )
             if peak <= SFT_TOKEN_BUDGET_HEADROOM * card_vram_gb:
+                print(
+                    f"[sft] token budget: {multiplier} micro-batches per forward "
+                    f"(estimated peak {peak:.1f} of {card_vram_gb:g} GB)",
+                    flush=True,
+                )
                 return multiplier
+        print("[sft] token budget: 1 micro-batch per forward (no larger budget fits)", flush=True)
         return 1
     except Exception as e:
         print(f"[sft] token budget sizing failed ({e}); using the planned micro-batch", flush=True)

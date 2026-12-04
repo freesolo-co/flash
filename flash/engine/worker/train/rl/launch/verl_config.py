@@ -214,7 +214,19 @@ def _bypass_old_log_prob_overrides(cfg: dict) -> list[str]:
     """
     if int(cfg.get("ppo_epochs", 1)) != 1:
         return []
-    return ["algorithm.rollout_correction.bypass_mode=True"]
+    # the ratio pi/pi_rollout now absorbs every rollout/train numeric gap, and PPO clipping drops
+    # tokens where it is large. measured only for dense text-only models with bf16 kv; fp8 kv,
+    # fused-expert MoE (no router replay) and vision inputs widen that gap, so they keep the
+    # recompute until measured.
+    if cfg.get("fp8_kv") or cfg.get("target_parameters") or cfg.get("multimodal"):
+        return []
+    # bypass skips the forward that reported actor/entropy (the collapse diagnostic). ask the
+    # update's forward for it instead: the fused kernel computes it per token in its chunks, and
+    # with entropy_coeff 0 it never enters the loss. it arrives as actor/entropy_loss.
+    return [
+        "algorithm.rollout_correction.bypass_mode=True",
+        "actor_rollout_ref.actor.calculate_entropy=True",
+    ]
 
 
 def _data_overrides(cfg: dict) -> list[str]:
@@ -625,7 +637,9 @@ RL_TOKEN_BUDGET_MULTIPLIERS = (4, 2)
 RL_TOKEN_BUDGET_HEADROOM = 0.75
 
 
-def resolve_rl_token_budget_multiplier(inp: dict, *, gpu_type: str, sleep_unsupported: bool) -> int:
+def resolve_rl_token_budget_multiplier(
+    inp: dict, *, gpu_type: str, sleep_unsupported: bool, thinking: bool = False
+) -> int:
     """How many full sequences one actor micro-batch may hold; 1 whenever unsure.
 
     Only with the rollout engine asleep during the update (otherwise its KV pool shares the card),
@@ -664,6 +678,7 @@ def resolve_rl_token_budget_multiplier(inp: dict, *, gpu_type: str, sleep_unsupp
                 vocab=int(getattr(catalog_info, "vocab_size", 0) or 0) or 248_320,
                 active_params_b=float(getattr(info, "active_params_b", 0.0) or 0.0) or None,
                 model_info=info,
+                thinking=thinking,
             )
             if peak <= RL_TOKEN_BUDGET_HEADROOM * card_gb:
                 return multiplier
@@ -731,7 +746,7 @@ def _build_verl_training_cfg(
         # micro-batch. a memory-checked multiple of it packs several sequences per forward.
         "max_token_len_per_gpu": engine_len
         * resolve_rl_token_budget_multiplier(
-            inp, gpu_type=gpu_type, sleep_unsupported=sleep_unsupported
+            inp, gpu_type=gpu_type, sleep_unsupported=sleep_unsupported, thinking=thinking
         ),
         "max_prompt_len": inp["max_prompt_len"],
         "max_completion": inp["max_completion"],

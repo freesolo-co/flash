@@ -335,6 +335,7 @@ def grpo_update_peak_gb(
     vocab: int = _VOCAB_DEFAULT,
     active_params_b: float | None = None,
     model_info=None,
+    thinking: bool = False,
 ) -> float:
     """Estimated peak VRAM (GB) of the GRPO actor UPDATE with the rollout engine asleep.
 
@@ -347,7 +348,10 @@ def grpo_update_peak_gb(
     width = math.sqrt(max(eff_b, 0.1))
     base = weights + _BASE_OVERHEAD_GB + _lora_memory_gb(lora_rank, eff_b, "grpo", model_info)
     group_factor = max(1.0, (max(1, group_size) / 4.0) ** 0.5)
-    activations = _TRAIN_COEF * (tokens_per_micro_batch / 1024.0) * width * group_factor
+    think_factor = 1.3 if thinking else 1.0  # as estimate_vram_gb's grpo train branch
+    activations = (
+        _TRAIN_COEF * (tokens_per_micro_batch / 1024.0) * width * group_factor * think_factor
+    )
     logits = tokens_per_micro_batch * vocab * 4 / 1e9
     return base + activations + logits
 
