@@ -28,27 +28,28 @@ class GpuClass:
     max_count: int = 8
 
 
-# GPU-only list prices from https://modal.com/pricing, retrieved 2026-10-18.
+# GPU-only list prices from https://modal.com/pricing (per-second rate x 3600), retrieved 2026-12-03.
+# Sandboxes pay these GPU rates as listed; only Sandbox CPU/memory carry the 3x non-preemptible rate.
 # CPU/memory reservations are included by modal.pricing for allocation and billing estimates.
 GPU_CLASSES: tuple[GpuClass, ...] = (
-    GpuClass("L4", "L4", 24, "sm89", 0.7992, validated=True),
-    GpuClass("A10", "A10", 24, "sm86", 1.1016, max_count=4, validated=True),
-    GpuClass("L40S", "L40S", 48, "sm89", 1.9512, validated=True),
-    GpuClass("A100 SXM 40GB", "A100-40GB", 40, "sm80", 2.0988, validated=True),
-    GpuClass("A100 SXM", "A100-80GB", 80, "sm80", 2.4984, validated=True),
-    GpuClass("H100", "H100!", 80, "sm90", 3.9492, validated=True),
-    GpuClass("H200", "H200", 141, "sm90", 4.5396, validated=True),
+    GpuClass("L4", "L4", 24, "sm89", 0.7416, validated=True),
+    GpuClass("A10", "A10", 24, "sm86", 0.99, max_count=4, validated=True),
+    GpuClass("L40S", "L40S", 48, "sm89", 1.9908, validated=True),
+    GpuClass("A100 SXM 40GB", "A100-40GB", 40, "sm80", 2.1888, validated=True),
+    GpuClass("A100 SXM", "A100-80GB", 80, "sm80", 2.6892, validated=True),
+    GpuClass("H100", "H100!", 80, "sm90", 4.2912, validated=True),
+    GpuClass("H200", "H200", 141, "sm90", 4.9896, validated=True),
     GpuClass(
         "RTX Pro 6000",
         "RTX-PRO-6000",
         96,
         "sm120",
-        3.0312,
+        3.3912,
         min_cuda_modern="13.0",
         max_count=1,
         validated=True,
     ),
-    GpuClass("B200", "B200", 180, "sm100", 6.2496, min_cuda_modern="13.0", validated=True),
+    GpuClass("B200", "B200", 180, "sm100", 7.4916, min_cuda_modern="13.0", validated=True),
 )
 
 GPU_INFO: dict[str, GpuClass] = {g.name: g for g in GPU_CLASSES}
