@@ -425,11 +425,26 @@ Select Spot directly in your editable training TOML:
 spot = false # set true for Nebius Spot; false uses regular training
 ```
 
-Spot only uses Nebius preemptible VMs, with H100, H200 and B200. Each has one rate per GPU-hour,
-$1.26 for H100, $1.56 for H200 and $2.06 for B200, which is what Spot charges. The rate is also the class's price
-cap: a run starts while Nebius's live Spot price is at or below it and keeps running up to it.
-A queued run waits for every class that fits its plan (an H100 run also takes an H200 or a B200)
-and launches on the first one within its cap, cheapest first, then fastest.
+Spot only uses Nebius preemptible VMs, with RTX Pro 6000, H100, H200 and B200. Each has one rate
+per GPU-hour, which is what Spot charges: $1.10 for RTX Pro 6000, $1.26 for H100, $1.56 for H200
+and $2.06 for B200. The rate is also the class's price cap: a run starts while Nebius's live Spot
+price is at or below it and keeps running up to it.
+
+- **Which card:** a queued run waits for every class that fits its plan (an H100 run also takes an
+  H200 or a B200). Among those within their caps, it launches on the one with the lowest estimated
+  cost for the whole job (price × step time), so a cheaper but slower card wins only when it
+  really finishes for less.
+- **After an out-of-memory failure:** the retry is only offered cards with more memory than the
+  one that ran out. The same card is never offered again.
+- **Evictions:** a Spot eviction requeues the run on the same plan and resumes from its last
+  checkpoint. Cancellation and the run deadline bound the wait, not the retry budget.
+- **No capacity:** if every affordable class and region refuses the run twice, Flash keeps
+  trying for up to 8 hours. It then ends the run as `spot_capacity_exhausted`, an infrastructure
+  failure that is not charged. A pinned Spot run never falls back to Modal.
+- **Model weights:** each Spot region keeps a shared, read-only cache of base-model weights, so a
+  model another run already loaded starts without downloading it again. Weights are cached per
+  exact commit, and a run asking for `main`, a branch or a tag gets the commit that name pointed
+  to when its VM staged the weights.
 
 GPU allocation and Azure artifacts are **managed**: the allocator picks the cheapest fitting
 shape (class, card count, and provider), and `train.hf_repo` remains platform-managed. GPU
@@ -447,10 +462,19 @@ Compose or tweak configs without editing files: `--config extra.toml` (deep-merg
 
 ```bash
 flash train configs/sft.toml --dry-run     # validate the config on the server — no GPU, no charge
-flash train configs/sft.toml --cost        # pre-flight USD estimate, then exit
+flash train configs/sft.toml --cost        # pre-flight USD estimate (expected + total), then exit
 flash train configs/sft.toml               # submit and follow logs (Ctrl-C detaches)
 flash train configs/sft.toml --background  # submit and return immediately
 ```
+
+`--cost` shows two numbers:
+
+- **EXPECTED:** the typical charge, fitted to measured runs (usually within about 15%).
+- **TOTAL:** a conservative estimate. Your balance is checked against it before submit.
+
+Neither one is a spending limit. You are billed for metered training time only: from the first
+optimizer update to the end of training, at the rate of the card you actually rented. Setup
+(provisioning, model download, initialization, publishing) is never billed.
 
 > **Killing `flash train` does NOT cancel the run.** Submission happens server-side; the
 > command then merely _streams_ status. Interrupting it — or wrapping it in `timeout` —
@@ -558,9 +582,18 @@ Never derive seconds-per-step from total elapsed time (early steps include one-t
 that can dominate a short run).
 
 A stale heartbeat alone does not identify the failure. Check the provider/attempt state and
-wait for a terminal result or a retry decision for a supported failure category. Host preemption
-is terminal: Flash does not automatically restart a preempted job. Preserve any published
-checkpoints for an explicit follow-up run. An idle GPU during model loading can be normal.
+wait for a terminal result or a retry decision for a supported failure category. Retries work
+like this:
+
+- **Spot eviction:** Flash requeues the run and resumes it from the last checkpoint.
+- **Other providers' preemptions:** terminal. Flash does not restart the job; preserve any
+  published checkpoints for an explicit follow-up run.
+- **Stall** (the worker goes silent): one retry on the **same** card from the last checkpoint. A
+  second stall ends the run, because a hang that repeats is in the code or data, and moving to a
+  bigger card only repeats it at a higher price. GPU quota or capacity refusals between the two
+  attempts don't reset this.
+- **Modal GPU quota full:** the run is requeued, not failed. Nothing was provisioned, so the
+  requeue is free. An idle GPU during model loading can be normal.
 
 ### 6. Deploy & chat
 
@@ -759,7 +792,7 @@ spending another GPU run:
 | Local-only env path in config                                | Config validation says there is no local path mode                                                                                                                                       | Publish first, then use the returned slug in `[environment] id`. `flash train` only runs published env ids, not local paths.                                                                                                                                                                                                                                                                                                    |
 | Config knobs are in the wrong table                          | Validation rejects `[grpo]`, `[sft]`, or unknown `[train]` keys                                                                                                                          | Put `epochs`, `group_size`, `max_completion_tokens`, `temperature`, `max_context_tokens`, LoRA, and other training knobs under `[train]`.                                                                                                                                                                                                                                                                                       |
 | GPU selection is not what you expected                       | The allocator may select a different fitting class as prices or capacity change | Expected: GPU classes are managed cheapest-fit and not user-selectable. Read the `allocated ...` line in `flash runs log` to see what was chosen. `train.hf_repo` remains platform-managed. |
-| A run stops after an infrastructure or OOM failure           | No candidate with strictly more usable VRAM remains, even if another provider offers the same-size GPU                                                                                   | Reduce the workload footprint (context length, completion length, or LoRA rank). Flash preserves allocator order among larger candidates and never retries an equal-size shape. A managed shared-cache `no_capacity` or `poll_error` gets one cacheless same-shape retry before this rule applies.                                                                                    |
+| A run stops after an infrastructure or OOM failure           | No candidate with strictly more usable VRAM remains, even if another provider offers the same-size GPU                                                                                   | Reduce the workload footprint (context length, completion length, or LoRA rank). Flash preserves allocator order among larger candidates and never retries an equal-size shape. A managed shared-cache `no_capacity` or `poll_error` gets one cacheless same-shape retry before this rule applies. A stall is the exception: it retries once on the same shape, then stops.                                                                                    |
 | Secrets are not available on the worker                      | Reward code works locally but remote logs show missing API keys or auth failures                                                                                                         | List secret names under `[environment] secrets = [...]`, export those env vars locally before submit, or put them in local `.env` / `.env.local`. Never hard-code secret values in the config.                                                                                                                                                                                                                                  |
 | Scorer dependency is missing on the worker                   | Reward code works locally but every reward is `0.0` remotely; the import your scorer needs is installed in your venv, not the worker's                                                   | List the packages your scorer imports under `[environment] pip = ["pymongo>=4.6"]`. They are installed alongside Flash's own worker requirement. `flash env test` names the failing import locally before you spend a GPU on it. Entries name packages only: pip options and URLs with inline credentials are rejected, because the spec is stored and uploaded in plaintext (put the credential in `[environment] secrets`).   |
 | Wrong model / thinking setting                               | Config validation fails, or chat behavior does not match the run                                                                                                                         | Config validation is authoritative for model and thinking compatibility. Thinking is a run-level choice, and `flash models chat` does not expose an override flag.                                                                                                                                                                                                                                                              |
