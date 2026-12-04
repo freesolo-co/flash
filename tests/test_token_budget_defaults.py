@@ -5,8 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from flash.engine.plan.vram import grpo_update_peak_gb, sft_gc_on_peak_gb
-from flash.engine.worker.train.entry import sft_train  # noqa: F401  (runner imports it back)
-from flash.engine.worker.train.entry import sft_train_runner as runner
+from flash.engine.worker.train.entry.sft_token_budget import sft_token_budget_multiplier
 from flash.engine.worker.train.rl.launch import verl_config
 
 
@@ -67,7 +66,7 @@ def test_sft_token_budget_multiplier(model, seq_len, card, expected):
     from flash.core.catalog import MODELS
 
     info = MODELS[model]
-    got = runner._sft_token_budget_multiplier(
+    got = sft_token_budget_multiplier(
         _sft_options(model),
         seq_len=seq_len,
         micro_batch=4,
@@ -86,7 +85,7 @@ def test_sft_token_budget_multiplier(model, seq_len, card, expected):
     [("Qwen/Qwen3.5-9B", False, 80.0), ("Qwen/Qwen3.5-9B", True, 0.0), ("org/private", True, 80)],
 )
 def test_sft_token_budget_needs_checkpointing_a_card_and_a_catalog_size(model, checkpointing, card):
-    got = runner._sft_token_budget_multiplier(
+    got = sft_token_budget_multiplier(
         _sft_options(model),
         seq_len=1024,
         micro_batch=4,

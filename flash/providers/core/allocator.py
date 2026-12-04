@@ -994,8 +994,6 @@ def allocate(
     return _cheapest_allocation(
         candidates,
         need=need,
-        # spot ranks on dollars per step like every other provider: ranking on $/hr picks a cheap-hour
-        # but slow class (measured 2026-12-03: -43% $/step for 4B-27B sft once H100 competes).
         cost_per_step=cost_per_step,
         provider_rank=provider_rank,
         preferred_width=preferred_width,

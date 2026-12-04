@@ -27,6 +27,7 @@ from flash.engine.plan.steps import sft_data_parallel_cards
 from flash.engine.worker.io.heartbeat import append_step_metrics
 from flash.engine.worker.runtime.state import WorkerContext
 from flash.engine.worker.train.entry import sft_train as _sft_train
+from flash.engine.worker.train.entry.sft_token_budget import sft_token_budget_multiplier
 from flash.engine.worker.verl.parallelism import ULYSSES_SEQUENCE_PARALLEL_SIZE
 
 RECIPE = _sft_train.RECIPE
@@ -440,7 +441,7 @@ def _prepare_sft_model(
         gradient_checkpointing
         and _sft_train._resolve_sft_reentrant_gradient_checkpointing(options.model_id)
     )
-    token_budget_multiplier = _sft_token_budget_multiplier(
+    token_budget_multiplier = sft_token_budget_multiplier(
         options,
         seq_len=data.realized_max_length,
         micro_batch=micro_batch,
@@ -469,58 +470,6 @@ def _prepare_sft_model(
         reentrant_gradient_checkpointing=reentrant_gradient_checkpointing,
         token_budget_multiplier=token_budget_multiplier,
     )
-
-
-# with gradient checkpointing on, activations per token are small, so verl's per-forward token
-# budget can pack several planned micro-batches at once. measured 2026-12-03 on identical LoRA SFT
-# jobs: 4x cut step time 20-24% on Qwen3.5-9B (H100) and 51% on Qwen3.6-35B-A3B (H200, whose
-# per-forward expert-LoRA cost amortizes), with identical loss. the largest multiplier whose
-# estimated peak fits SFT_TOKEN_BUDGET_HEADROOM of the card is used (the estimate ran ~9% low on
-# the 35B MoE, 80.2 vs 88.1 GB measured, so the headroom leaves room for that error).
-SFT_TOKEN_BUDGET_MULTIPLIERS = (4, 2)
-SFT_TOKEN_BUDGET_HEADROOM = 0.8
-
-
-def _sft_token_budget_multiplier(
-    options,
-    *,
-    seq_len: int,
-    micro_batch: int,
-    gradient_checkpointing: bool,
-    card_vram_gb: float,
-    active_params_b: float | None,
-    lora_rank: int,
-    vocab: int,
-    fused_ce: bool,
-) -> int:
-    """How many planned micro-batches one forward may pack; 1 whenever unsure. Never raises."""
-    if not gradient_checkpointing or card_vram_gb <= 0:
-        return 1
-    try:
-        from flash.core.catalog import MODELS
-        from flash.engine.plan.vram import sft_gc_on_peak_gb
-
-        # the catalog size, never a hub lookup: this runs on the billed gpu, and a guard estimate
-        # does not need revision-exact parameter counts. non-catalog models keep one micro-batch.
-        params_b = float(getattr(MODELS.get(options.model_id), "params_b", 0.0) or 0.0)
-        if params_b <= 0:
-            return 1
-        for multiplier in SFT_TOKEN_BUDGET_MULTIPLIERS:
-            peak = sft_gc_on_peak_gb(
-                params_b,
-                seq_len,
-                micro_batch * multiplier,
-                lora_rank=lora_rank,
-                vocab=vocab,
-                fused=fused_ce,
-                active_params_b=active_params_b,
-            )
-            if peak <= SFT_TOKEN_BUDGET_HEADROOM * card_vram_gb:
-                return multiplier
-        return 1
-    except Exception as e:
-        print(f"[sft] token budget sizing failed ({e}); using the planned micro-batch", flush=True)
-        return 1
 
 
 def _idle_card_warning(
