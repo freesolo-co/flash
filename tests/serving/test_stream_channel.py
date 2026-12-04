@@ -52,6 +52,8 @@ class _FakeQueue:
             DATA_PARTITION: asyncio.Queue(maxsize=data_capacity),
         }
         self.put = _AsyncMethod(self._put)
+        self.put_many = _AsyncMethod(self._put_many)
+        self.put_many_sizes: list[int] = []
         self.get = _AsyncMethod(self._get)
         self.clear = _AsyncMethod(self._clear)
         self.clear_calls: list[str] = []
@@ -80,6 +82,12 @@ class _FakeQueue:
             await queue.put(value)
         else:
             await asyncio.wait_for(queue.put(value), timeout=timeout)
+
+    async def _put_many(self, values: list[Any], **options: Any) -> None:
+        # Routed through put.aio so a test's injected put fault applies to batches too.
+        self.put_many_sizes.append(len(values))
+        for value in values:
+            await self.put.aio(value, **options)
 
     async def _get(
         self,
@@ -2682,3 +2690,115 @@ def test_channel_writes_only_protocol_envelopes_without_credentials() -> None:
             validate_control(value)
         else:
             validate_data(value)
+
+
+class _PacedOwner(_Owner):
+    """Yields each event after its own delay (seconds)."""
+
+    def __init__(self, paced: list[tuple[float, dict[str, Any]]]) -> None:
+        super().__init__([event for _, event in paced])
+        self.paced = paced
+
+    async def _stream_generate(
+        self, *_args: Any, pre_generate_check: Any = None
+    ) -> AsyncIterator[dict]:
+        await pre_generate_check()
+        for delay, event in self.paced:
+            if delay:
+                await asyncio.sleep(delay)
+            yield event
+
+
+def _run_paced(
+    monkeypatch: pytest.MonkeyPatch, paced: list[tuple[float, dict[str, Any]]]
+) -> tuple[_FakeQueue, dict[str, Any]]:
+    async def scenario() -> tuple[_FakeQueue, dict[str, Any]]:
+        queue = _FakeQueue()
+        _patch_modal(monkeypatch, queue)
+        await queue.control(_control(0, call_id=None))
+        await queue.control(_control(1))
+        manifest = await stream_generate_call(
+            _PacedOwner(paced),
+            {},
+            None,
+            None,
+            "generation-1",
+            time.time() + 5,
+            queue.object_id,
+            "nonce-1",
+        )
+        return queue, manifest
+
+    return asyncio.run(scenario())
+
+
+def _data_events(queue: _FakeQueue) -> list[dict[str, Any]]:
+    values = [value for partition, value in queue.put_values if partition == DATA_PARTITION]
+    assert [value["sequence"] for value in values] == list(range(len(values)))
+    return [value["event"] for value in values]
+
+
+def test_token_events_are_coalesced_after_the_first_delta(monkeypatch) -> None:
+    deltas = [{"type": "delta", "index": 0, "text": str(i)} for i in range(40)]
+    events = [
+        {"type": "ready", "request_id": "generation-1"},
+        *deltas,
+        {"type": "choice_finished", "index": 0, "finish_reason": "stop"},
+        {"type": "final", "ok": True},
+    ]
+    queue, manifest = _run_paced(monkeypatch, [(0, event) for event in events])
+    assert _data_events(queue) == events  # every event, once, in order
+    assert manifest["event_count"] == len(events)
+    assert manifest["terminal_kind"] == "event"
+    # ready and the first delta are written alone; the rest go in batches of at most 16
+    assert queue.put_many_sizes
+    assert max(queue.put_many_sizes) <= channel_engine.DELIVERY_EVENTS
+    writes = len(events) - sum(queue.put_many_sizes) + len(queue.put_many_sizes)
+    assert writes < len(events) // 2
+
+
+def test_slow_token_events_flush_within_the_delivery_window(monkeypatch) -> None:
+    monkeypatch.setattr(channel_engine, "DELIVERY_SECONDS", 0.02)
+    events = [
+        (0, {"type": "delta", "index": 0, "text": "a"}),
+        (0, {"type": "delta", "index": 0, "text": "b"}),
+        (0.1, {"type": "delta", "index": 0, "text": "c"}),
+        (0, {"type": "final", "ok": True}),
+    ]
+    queue, _ = _run_paced(monkeypatch, events)
+    assert _data_events(queue) == [event for _, event in events]
+    # "b" is flushed by the timer while "c" is still being generated, not held until "c".
+    assert queue.put_many_sizes == [2]  # c + final; a and b went out as single writes
+
+
+def test_engine_error_writes_buffered_events_before_the_error(monkeypatch) -> None:
+    class _Failing(_PacedOwner):
+        async def _stream_generate(self, *_args: Any, pre_generate_check: Any = None):
+            await pre_generate_check()
+            yield {"type": "delta", "index": 0, "text": "a"}
+            yield {"type": "usage_progress", "index": 0, "token_ids": [1]}
+            raise RuntimeError("engine died")
+
+    async def scenario() -> _FakeQueue:
+        queue = _FakeQueue()
+        _patch_modal(monkeypatch, queue)
+        await queue.control(_control(0, call_id=None))
+        await queue.control(_control(1))
+        with pytest.raises(RuntimeError, match="engine died"):
+            await stream_generate_call(
+                _Failing([]),
+                {},
+                None,
+                None,
+                "generation-1",
+                time.time() + 5,
+                queue.object_id,
+                "nonce-1",
+            )
+        return queue
+
+    queue = asyncio.run(scenario())
+    values = [value for partition, value in queue.put_values if partition == DATA_PARTITION]
+    assert [value["sequence"] for value in values] == [0, 1, 2]
+    assert values[1]["event"]["type"] == "usage_progress"
+    assert values[2]["kind"] == "error"
