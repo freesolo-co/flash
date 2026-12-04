@@ -72,6 +72,15 @@ SHORT_ITEMS_PER_SLOT = 8
 # Threads (requests in flight) one batch may use at most; a batch of short requests uses up to
 # concurrency * SHORT_ITEMS_PER_SLOT of them, a batch of long ones `concurrency`.
 MAX_BATCH_THREADS = 256
+# Chunked sending (off by default): short requests go to serving's /chat/completions/batch route
+# in chunks of up to CHUNK_SIZE, one call per chunk, instead of one call each. Serving resolves
+# auth and the model once per chunk and runs the chunk's items concurrently so the engine batches
+# them; each item is still admitted, billed and reported on its own. A serving release without the
+# route makes the batch fall back to one request per call.
+CHUNKED_ENV = "FLASH_SCORE_BATCH_CHUNKED"
+CHUNK_SIZE_ENV = "FLASH_SCORE_BATCH_CHUNK_SIZE"
+DEFAULT_CHUNK_SIZE = 128
+MAX_CHUNK_SIZE = 256
 # Batches this plane runs at once; the rest wait queued. Every running batch still shares the
 # MAX_INFLIGHT generation budget above, so raising this lets small batches start without adding
 # GPU load. Each running batch holds up to its `concurrency` mostly idle threads.
@@ -257,6 +266,14 @@ def _max_inflight() -> int:
 
 def _max_active() -> int:
     return _positive_env(MAX_ACTIVE_ENV, DEFAULT_MAX_ACTIVE_BATCHES, int)
+
+
+def chunked_enabled() -> bool:
+    return (os.environ.get(CHUNKED_ENV) or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _chunk_size() -> int:
+    return min(MAX_CHUNK_SIZE, _positive_env(CHUNK_SIZE_ENV, DEFAULT_CHUNK_SIZE, int))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -716,6 +733,18 @@ class _Batch:
                 raise _DeadlineReached
             return self.runner.send(self.row, self._key(), request)
 
+    def send_chunk(self, chunk: list[dict]) -> list[Any]:
+        """Send short requests in one serving call; one outcome (response or exception) each."""
+        units = sum(request_units(request) for request in chunk)
+        with self.budget.hold(units), self.runner.inflight.hold(units):
+            self._check_live()
+            if self.stop_at is not None and time.time() >= self.stop_at:
+                raise _DeadlineReached
+            outcomes = self.runner.send_chunk(self.row, self._key(), chunk)
+        if len(outcomes) != len(chunk):
+            raise ValueError("chunked send returned the wrong number of outcomes")
+        return outcomes
+
     # phases ----------------------------------------------------------------------------------
 
     def run(self) -> None:
@@ -802,35 +831,59 @@ class _Batch:
         self._update(capacity_at=time.time())
         return []
 
+    def _work(self, requests: list, pending: list[int]) -> list[int | list[int]]:
+        """Units of work: single request indices, and (when chunking) chunks of short ones."""
+        if not self.runner.chunked or self.runner.chunks_unsupported.is_set():
+            return list(pending)
+        size = min(self.runner.chunk_size, self.budget.capacity, self.runner.inflight.capacity)
+        short = [index for index in pending if is_short_request(requests[index]["request"])]
+        if len(short) < 2 or size < 2:
+            return list(pending)
+        chosen = set(short)
+        chunks: list[int | list[int]] = [
+            short[start : start + size] for start in range(0, len(short), size)
+        ]
+        return chunks + [index for index in pending if index not in chosen]
+
+    def _unfinished(self, index: int, entry: dict) -> None:
+        self._record(
+            index,
+            entry["id"],
+            error="unfinished: the batch deadline was reached before this request ran",
+            unfinished=True,
+        )
+
     def _fan_out(self, requests: list, pending: list[int]) -> None:
         if not pending:
             return
         deadline_s = self.row["deadline_s"]
         stop_at = None if deadline_s is None else self.row["capacity_at"] + deadline_s
         self.stop_at = stop_at
-        cursor = iter(pending)
-        cursor_lock = threading.Lock()
+        work = collections.deque(self._work(requests, pending))
+        work_lock = threading.Lock()
 
-        def next_index() -> int | None:
-            with cursor_lock:
-                return next(cursor, None)
+        def next_work() -> int | list[int] | None:
+            with work_lock:
+                return work.popleft() if work else None
+
+        def requeue(indices: list[int]) -> None:
+            with work_lock:
+                work.extendleft(reversed(indices))
 
         def worker() -> None:
-            while (index := next_index()) is not None:
-                entry = requests[index]
+            while (unit := next_work()) is not None:
+                if isinstance(unit, list):
+                    self._run_chunk(unit, requests, requeue)
+                    continue
+                entry = requests[unit]
                 try:
                     if stop_at is not None and time.time() >= stop_at:
                         raise _DeadlineReached
-                    self._run_item(index, entry)
+                    self._run_item(unit, entry)
                 except _DeadlineReached:
-                    self._record(
-                        index,
-                        entry["id"],
-                        error="unfinished: the batch deadline was reached before this request ran",
-                        unfinished=True,
-                    )
+                    self._unfinished(unit, entry)
 
-        workers = min(self._threads(requests, pending), len(pending))
+        workers = min(self._threads(requests, pending), len(work))
         with concurrent.futures.ThreadPoolExecutor(
             max_workers=workers, thread_name_prefix=f"score-{self.batch_id[-6:]}"
         ) as pool:
@@ -865,6 +918,75 @@ class _Batch:
         assert last is not None
         self._record(index, entry["id"], error=_error_text(last), status_code=_status_of(last))
 
+    def _run_chunk(self, indices: list[int], requests: list, requeue) -> None:
+        """Send a chunk of short requests; record each outcome, retrying only failed items.
+
+        Retryable item failures (and retryable failures of the whole call) are resent as a smaller
+        chunk with the same backoff and attempt budget as a single request. A serving release
+        without the chunk route hands the items back to the queue to run one at a time.
+        """
+        pending = list(indices)
+        last: dict[int, BaseException] = {}
+        for attempt in range(ITEM_ATTEMPTS):
+            self._check_live()
+            if self.stop_at is not None and time.time() >= self.stop_at:
+                for index in pending:
+                    self._unfinished(index, requests[index])
+                return
+            try:
+                outcomes = self.send_chunk([requests[index]["request"] for index in pending])
+            except (_Cancelled, _DeadlineReached):
+                if self.stop_at is not None and time.time() >= self.stop_at:
+                    for index in pending:
+                        self._unfinished(index, requests[index])
+                    return
+                raise
+            except Exception as exc:
+                if _chunks_unsupported(exc):
+                    if not self.runner.chunks_unsupported.is_set():
+                        logger.warning("score_batch_chunks_unsupported batch=%s", self.batch_id)
+                    self.runner.chunks_unsupported.set()
+                    requeue(pending)
+                    return
+                if not _retryable(exc):
+                    for index in pending:
+                        entry = requests[index]
+                        self._record(
+                            index, entry["id"], error=_error_text(exc), status_code=_status_of(exc)
+                        )
+                    return
+                last.update(dict.fromkeys(pending, exc))
+            else:
+                retry = []
+                for index, outcome in zip(pending, outcomes, strict=True):
+                    entry = requests[index]
+                    if not isinstance(outcome, BaseException):
+                        self._record(index, entry["id"], response=outcome)
+                    elif _retryable(outcome):
+                        last[index] = outcome
+                        retry.append(index)
+                    else:
+                        self._record(
+                            index,
+                            entry["id"],
+                            error=_error_text(outcome),
+                            status_code=_status_of(outcome),
+                        )
+                pending = retry
+                if not pending:
+                    return
+            if attempt + 1 < ITEM_ATTEMPTS:
+                delay = min(ITEM_MAX_BACKOFF_SECONDS, ITEM_BACKOFF_SECONDS * 2**attempt)
+                self._sleep(delay * random.uniform(0.5, 1.0))
+        for index in pending:
+            error = last[index]
+            self._record(
+                index,
+                requests[index]["id"],
+                error=_error_text(error),
+                status_code=_status_of(error),
+            )
+
     def _sleep(self, seconds: float) -> None:
         if self.stop.wait(seconds) or self.runner.stopping.is_set():
             raise _Cancelled("runner stopping")
@@ -893,6 +1015,18 @@ def _send_request(row: dict, key: dict, request: dict) -> dict:
             timeout_s=REQUEST_TIMEOUT_SECONDS,
         )
     import flash.serve.deployment.deploy as serving_deploy
+
+    return serving_deploy.base_chat(
+        row["target"],
+        org_id=row["org_id"],
+        timeout_s=REQUEST_TIMEOUT_SECONDS,
+        api_key_id=row.get("api_key_id"),
+        **_base_fields(row, request),
+    )
+
+
+def _base_fields(row: dict, request: dict) -> dict[str, Any]:
+    """The chat fields a base-model request forwards to serving (raises when it is invalid)."""
     from flash.serve.request.openai import parse_chat_request
 
     parsed = parse_chat_request(
@@ -907,38 +1041,94 @@ def _send_request(row: dict, key: dict, request: dict) -> dict:
             "parallel_tool_calls": parsed.parallel_tool_calls,
         }
     logprob_ids = getattr(parsed, "logprob_token_ids", None)
-    return serving_deploy.base_chat(
-        row["target"],
-        parsed.messages,
-        org_id=row["org_id"],
-        timeout_s=REQUEST_TIMEOUT_SECONDS,
-        api_key_id=row.get("api_key_id"),
-        temperature=parsed.temperature,
-        max_tokens=parsed.max_tokens,
-        thinking=thinking,
-        stop=list(parsed.stop) or None,
-        structured_outputs=parsed.structured_outputs,
-        top_p=parsed.top_p,
-        chat_template_kwargs={**parsed.chat_template_kwargs, "enable_thinking": thinking},
-        n=parsed.n,
-        seed=parsed.seed,
-        frequency_penalty=parsed.frequency_penalty,
-        presence_penalty=parsed.presence_penalty,
-        logprobs=parsed.logprobs,
-        top_logprobs=parsed.top_logprobs,
+    return {
+        "messages": parsed.messages,
+        "temperature": parsed.temperature,
+        "max_tokens": parsed.max_tokens,
+        "thinking": thinking,
+        "stop": list(parsed.stop) or None,
+        "structured_outputs": parsed.structured_outputs,
+        "top_p": parsed.top_p,
+        "chat_template_kwargs": {**parsed.chat_template_kwargs, "enable_thinking": thinking},
+        "n": parsed.n,
+        "seed": parsed.seed,
+        "frequency_penalty": parsed.frequency_penalty,
+        "presence_penalty": parsed.presence_penalty,
+        "logprobs": parsed.logprobs,
+        "top_logprobs": parsed.top_logprobs,
         **tools,
         **({"logprob_token_ids": list(logprob_ids)} if logprob_ids is not None else {}),
-    )
+    }
+
+
+def _chunks_unsupported(exc: BaseException) -> bool:
+    import flash.serve.deployment.deploy as serving_deploy
+
+    return isinstance(exc, serving_deploy.ChatBatchUnsupported)
+
+
+def _send_chunk(row: dict, key: dict, requests: list[dict]) -> list[Any]:
+    """Forward short requests to serving in one call; one outcome (response or exception) each.
+
+    Raises when the call as a whole fails; ``deploy.ChatBatchUnsupported`` when serving has no
+    chunk route.
+    """
+    if row["run_id"]:
+        from flash.server.routes import serving_chat
+
+        return serving_chat.managed_chat_batch(
+            row["run_id"],
+            row["target"],
+            [{**request, "checkpoint_id": row["target"]} for request in requests],
+            key,
+            row["org_id"],
+            row["project_id"],
+            timeout_s=REQUEST_TIMEOUT_SECONDS,
+        )
+    import flash.serve.deployment.deploy as serving_deploy
+
+    outcomes: list[Any] = [None] * len(requests)
+    items: list[dict[str, Any]] = []
+    sent: list[int] = []
+    for index, request in enumerate(requests):
+        try:
+            items.append(_base_fields(row, request))
+        except Exception as exc:  # invalid on its own, as the single-request path would find
+            outcomes[index] = exc
+            continue
+        sent.append(index)
+    if items:
+        responses = serving_deploy.chat_batch(
+            row["target"],
+            items,
+            org_id=row["org_id"],
+            timeout_s=REQUEST_TIMEOUT_SECONDS,
+            api_key_id=row.get("api_key_id"),
+        )
+        for index, response in zip(sent, responses, strict=True):
+            outcomes[index] = response
+    return outcomes
 
 
 class ScoreBatchRunner:
     """Claims and runs score batches on the control-plane lease holder."""
 
     def __init__(
-        self, *, send=_send_request, clock=time.time, capacity_wait: float | None = None
+        self,
+        *,
+        send=_send_request,
+        send_chunk=_send_chunk,
+        clock=time.time,
+        capacity_wait: float | None = None,
+        chunked: bool | None = None,
     ) -> None:
         self.owner = f"{os.getpid()}-{uuid.uuid4().hex[:12]}"
         self.send = send
+        self.send_chunk = send_chunk
+        self.chunked = chunked_enabled() if chunked is None else chunked
+        self.chunk_size = _chunk_size()
+        # Set once serving answers that it has no chunk route; later batches send one at a time.
+        self.chunks_unsupported = threading.Event()
         self.clock = clock
         # Environment settings are read once here: a process's environment cannot change while it
         # runs, so changing any of them means restarting the control plane.
