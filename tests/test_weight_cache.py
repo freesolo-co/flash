@@ -744,3 +744,66 @@ def test_assign_leaves_a_custom_volume_size_alone():
     out = runner._assign_weight_cache_volume(spec, info)
     assert out.gpu.network_volume == "my-org-cache"
     assert out.gpu.network_volume_gb == 100
+
+
+def _revisions_requested(monkeypatch, tmp_path, worker_context, *, staged, revision, mounted=True):
+    import huggingface_hub
+    import huggingface_hub.constants
+
+    import flash.engine.worker.io.artifacts as hf
+
+    mount = tmp_path / "weight-cache"
+    if mounted:
+        mount.mkdir(exist_ok=True)
+    monkeypatch.setenv("FLASH_WEIGHT_CACHE_DIR", str(mount / "hf-cache" / "hub"))
+    if staged is None:
+        monkeypatch.delenv("FLASH_WEIGHT_CACHE_COMMIT", raising=False)
+    else:
+        monkeypatch.setenv("FLASH_WEIGHT_CACHE_COMMIT", staged)
+    seen = []
+
+    def _fake_snapshot(repo_id, cache_dir=None, **kw):
+        seen.append(kw.get("revision"))
+        snap = os.path.join(cache_dir or str(tmp_path / "eph"), "snap")
+        os.makedirs(snap, exist_ok=True)
+        with open(os.path.join(snap, "model.safetensors"), "w") as f:
+            f.write("stub")
+        return snap
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", _fake_snapshot)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path / "eph" / "hub"))
+    monkeypatch.setattr(worker_heartbeat, "heartbeat", lambda *a, **k: None)
+    hf.prefetch_model("Qwen/Qwen3.5-9B", revision, context=worker_context)
+    return seen
+
+
+STAGED = "a" * 40
+
+
+def test_prefetch_resolves_the_host_staged_commit_not_a_moved_branch(
+    worker_context, tmp_path, monkeypatch
+):
+    """A read-only Spot entry holds one commit; a branch that moved after staging must not send the
+    worker downloading a newer commit into it."""
+    for revision in ("main", "v1.0", ""):
+        assert _revisions_requested(
+            monkeypatch, tmp_path, worker_context, staged=STAGED, revision=revision
+        ) == [STAGED]
+
+
+def test_prefetch_keeps_the_requested_revision_without_a_staged_commit(
+    worker_context, tmp_path, monkeypatch
+):
+    assert _revisions_requested(
+        monkeypatch, tmp_path, worker_context, staged=None, revision="main"
+    ) == ["main"]
+    # not a full sha (or no mounted cache): ignored, the requested revision stands.
+    assert _revisions_requested(
+        monkeypatch, tmp_path, worker_context, staged="main", revision="main"
+    ) == ["main"]
+
+
+def test_a_staged_commit_without_the_mount_is_ignored(worker_context, tmp_path, monkeypatch):
+    assert _revisions_requested(
+        monkeypatch, tmp_path, worker_context, staged=STAGED, revision="main", mounted=False
+    ) == ["main"]
