@@ -13,12 +13,15 @@ from vllm.v1.core.sched.scheduler import Scheduler
 
 from .cache_admission import cached_candidate
 from .cache_retention import CacheRetention
+from .grammar_stops import install_chat_end_grammar_stops
 
 
 class CacheAdmission:
     def __init__(self, *args, **kwargs):
         if version("vllm") != "0.23.0":
             raise RuntimeError("Flash cache scheduling requires the qualified vLLM 0.23.0 build")
+        # EngineCore is where vLLM compiles grammars; let them end at the chat end token.
+        install_chat_end_grammar_stops()
         super().__init__(*args, **kwargs)
         self._cache_head = None
         self._cache_bypasses = 0

@@ -710,7 +710,10 @@ class VllmLoraRuntime:
             # pass none rather than an empty list so vllm keeps its own default.
             stop=list(request.stop) or None,
             stop_token_ids=chat_stop_token_ids(
-                self.config.model, self._tokenizer, is_chat=request.messages is not None
+                self.config.model,
+                self._tokenizer,
+                is_chat=request.messages is not None,
+                constrained=structured.params is not None,
             ),
         )
 

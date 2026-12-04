@@ -999,6 +999,13 @@ def test_stream_requires_some_delta_to_report_prompt_tokens() -> None:
         ("model", {"prompt": "hello"}, None),
         ("Qwen/Qwen3.5-9B-Base", {"prompt": "hello"}, None),
         ("Qwen/Qwen3.5-9B-Base", {"messages": [{"role": "user", "content": "hi"}]}, [42]),
+        # a constrained raw prompt stops where its grammar can end (flash.serve.runtime.grammar_stops)
+        (
+            "Qwen/Qwen3.5-9B-Base",
+            {"prompt": "hello", "structured_outputs": {"regex": r"\d+"}},
+            [42],
+        ),
+        ("model", {"prompt": "hello", "structured_outputs": {"regex": r"\d+"}}, None),
     ],
 )
 def test_stop_sequences_reach_sampling_params_in_both_paths(

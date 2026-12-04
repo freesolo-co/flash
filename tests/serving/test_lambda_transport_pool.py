@@ -9,6 +9,7 @@ on the Lambda VM) and assert both pools return to zero connections in use.
 
 import asyncio
 import contextlib
+import itertools
 import random
 import socket
 
@@ -290,3 +291,57 @@ def test_cancelled_reap_still_closes_every_orphan():
     asyncio.run(scenario())
     assert pool._connections == []
     assert all(o.closed for o in orphans)
+
+
+@pytest.mark.anyio
+async def test_failed_lease_renewals_retry_at_a_bounded_rate(monkeypatch):
+    """A worker failing /lease fast is retried a retry delay apart, not in a tight loop.
+
+    Fails before the fix: after a fast WorkerError the loop skipped its sleep, so every running
+    generation hammered the recovering worker with renewals back to back.
+    """
+    from flash.serving.lambda_cloud import transport as transport_module
+
+    monkeypatch.setattr(transport_module, "LEASE_RENEW_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(transport_module, "LEASE_RENEW_RETRY_SECONDS", 0.05)
+    attempts = []
+
+    class FailingTransport(WorkerTransport):
+        def __init__(self):
+            pass
+
+        async def call(self, path, body=None):
+            attempts.append(asyncio.get_running_loop().time())
+            raise WorkerError("Lambda worker returned 503", 503)
+
+    renewal = asyncio.ensure_future(FailingTransport()._renew_lease("g-fail"))
+    await asyncio.sleep(0.5)
+    renewal.cancel()
+    await asyncio.gather(renewal, return_exceptions=True)
+    assert 3 <= len(attempts) <= 11
+    gaps = [later - earlier for earlier, later in itertools.pairwise(attempts)]
+    assert min(gaps) >= 0.04
+
+
+@pytest.mark.anyio
+async def test_successful_lease_renewals_keep_their_interval(monkeypatch):
+    from flash.serving.lambda_cloud import transport as transport_module
+
+    monkeypatch.setattr(transport_module, "LEASE_RENEW_INTERVAL_SECONDS", 0.1)
+    monkeypatch.setattr(transport_module, "LEASE_RENEW_RETRY_SECONDS", 0.01)
+    attempts = []
+
+    class RenewingTransport(WorkerTransport):
+        def __init__(self):
+            pass
+
+        async def call(self, path, body=None):
+            attempts.append(asyncio.get_running_loop().time())
+
+    renewal = asyncio.ensure_future(RenewingTransport()._renew_lease("g-ok"))
+    await asyncio.sleep(0.55)
+    renewal.cancel()
+    await asyncio.gather(renewal, return_exceptions=True)
+    gaps = [later - earlier for earlier, later in itertools.pairwise(attempts)]
+    assert 4 <= len(attempts) <= 6
+    assert min(gaps) >= 0.09

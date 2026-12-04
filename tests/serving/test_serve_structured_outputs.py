@@ -1064,3 +1064,17 @@ def test_base_chat_stops_at_turn_boundary_without_changing_raw_completion(
         sampling = _generate(eng, **payload)
     assert sampling.stop == ["END"]
     assert sampling.stop_token_ids == ([42] if chat else None)
+
+
+@pytest.mark.parametrize("chat", [False, True])
+def test_constrained_base_request_stops_where_its_grammar_can_end(
+    modal_app_module, monkeypatch, chat
+):
+    """serving lets a Base grammar end at im_end, so a raw prompt with a grammar stops there too."""
+    eng = _engine(modal_app_module, base_model="Qwen/Qwen3.5-9B-Base")
+    monkeypatch.setattr(eng.tokenizer, "convert_tokens_to_ids", lambda token: 42)
+    monkeypatch.setattr(eng.tokenizer, "unk_token_id", None, raising=False)
+    payload = {"messages": [{"role": "user", "content": "hi"}]} if chat else {"prompt": "hi"}
+    sampling = _generate(eng, structured_outputs={"regex": r"\d+"}, **payload)
+    assert sampling.structured_outputs.regex == r"\d+"
+    assert sampling.stop_token_ids == [42]
