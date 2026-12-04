@@ -183,6 +183,42 @@ Known limits:
 - The SFT per-step floor is bounded by a single 800-step run (~2 s/step total); long runs clamp to
   the cap.
 
+## Expected charge refit 2026-12-04
+
+The A/B baseline arms above ran the old training code. The shipped code (SFT and RL token budgets,
+rollout log-probs reused as `old_log_prob`) is faster, so the expected terms were refit on it:
+33 live runs on the dev plane running this branch (Qwen3.5-0.8B-Base, 4B, 9B-Base, Qwen3.8-27B,
+Qwen3.6-35B-A3B; SFT, GRPO and custom; Modal and Spot), plus the A/B arms that ran shipped flags.
+Only single-attempt runs are scored (a Spot replacement repeats setup the expected figure does not
+model). The cap is unchanged and still bounds every run.
+
+| term | before | refit | evidence |
+|---|---|---|---|
+| SFT first update | 85 s | 72 s | median of 10 runs, 60–101 s, no size or provider trend |
+| SFT per-step floor | 1.0 s | 0.49 s | 288-step 9B runs read 1.6–2.0× at 1.0 s once rows pack per forward |
+| MoE SFT compute | × 0.45 | × 0.38 | 35B-A3B realized 0.27 (A/B, ~23k tokens/step) and 0.53 (dev, ~2k); geometric mean |
+| GRPO step | 0.62 × capped step | 2.88 s + 0.223 s/active B + 0.159 s/completion + 0.216 × token work | log-prob reuse removed most of the cap's 0.466 s/completion floor, so one fraction could not fit 16–512 completions |
+| GRPO first update | cap's 60 s + 6 s/B | 90 s + 1.5 s/active B | measured 83–151 s |
+| Custom session | none (cap = `max_wall_seconds`) | 110 s + 1 s/B fixed; 5 s/step + 0.21 s/B above 9B (+ MoE step overhead) | 9 DPO sessions, 30 steps |
+
+Expected / metered seconds:
+
+| method | runs | before | after |
+|---|---|---|---|
+| SFT (dev) | 10 | median 1.29, mean abs error 38% | median 0.94, 13% (27B reads 0.80–0.88) |
+| SFT (A/B shipped flags) | 4 | — | 0.78–1.48 (35B-A3B at a 23k-token step is the high one) |
+| GRPO (dev) | 8 | median 1.38, 50% | median 0.94, 12% (leave-one-out 19%) |
+| GRPO (A/B shipped flags) | 5 | — | 0.72–1.00 |
+| Custom (dev) | 9 | cap alone 4.5–15× | median 0.97, 10% (35B-A3B 0.65) |
+
+`tests/test_cost_expected.py` (`BRANCH_MEASURED`, `CUSTOM_MEASURED`) replays every run above offline:
+each must land within ±40%, the median within ±10%.
+
+Not covered: L40S SFT (the planner no longer picks it for SFT); GRPO on 0.8B-Base and 4B Modal
+(those runs failed with ZeroLearningSignal); 35B-A3B GRPO on Spot (needs 183 GB); 35B custom on
+Modal (cancelled). The custom figure assumes a light controller with one `forward_backward` +
+`optim_step` per step; a heavier local script bills its own wait time.
+
 ## Re-running the calibration
 
 1. Collect `flash runs status --json` for completed runs.

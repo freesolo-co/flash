@@ -68,13 +68,266 @@ def _on_rented(config, gpu):
     return estimate_cost(config, allocation=rented)
 
 
-@pytest.mark.parametrize("case", MEASURED, ids=[case[0] for case in MEASURED])
-def test_expected_lands_within_half_of_the_metered_charge(case):
-    label, model, method, steps, gpu, tokens, billable_s, _ = case
-    est = _on_rented(_config(model, method, steps, tokens), gpu)
+Q08B, Q9B = "Qwen/Qwen3.5-0.8B-Base", "Qwen/Qwen3.5-9B-Base"
+_DEV_GRPO = {"seq_len": 768, "group_size": 8, "completion_len": 384, "lora_rank": 16}
+_DEV_SFT = {"seq_len": 1024, "train_tokens": 298_088, "lora_rank": 16}
+_AB_GRPO = {"seq_len": 1024, "completion_len": 384, "lora_rank": 32}
+
+# what the expected figure is fitted to: the shipped training code (sft and rl token budgets,
+# rollout log-probs reused as old_log_prob). first the single-attempt dev-plane runs of 2026-12-04
+# (short-answer logic env), then the 2026-12-03 A/B arms that ran shipped flags (sft_tok; rl_tok
+# alone or all four rl flags). label, model, method, steps, rented gpu, cards, provider, RunConfig
+# kwargs, metered billable seconds. docs/billing-calibration.md, "Expected charge refit 2026-12-04".
+BRANCH_MEASURED = [
+    ("dev-grpo-4b-spot", Q4, "grpo", 30, "H100", 1, "spot", dict(_DEV_GRPO, batch_size=4), 409.454),
+    (
+        "dev-grpo-9bb-modal-16",
+        Q9B,
+        "grpo",
+        30,
+        "RTX Pro 6000",
+        1,
+        "modal",
+        dict(_DEV_GRPO, batch_size=2),
+        390.624,
+    ),
+    (
+        "dev-grpo-9bb-modal-64",
+        Q9B,
+        "grpo",
+        30,
+        "RTX Pro 6000",
+        1,
+        "modal",
+        dict(_DEV_GRPO, batch_size=8),
+        522.983,
+    ),
+    (
+        "dev-grpo-9bb-spot-64",
+        Q9B,
+        "grpo",
+        30,
+        "H100",
+        1,
+        "spot",
+        dict(_DEV_GRPO, batch_size=8),
+        464.766,
+    ),
+    (
+        "dev-grpo-9bb-spot-16",
+        Q9B,
+        "grpo",
+        30,
+        "H100",
+        1,
+        "spot",
+        dict(_DEV_GRPO, batch_size=2),
+        369.010,
+    ),
+    (
+        "dev-grpo-35b-modal",
+        Q35,
+        "grpo",
+        30,
+        "H200",
+        2,
+        "modal",
+        dict(_DEV_GRPO, batch_size=4),
+        755.002,
+    ),
+    (
+        "dev-grpo-27b-modal",
+        Q27,
+        "grpo",
+        30,
+        "B200",
+        1,
+        "modal",
+        dict(_DEV_GRPO, batch_size=4),
+        672.187,
+    ),
+    (
+        "dev-grpo-27b-spot",
+        Q27,
+        "grpo",
+        30,
+        "B200",
+        1,
+        "spot",
+        dict(_DEV_GRPO, batch_size=4),
+        632.055,
+    ),
+    (
+        "dev-sft-08bb-modal",
+        Q08B,
+        "sft",
+        144,
+        "H100",
+        1,
+        "modal",
+        dict(_DEV_SFT, batch_size=8),
+        135.666,
+    ),
+    (
+        "dev-sft-08bb-spot",
+        Q08B,
+        "sft",
+        144,
+        "H200",
+        1,
+        "spot",
+        dict(_DEV_SFT, batch_size=8),
+        142.732,
+    ),
+    ("dev-sft-4b-modal", Q4, "sft", 144, "H100", 1, "modal", dict(_DEV_SFT, batch_size=8), 186.046),
+    (
+        "dev-sft-9bb-modal-72",
+        Q9B,
+        "sft",
+        72,
+        "H100",
+        1,
+        "modal",
+        dict(_DEV_SFT, batch_size=16),
+        199.298,
+    ),
+    (
+        "dev-sft-9bb-modal-288",
+        Q9B,
+        "sft",
+        288,
+        "H100",
+        1,
+        "modal",
+        dict(_DEV_SFT, batch_size=4),
+        236.848,
+    ),
+    (
+        "dev-sft-9bb-spot-72",
+        Q9B,
+        "sft",
+        72,
+        "H200",
+        1,
+        "spot",
+        dict(_DEV_SFT, batch_size=16),
+        164.693,
+    ),
+    (
+        "dev-sft-9bb-spot-288",
+        Q9B,
+        "sft",
+        288,
+        "H200",
+        1,
+        "spot",
+        dict(_DEV_SFT, batch_size=4),
+        187.324,
+    ),
+    (
+        "dev-sft-35b-modal",
+        Q35,
+        "sft",
+        144,
+        "H200",
+        1,
+        "modal",
+        dict(_DEV_SFT, batch_size=8),
+        278.229,
+    ),
+    (
+        "dev-sft-27b-modal",
+        Q27,
+        "sft",
+        144,
+        "H100",
+        1,
+        "modal",
+        dict(_DEV_SFT, batch_size=8),
+        327.253,
+    ),
+    ("dev-sft-27b-spot", Q27, "sft", 144, "H200", 1, "spot", dict(_DEV_SFT, batch_size=8), 285.880),
+    (
+        "ab-sft9-tok4",
+        Q9,
+        "sft",
+        40,
+        "H100",
+        1,
+        "modal",
+        {"seq_len": 1024, "batch_size": 32, "train_tokens": 906_341, "lora_rank": 32},
+        235.859,
+    ),
+    (
+        "ab-sft9-tok4-r2",
+        Q9,
+        "sft",
+        40,
+        "H100",
+        1,
+        "modal",
+        {"seq_len": 1024, "batch_size": 32, "train_tokens": 906_341, "lora_rank": 32},
+        224.002,
+    ),
+    (
+        "ab-sft4-tok4",
+        Q4,
+        "sft",
+        40,
+        "H100",
+        1,
+        "modal",
+        {"seq_len": 1024, "batch_size": 32, "train_tokens": 827_314, "lora_rank": 32},
+        189.988,
+    ),
+    (
+        "ab-sft35-tok4",
+        Q35,
+        "sft",
+        15,
+        "H200",
+        1,
+        "modal",
+        {"seq_len": 1024, "batch_size": 32, "train_tokens": 340_175, "lora_rank": 32},
+        158.97,
+    ),
+    ("ab-grpo9-tok4", Q9, "grpo", 15, "H100", 1, "modal", _AB_GRPO, 2214.853),
+    ("ab-grpo9-all", Q9, "grpo", 15, "H100", 1, "modal", _AB_GRPO, 1791.811),
+    ("ab-grpo4-tok4", Q4, "grpo", 15, "H100", 1, "modal", _AB_GRPO, 1584.519),
+    ("ab-grpo4-all", Q4, "grpo", 15, "H100", 1, "modal", _AB_GRPO, 1483.194),
+    ("ab-grpo27-all", Q27, "grpo", 10, "B200", 1, "modal", _AB_GRPO, 1466.287),
+]
+
+
+def _branch_estimate(case):
+    _, model, method, steps, gpu, cards, provider, kwargs, _ = case
+    rented = SimpleNamespace(
+        gpu=gpu, provider=provider, gpu_count=cards, hourly_usd=1.0, min_vram_gb=0
+    )
+    return estimate_cost(RunConfig(model, method, steps, **kwargs), allocation=rented)
+
+
+@pytest.mark.parametrize("case", BRANCH_MEASURED, ids=[case[0] for case in BRANCH_MEASURED])
+def test_expected_lands_within_forty_percent_of_the_metered_charge(case):
+    est = _branch_estimate(case)
     assert est.expected_train_seconds is not None
-    ratio = est.expected_train_seconds / billable_s
-    assert 0.5 <= ratio <= 1.5, f"{label}: expected/actual {ratio:.2f}"
+    ratio = est.expected_train_seconds / case[-1]
+    assert 0.6 <= ratio <= 1.4, f"{case[0]}: expected/actual {ratio:.2f}"
+
+
+def test_expected_is_centred_on_the_metered_charge():
+    import statistics
+
+    ratios = [_branch_estimate(c).expected_train_seconds / c[-1] for c in BRANCH_MEASURED]
+    assert 0.9 <= statistics.median(ratios) <= 1.1
+    assert statistics.mean(abs(r - 1) for r in ratios) < 0.2
+
+
+@pytest.mark.parametrize("case", BRANCH_MEASURED, ids=[case[0] for case in BRANCH_MEASURED])
+def test_cap_bounds_the_shipped_code_metered_charge(case):
+    est = _branch_estimate(case)
+    assert est.train_seconds >= case[-1], f"{case[0]}: cap {est.train_seconds:.0f}s"
+    assert est.expected_train_seconds <= est.train_seconds
 
 
 @pytest.mark.parametrize("case", MEASURED, ids=[case[0] for case in MEASURED])
@@ -115,14 +368,14 @@ def test_short_answer_grpo_stays_capped_and_is_overestimated():
 
     Its steps ran 64 s where the identical-looking A/B config ran 169 s on a faster card: the
     completions were far below the cap. A fitted completion fraction cannot see that, so expected
-    still reads ~3.5x high here -- this pins the known limit rather than hiding it.
+    still reads high here -- this pins the known limit rather than hiding it.
     """
     config = RunConfig(Q9, "grpo", 12, completion_len=384, seq_len=1024, lora_rank=32)
     est = _on_rented(config, "RTX Pro 6000")
     billable_s = 864.624
     assert est.train_seconds >= billable_s
     assert est.expected_train_seconds < 0.7 * est.train_seconds
-    assert est.expected_train_seconds > 1.5 * billable_s
+    assert est.expected_train_seconds > 1.2 * billable_s
 
 
 def test_spot_expected_uses_the_planned_class_tariff_not_the_costliest():
@@ -137,11 +390,64 @@ def test_spot_expected_uses_the_planned_class_tariff_not_the_costliest():
     assert est.total_usd >= 0.2415
 
 
-def test_grpo_expected_scales_only_token_work():
+def test_grpo_expected_step_drops_the_caps_per_completion_floor():
     config = RunConfig(Q9, "grpo", 10, completion_len=384, seq_len=1024)
     capped = A.sharded_step_seconds(config, "H100", 1)
     expected = E._expected_rollout_step_seconds(config, "H100", 1)
-    assert capped * E.GRPO_EXPECTED_COMPLETION_FRACTION < expected < capped
+    n = config.normalized()
+    floor = A.step_floor_seconds("H100", n.batch_size * n.group_size)
+    assert E.GRPO_EXPECTED_COMPLETION_FRACTION * (capped - floor) < expected < capped
+
+
+def test_grpo_expected_step_never_exceeds_the_capped_step():
+    for completion_len in (8, 64, 384, 4096):
+        config = RunConfig(Q27, "grpo", 10, completion_len=completion_len, seq_len=1024)
+        capped = A.sharded_step_seconds(config, "B200", 1)
+        assert E._expected_rollout_step_seconds(config, "B200", 1) <= capped
+
+
+# custom DPO sessions on the dev plane, 2026-12-04 (30 steps): model, metered session seconds.
+CUSTOM_MEASURED = [
+    (Q08B, 311.0),
+    (Q08B, 237.0),
+    (Q4, 246.0),
+    (Q4, 272.0),
+    (Q9B, 305.0),
+    (Q9B, 272.0),
+    (Q35, 801.0),
+    (Q27, 411.0),
+    (Q27, 452.0),
+]
+
+
+def test_custom_expected_session_tracks_measured_sessions():
+    import statistics
+
+    ratios = [E.expected_custom_session_seconds(m, 30) / s for m, s in CUSTOM_MEASURED]
+    assert all(0.6 <= r <= 1.4 for r in ratios), ratios
+    assert 0.9 <= statistics.median(ratios) <= 1.1
+
+
+def test_custom_estimate_carries_expected_clamped_to_the_cap():
+    from flash.custom import billing
+
+    spec = SimpleNamespace(
+        model=Q9B,
+        model_revision="",
+        custom={"max_wall_seconds": 3600},
+        train=SimpleNamespace(max_steps=30),
+    )
+    rented = SimpleNamespace(
+        gpu="H100", provider="modal", gpu_count=1, hourly_usd=4.0, min_vram_gb=0
+    )
+    est = billing.estimate(spec, allocation=rented)
+    assert est.total_usd == pytest.approx(4.0)
+    assert 0 < est.expected_usd < est.total_usd
+    assert est.expected_train_seconds == pytest.approx(E.expected_custom_session_seconds(Q9B, 30))
+    spec.train.max_steps = 100_000
+    est = billing.estimate(spec, allocation=rented)
+    assert est.expected_train_seconds == 3600
+    assert est.expected_usd == pytest.approx(est.total_usd)
 
 
 def test_sft_expected_uses_measured_first_update():

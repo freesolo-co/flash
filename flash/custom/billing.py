@@ -27,7 +27,19 @@ def estimate(spec, *, allocation=None):
         disk_gb=spec.gpu.disk_gb,
         max_wall_seconds=spec.custom["max_wall_seconds"],
     )
+    from flash.cost.expected import expected_custom_session_seconds, expected_hourly_usd
+
     seconds = spec.custom["max_wall_seconds"]
+    total_usd = seconds * rented.hourly_usd * rented.gpu_count / 3600
+    # a display-only typical session beside the cap, clamped to it; billing stays measured session.
+    expected_seconds = min(
+        float(seconds),
+        expected_custom_session_seconds(spec.model, spec.train.max_steps, spec.model_revision),
+    )
+    expected_hourly = expected_hourly_usd(
+        rented.gpu, rented.provider, rented.hourly_usd, allocated=allocation is not None
+    )
+    expected_usd = min(total_usd, expected_seconds * expected_hourly * rented.gpu_count / 3600)
     return CostEstimate(
         model_id=spec.model,
         method="custom",
@@ -43,7 +55,9 @@ def estimate(spec, *, allocation=None):
         train_seconds=seconds,
         wall_clock_seconds=seconds,
         wall_capped=True,
-        total_usd=seconds * rented.hourly_usd * rented.gpu_count / 3600,
+        total_usd=total_usd,
+        expected_usd=expected_usd,
+        expected_train_seconds=expected_seconds,
         notes=(
             "Upper bound for a dedicated custom session, including time waiting for the local script.",
         ),
