@@ -43,9 +43,21 @@ def _assign_weight_cache_volume(spec: JobSpec, info: ModelInfo | None = None) ->
     mount holds nothing private. A pre-set non-shared volume is always honored as-is, and an
     oversized model still fails ``_fits_weight_cache``.
     """
+    import os
+
     existing = getattr(spec.gpu, "network_volume", None)
     if existing and existing != WEIGHT_CACHE_VOLUME_NAME:
         return spec
+    ab_volume = os.environ.get("FLASH_AB_WEIGHT_VOLUME", "").strip()
+    if ab_volume and not existing:
+        # A/B only: a fresh, run-chosen cache volume to measure cold-cache startup.
+        d = spec.to_internal_dict()
+        d["gpu"] = {
+            **d["gpu"],
+            "network_volume": ab_volume,
+            "network_volume_gb": WEIGHT_CACHE_VOLUME_GB,
+        }
+        return JobSpec.from_dict(d)
     attach = info is None or _fits_weight_cache(info)
     pinned = existing == WEIGHT_CACHE_VOLUME_NAME
     # an already-pinned spec is only correct if it also carries the current managed size. a stale or
