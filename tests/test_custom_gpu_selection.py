@@ -161,6 +161,37 @@ def test_catalog_custom_runs_choose_cheapest_fitting_single_card(model, rank, co
             assert allocator.allocate(model, "custom", train=spec.train, **one_card).gpu == gpu.name
 
 
+def test_auto_sized_custom_run_keeps_one_card_over_a_cheaper_pair(monkeypatch):
+    """2x L4 lists under 1x L40S per hour; an auto-sized custom run that fits one L40S takes it."""
+    from flash.engine.plan import vram
+    from flash.providers.modal.pricing import hourly_rate
+    from flash.providers.modal.provider import ModalProvider
+
+    model = "Qwen/Qwen3.5-9B-Base"
+    monkeypatch.setattr(allocator, "available_providers", lambda: ("modal",))
+    monkeypatch.setattr(allocator, "get_provider", lambda _: ModalProvider())
+    info = MODELS[model]
+    monkeypatch.setattr(
+        vram,
+        "fetch_hf_model_geometry",
+        lambda *args, **kwargs: (
+            info.params_b,
+            info.vocab_size,
+            info.hidden_size,
+            info.num_layers,
+            info.num_attention_heads,
+        ),
+    )
+    spec = custom_spec(model, rank=32, context=512)
+    need = allocator.required_vram_gb(model, "custom", train=spec.train)
+    assert GPU_INFO["L4"].vram_gb < need <= GPU_INFO["L40S"].vram_gb
+    assert 2 * hourly_rate("L4") < hourly_rate("L40S")
+    result = allocator.allocate(model, "custom", train=spec.train)
+    assert (result.gpu, result.gpu_count) == ("L40S", 1)
+    assert all(c.gpu_count == 1 for c in result.candidates)
+    assert provisional_gpu(model, "custom", train=spec.train) == "L40S"
+
+
 def test_custom_sizing_defaults_match_parsed_worker_defaults():
     spec = spec_from_dict(
         {
