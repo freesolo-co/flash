@@ -639,12 +639,177 @@ def test_runner_reads_its_environment_settings_once_at_start(monkeypatch):
     monkeypatch.setenv(score_batches.CAPACITY_WAIT_ENV, "5")
     assert runner.max_active == 7
     assert runner.capacity_wait == 90.0
+    long_units = score_batches.SHORT_ITEMS_PER_SLOT
     for _ in range(11):
-        assert runner.inflight.acquire(blocking=False)
-    assert not runner.inflight.acquire(blocking=False)
+        assert runner.inflight.acquire(long_units, blocking=False)
+    assert not runner.inflight.acquire(1, blocking=False)
+
+
+def _req(max_tokens=None, **extra):
+    request = {"messages": [{"role": "user", "content": "q"}], **extra}
+    if max_tokens is not None:
+        request["max_tokens"] = max_tokens
+    return request
 
 
 def test_inflight_default_is_48_per_reserved_9b_base_worker():
     from flash.serving.lambda_cloud import reserved
 
     assert score_batches.DEFAULT_MAX_INFLIGHT == 48 * reserved.SLOT_COUNT
+
+
+@pytest.mark.parametrize(
+    ("request_", "short"),
+    [
+        (_req(1), True),
+        (_req(16), True),
+        (_req(17), False),
+        (_req(), False),
+        (_req(max_completion_tokens=4), True),
+        (_req(4, max_completion_tokens=64), True),
+        (_req(4, n=4), True),
+        (_req(4, n=5), False),
+        ({"messages": [{"role": "user", "content": "x" * 40_000}], "max_tokens": 1}, False),
+        # tool declarations are rendered into the prompt, so a large catalog makes it long
+        (
+            _req(
+                1,
+                tools=[
+                    {
+                        "type": "function",
+                        "function": {"name": "f", "description": "d" * 40_000},
+                    }
+                ],
+            ),
+            False,
+        ),
+        (_req(1, tools=[{"type": "function", "function": {"name": "f"}}]), True),
+        # a tiny encoded image can decode to millions of pixels, so any image makes a request long
+        (
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "q"},
+                            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}},
+                        ],
+                    }
+                ],
+                "max_tokens": 1,
+            },
+            False,
+        ),
+        (
+            _req(1, response_format={"type": "json_schema", "json_schema": {"x": "s" * 40_000}}),
+            False,
+        ),
+    ],
+)
+def test_short_requests_are_few_tokens_from_a_small_prompt(request_, short):
+    assert score_batches.is_short_request(request_) is short
+    expected = 1 if short else score_batches.SHORT_ITEMS_PER_SLOT
+    assert score_batches.request_units(request_) == expected
+
+
+def test_weighted_semaphore_counts_units_and_clamps_oversized_weights():
+    sem = score_batches.WeightedSemaphore(8)
+    assert sem.acquire(8, blocking=False)
+    assert not sem.acquire(1, blocking=False)
+    sem.release(8)
+    for _ in range(8):
+        assert sem.acquire(1, blocking=False)
+    assert not sem.acquire(1, blocking=False)
+    for _ in range(8):
+        sem.release(1)
+    assert sem.acquire(100, blocking=False)  # clamped to the capacity, never stuck forever
+    sem.release(100)
+    with pytest.raises(ValueError, match="too many"):
+        sem.release(1)
+    assert sem.available == 8
+
+
+def test_weighted_semaphore_serves_a_heavy_waiter_before_later_light_ones():
+    sem = score_batches.WeightedSemaphore(8)
+    assert sem.acquire(4, blocking=False)
+    order: list[str] = []
+    heavy_waiting = threading.Event()
+
+    def heavy():
+        heavy_waiting.set()
+        sem.acquire(8)
+        order.append("heavy")
+        sem.release(8)
+
+    thread = threading.Thread(target=heavy)
+    thread.start()
+    heavy_waiting.wait(2)
+    deadline = time.monotonic() + 2
+    while not sem._queue and time.monotonic() < deadline:
+        time.sleep(0.01)
+    # Four units are free, but the heavy waiter is ahead: a light request must queue behind it.
+    assert not sem.acquire(1, blocking=False)
+    assert not sem.acquire(1, timeout=0.05)
+    sem.release(4)
+    thread.join(2)
+    assert order == ["heavy"]
+    assert sem.acquire(1, blocking=False)
+
+
+def test_short_requests_run_eight_to_a_slot_and_long_ones_one(monkeypatch):
+    peak = {"short": 0, "long": 0}
+    live = {"short": 0, "long": 0}
+    lock = threading.Lock()
+    gate = threading.Event()
+
+    def send(row, key, request):
+        kind = "short" if request["max_tokens"] == 1 else "long"
+        with lock:
+            live[kind] += 1
+            peak[kind] = max(peak[kind], live[kind])
+        gate.wait(0.05)
+        with lock:
+            live[kind] -= 1
+        return _ok(request)
+
+    short = _body(40, concurrency=2)
+    for request in short["requests"]:
+        request["max_tokens"] = 1
+    long = _body(12, concurrency=2)
+    for request in long["requests"]:
+        request["max_tokens"] = 4096
+    monkeypatch.setenv(score_batches.MAX_INFLIGHT_ENV, "64")
+    runner = score_batches.ScoreBatchRunner(send=send)
+    short_id = _submit(short)["batch_id"]
+    long_id = _submit(long)["batch_id"]
+    _drain(runner)
+    assert _result(short_id)["state"] == "done"
+    assert _result(long_id)["state"] == "done"
+    # concurrency=2 slots: up to 16 short requests at once, but never more than 2 long ones.
+    assert 2 < peak["short"] <= 16
+    assert peak["long"] <= 2
+
+
+def test_long_requests_never_exceed_the_plane_wide_slot_budget(monkeypatch):
+    live, peak, lock = [0], [0], threading.Lock()
+
+    def send(row, key, request):
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        time.sleep(0.02)
+        with lock:
+            live[0] -= 1
+        return _ok(request)
+
+    monkeypatch.setenv(score_batches.MAX_INFLIGHT_ENV, "3")
+    runner = score_batches.ScoreBatchRunner(send=send)
+    ids = []
+    for _ in range(3):
+        body = _body(6, concurrency=4)
+        for request in body["requests"]:
+            request["max_tokens"] = 2048
+        ids.append(_submit(body)["batch_id"])
+    _drain(runner)
+    assert all(_result(batch_id)["state"] == "done" for batch_id in ids)
+    assert peak[0] <= 3
