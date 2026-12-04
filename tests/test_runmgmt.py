@@ -979,6 +979,91 @@ def test_spot_capacity_refusal_requeues_until_capacity_frees(monkeypatch, tmp_pa
     assert pauses == [execution.SPOT_CAPACITY_REQUEUE_SECONDS] * 2
 
 
+def test_modal_quota_refusal_requeues_until_quota_frees(monkeypatch, tmp_path):
+    # Modal's workspace GPU quota refused creates (ResourceExhaustedError) and the run ended as
+    # unreconciled_create (2026-12-03, 4 of 31 submissions). It must wait and requeue instead.
+    import io
+
+    import flash.providers.core.allocator as allocator
+    import flash.runner.supervise.execution as execution
+    from flash.core.spec import GpuSpec, JobSpec, TrainSpec
+    from flash.providers.core import registry as providers
+    from flash.providers.core.base import (
+        Allocation,
+        Candidate,
+        CapacityUnavailableError,
+        PollResult,
+    )
+    from flash.runner.supervise import lifecycle
+    from tests._helpers.profile import attach_sft_profile, stub_revision_geometry
+
+    monkeypatch.setattr(runner_state, "RUNS_DIR", str(tmp_path / "runs"))
+    stub_revision_geometry(monkeypatch)
+    spec = attach_sft_profile(
+        JobSpec(
+            run_id="modal-quota-requeue",
+            model="Qwen/Qwen3.5-9B",
+            algorithm="sft",
+            train=TrainSpec(max_examples=1),
+            gpu=GpuSpec(type="", max_retries=0),
+        )
+    )
+    runner_state._save_status(
+        runner_state.RunStatus(run_id=spec.run_id, state="running", spec=spec.to_dict()),
+        _next_attempt=0,
+    )
+    h100 = Candidate("modal", "H100", 1.0, 80)
+    monkeypatch.setattr(
+        allocator,
+        "allocate",
+        lambda *args, **kwargs: Allocation(
+            provider="modal", gpu="H100", hourly_usd=1.0, min_vram_gb=80, candidates=(h100,)
+        ),
+    )
+    pauses = []
+    monkeypatch.setattr(execution, "pause", pauses.append)
+    monkeypatch.setattr(lifecycle.time, "sleep", lambda *_args: None)
+
+    class ModalProvider:
+        supports_weight_cache = False
+
+        def __init__(self):
+            self.attempts = []
+
+        def submit_attempt(self, _spec, *, on_handle, attempt, **_kwargs):
+            self.attempts.append(attempt)
+            if attempt < 2:
+                raise CapacityUnavailableError(
+                    "Modal GPU quota exhausted", cause="ResourceExhaustedError"
+                )
+            on_handle(
+                _modal_remote(
+                    instance_id=f"endpoint-{attempt}",
+                    job_id=f"job-{attempt}",
+                    attempt=attempt,
+                    started_ts=float(attempt + 1),
+                )
+            )
+            return PollResult(True, metrics={"wall_seconds": 1.0})
+
+        def cancel(self, _handle):
+            return None
+
+        def destroy(self, _handle):
+            return None
+
+    provider = ModalProvider()
+    monkeypatch.setattr(providers, "get_provider", lambda _name: provider)
+
+    log = io.StringIO()
+    metrics = lifecycle._run_attempts_supervised(spec, log, source_snapshot=_SOURCE_SNAPSHOT)
+
+    assert metrics["wall_seconds"] == 1.0
+    assert provider.attempts == [0, 1, 2]
+    assert "Modal GPU quota is full" in log.getvalue()
+    assert pauses == [execution.SPOT_CAPACITY_REQUEUE_SECONDS] * 2
+
+
 def test_attempt_is_consumed_when_provider_fails_before_handle_persistence(monkeypatch, tmp_path):
     import io
 
@@ -2546,7 +2631,8 @@ def test_attach_failure_restores_floor_and_skips_equal_cross_provider_candidates
         supports_weight_cache = False
 
         def poll_attempt(self, *_args, **_kwargs):
-            return PollResult(False, failure="stalled", detail="worker stopped")
+            # a stall now retries the same shape; poll_error still raises the usable-VRAM floor.
+            return PollResult(False, failure="poll_error", detail="worker stopped")
 
         def cancel(self, _handle):
             return None
@@ -2774,7 +2860,8 @@ def test_attach_does_not_reset_a_consumed_infrastructure_budget(monkeypatch, tmp
 
     class Provider:
         def poll_attempt(self, *_args, **_kwargs):
-            return PollResult(False, failure="stalled", detail="worker stopped")
+            # a stall now retries the same shape; poll_error still raises the usable-VRAM floor.
+            return PollResult(False, failure="poll_error", detail="worker stopped")
 
         def cancel(self, _handle):
             return None

@@ -9,7 +9,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from flash.providers.core.base import UnreconciledCreateError, get_gpu_info
+from flash.providers.core.base import (
+    CapacityUnavailableError,
+    UnreconciledCreateError,
+    get_gpu_info,
+)
 from flash.providers.modal.auth import credentials
 from flash.providers.modal.pricing import CPU_PER_GPU, MEMORY_MIB_PER_GPU
 
@@ -60,7 +64,7 @@ def call(operation, *, deadline_at=None, timeout=API_TIMEOUT_SECONDS):
         # the same loop, without nesting asyncio.run or leaking an unawaited task.
         with ThreadPoolExecutor(max_workers=1) as executor:
             return executor.submit(lambda: asyncio.run(bounded())).result()
-    except (UnreconciledCreateError, ModalApiError):
+    except (UnreconciledCreateError, CapacityUnavailableError, ModalApiError):
         raise
     except Exception:
         raise ModalApiError("Modal operation failed or timed out") from None
@@ -164,8 +168,16 @@ def create(*, name, payload, image_reference, gpu, gpu_count, capsule, deadline_
                     )
                     if await sandbox.get_tags.aio() == identity:
                         return sandbox.object_id
-                except Exception:
-                    pass
+                    found = True
+                except Exception as lookup_error:
+                    found = not isinstance(lookup_error, modal.exception.NotFoundError)
+                if not found and isinstance(error, modal.exception.ResourceExhaustedError):
+                    # the workspace's GPU quota refused the create and no sandbox exists under
+                    # this attempt's name: a definitive refusal, so the run requeues instead of
+                    # failing (4 of 31 submissions failed this way under load, 2026-12-03).
+                    raise CapacityUnavailableError(
+                        "Modal GPU quota exhausted", cause=type(error).__name__
+                    ) from None
                 raise UnreconciledCreateError(
                     "Modal sandbox creation could not be reconciled", cause=type(error).__name__
                 ) from None
