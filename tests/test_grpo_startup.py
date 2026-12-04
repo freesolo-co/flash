@@ -1,4 +1,4 @@
-"""GRPO startup: sub-phase timing, the cuda-graph capture ladder, and the opt-in compile cache."""
+"""GRPO startup: sub-phase timing and the cuda-graph capture ladder."""
 
 from __future__ import annotations
 
@@ -416,72 +416,3 @@ def test_build_verl_overrides_pins_the_capture_ladder_to_the_rollout_batch():
     assert "actor_rollout_ref.rollout.cudagraph_capture_sizes=[1,2,4,8,16,24,32]" in o
     # a bare override: rollout.yaml declares the key (as null).
     assert not any(item.startswith("+actor_rollout_ref.rollout.cudagraph") for item in o)
-
-
-# ---------------------------------------------------------------- compile cache
-
-
-def _compile_cache():
-    from flash.engine.worker.train.core.child import compile_cache
-
-    return compile_cache
-
-
-VERSIONS = {"vllm": "0.19.1", "torch": "2.10.0", "triton": "3.6.0"}
-
-
-def test_compile_cache_is_keyed_and_off_unless_a_private_root_is_mounted(tmp_path):
-    cache = _compile_cache()
-    env = {"FLASH_CHECKPOINT_MODEL_ID": "Qwen/Qwen3-8B"}
-    assert cache.configure_compile_cache(env, gpu="H100-sm90", versions=VERSIONS) is None
-    assert "VLLM_CACHE_ROOT" not in env
-    env[cache.COMPILE_CACHE_ROOT_ENV] = str(tmp_path / "missing")
-    assert cache.configure_compile_cache(env, gpu="H100-sm90", versions=VERSIONS) is None
-    env[cache.COMPILE_CACHE_ROOT_ENV] = str(tmp_path)
-    path = cache.configure_compile_cache(env, gpu="NVIDIA H100 80GB HBM3-sm90", versions=VERSIONS)
-    assert env["VLLM_CACHE_ROOT"] == path
-    assert path.startswith(str(tmp_path / "vllm" / "Qwen-Qwen3-8B--NVIDIA-H100-80GB-HBM3-sm90--"))
-    assert (tmp_path / "vllm").is_dir()
-    # triton and inductor stay on the image-baked kernel cache.
-    assert "TRITON_CACHE_DIR" not in env
-    assert "TORCHINDUCTOR_CACHE_DIR" not in env
-
-
-def test_compile_cache_key_separates_every_incompatible_dimension():
-    cache = _compile_cache()
-    base = {"model": "m", "revision": "r", "gpu": "H100-sm90", "versions": VERSIONS}
-    keys = {cache.compile_cache_key(**base)}
-    for change in (
-        {"model": "m2"},
-        {"revision": "r2"},
-        {"gpu": "B200-sm100"},
-        {"versions": {**VERSIONS, "vllm": "0.20.0"}},
-        {"versions": {**VERSIONS, "torch": "2.11.0"}},
-        {"versions": {**VERSIONS, "triton": None}},
-    ):
-        keys.add(cache.compile_cache_key(**{**base, **change}))
-    assert len(keys) == 7
-    assert cache.compile_cache_key(**base) == cache.compile_cache_key(**base)
-
-
-def test_compile_cache_falls_back_when_the_gpu_is_unknown_or_setup_fails(tmp_path, monkeypatch):
-    cache = _compile_cache()
-    env = {cache.COMPILE_CACHE_ROOT_ENV: str(tmp_path), "FLASH_CHECKPOINT_MODEL_ID": "m"}
-    monkeypatch.setattr(cache, "_gpu_identity", lambda: None)
-    assert cache.configure_compile_cache(env, versions=VERSIONS) is None
-
-    def boom(*args, **kwargs):
-        raise OSError("read-only volume")
-
-    monkeypatch.setattr(cache.os, "makedirs", boom)
-    assert cache.configure_compile_cache(env, gpu="H100-sm90", versions=VERSIONS) is None
-    assert "VLLM_CACHE_ROOT" not in env
-
-
-def test_compile_cache_root_reaches_the_verl_child_but_nothing_sets_it_on_shared_volumes():
-    from flash.engine.worker.train.entry.sft_train import _CHILD_ENV_EXACT
-    from flash.providers._lifecycle.net.worker import weight_cache_env
-
-    assert "FLASH_COMPILE_CACHE_ROOT" in _CHILD_ENV_EXACT
-    assert "FLASH_COMPILE_CACHE_ROOT" not in weight_cache_env()
-    assert "VLLM_CACHE_ROOT" not in weight_cache_env()

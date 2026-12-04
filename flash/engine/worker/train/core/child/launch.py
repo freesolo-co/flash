@@ -78,10 +78,6 @@ def run(algorithm, argv=None):
     config = configure(options, overrides)
     if algorithm == "sft":
         return run_sft(config, options)
-    from flash.engine.worker.train.core.child.compile_cache import configure_compile_cache
-
-    # before ray.init, so the raylet and every vLLM worker inherit VLLM_CACHE_ROOT.
-    configure_compile_cache()
     if algorithm == "grpo":
         from flash.engine.worker.train.rl.child.metrics import stream_metrics
 

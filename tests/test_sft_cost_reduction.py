@@ -142,16 +142,11 @@ def test_cpu_stage_cannot_adopt_another_identity(warmer):
 
 
 @pytest.mark.parametrize(
-    "changes", [{"algorithm": "custom"}, {"model_revision": "main"}, {"model": "org/private"}]
+    "changes", [{"algorithm": "grpo"}, {"model_revision": "main"}, {"model": "org/private"}]
 )
-def test_only_pinned_catalog_sft_and_grpo_are_staged(warmer, changes):
+def test_only_pinned_catalog_sft_is_staged(warmer, changes):
     assert prepare(**changes) == {}
     assert not warmer.creates
-
-
-def test_grpo_base_weights_are_staged_on_cpu(warmer):
-    assert prepare(algorithm="grpo")["sandbox_id"] == "sb-weights"
-    assert len(warmer.creates) == 1
 
 
 def test_bad_prefetch_meter_is_rejected():
