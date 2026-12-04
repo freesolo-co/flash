@@ -84,6 +84,17 @@ def _cheapest_allocation(
     )
 
 
+def single_card_when_one_fits(candidates: list) -> list:
+    """An auto-sized custom session's candidates: only one-card shapes whenever any one card fits.
+
+    Layer-sharding a custom session is for models no single card holds, not a few cents an hour
+    (2x L4 lists ~1% under 1x L40S). This also keeps ``allocate`` on the one-card class that
+    ``provisional_gpu`` previews for an auto-sized custom run.
+    """
+    single = [c for c in candidates if c.gpu_count == 1]
+    return single or candidates
+
+
 def allocation_summary(a: Allocation) -> str:
     shape = f"{a.gpu_count}x {a.gpu}" if a.gpu_count > 1 else a.gpu
     total = a.gpu_count * a.hourly_usd

@@ -9,6 +9,8 @@ import pytest
 from flash.serving.app.inference_provider import lambda_models, policy_for
 from flash.serving.lambda_cloud.config import NoCapacityError
 from flash.serving.lambda_cloud.pool_capacity import (
+    DEMAND_WINDOW_SECONDS,
+    SUSTAINED_DEMAND_SECONDS,
     BackgroundRefresh,
     SharedCapacity,
     sequence_capacity,
@@ -167,9 +169,7 @@ async def test_unconfirmed_lambda_allocations_reserve_budget_until_cleanup():
         await control.before_launch(MODEL, REVISION, allocated=4)
 
 
-@pytest.mark.anyio
-async def test_short_requests_boot_lambda_for_zero_floor_models_then_return_to_zero():
-    model = "Qwen/Qwen3.5-4B"
+def zero_floor(model):
     control, primary, fallback = controller()
     now = [1000]
     state = {"active_revision": REVISION, model: {"modal_slots": 2}}
@@ -182,24 +182,67 @@ async def test_short_requests_boot_lambda_for_zero_floor_models_then_return_to_z
 
     control.state = SimpleNamespace(get=get, put=put)
     control.clock = lambda: now[0]
+    return control, primary, fallback, now
+
+
+@pytest.mark.anyio
+async def test_one_off_requests_stay_on_modal_and_never_launch_lambda():
+    model = "Qwen/Qwen3.5-4B"
+    control, primary, _, now = zero_floor(model)
     await control.reconcile_model(model)
     assert primary.update_autoscaler.aio.await_args.kwargs["min_containers"] == 0
     assert await control.choose(model) == "modal"
-    # The request finishes before the next sample; remembered demand still
-    # starts Lambda, instead of leaving all short requests on Modal forever.
+    # The request finished before the minute sample: still remembered as recent demand, but a
+    # single request is served by the Modal fallback instead of buying an hour-billed Lambda VM.
     now[0] += 60
+    await control.reconcile_model(model)
+    assert primary.update_autoscaler.aio.await_args.kwargs["min_containers"] == 0
+    with pytest.raises(NoCapacityError, match="idle"):
+        await control.before_launch(model, REVISION, allocated=0)
+
+
+@pytest.mark.anyio
+async def test_sustained_short_requests_boot_lambda_then_return_to_zero():
+    model = "Qwen/Qwen3.5-4B"
+    control, primary, fallback, now = zero_floor(model)
+    assert await control.choose(model) == "modal"
+    # Requests keep arriving inside the demand window until the streak is sustained.
+    for _ in range(SUSTAINED_DEMAND_SECONDS // 60):
+        now[0] += 60
+        assert await control.choose(model) == "modal"
     await control.reconcile_model(model)
     assert primary.update_autoscaler.aio.await_args.kwargs["min_containers"] == 1
     control.fleet.ready_count.return_value = 1
     control.fleet.allocated_count.return_value = 1
     assert await control.choose(model) == "lambda"
-    now[0] += 121
+    now[0] += DEMAND_WINDOW_SECONDS + 1
     await control.reconcile_model(model)
     assert primary.update_autoscaler.aio.await_args.kwargs["min_containers"] == 0
     assert fallback.update_autoscaler.aio.await_args.kwargs["min_containers"] == 0
 
     with pytest.raises(NoCapacityError, match="idle"):
         await control.before_launch(model, REVISION, allocated=1)
+
+
+@pytest.mark.anyio
+async def test_a_gap_in_demand_restarts_the_streak():
+    model = "Qwen/Qwen3.5-4B"
+    control, primary, _, now = zero_floor(model)
+    await control.choose(model)
+    now[0] += DEMAND_WINDOW_SECONDS  # The streak lapses before demand returns.
+    restarted = now[0]
+    await control.choose(model)
+    while now[0] + 60 < restarted + SUSTAINED_DEMAND_SECONDS:
+        now[0] += 60
+        await control.choose(model)
+    now[0] = restarted + SUSTAINED_DEMAND_SECONDS - 1
+    await control.choose(model)
+    await control.reconcile_model(model)
+    assert primary.update_autoscaler.aio.await_args.kwargs["min_containers"] == 0
+    now[0] += 1
+    await control.choose(model)
+    await control.reconcile_model(model)
+    assert primary.update_autoscaler.aio.await_args.kwargs["min_containers"] == 1
 
 
 @pytest.mark.anyio
@@ -379,6 +422,7 @@ async def test_rolling_activation_routes_by_new_revision_but_budgets_all_workers
     assert await fleet.allocated_count(MODEL) == 4
     assert await control.choose(MODEL) == "modal"
     assert fallback.update_autoscaler.aio.await_args.kwargs["max_containers"] == 1
+    state.data["demand_since:" + MODEL] -= SUSTAINED_DEMAND_SECONDS  # Demand has lasted.
     # Do not allocate a sixth GPU while four old GPUs and a fallback slot exist.
     with pytest.raises(NoCapacityError, match="handoff"):
         await control.before_launch(MODEL, new, allocated=4)
@@ -414,11 +458,17 @@ async def test_dev_cold_start_demand_and_return_to_zero(model):
         await control.before_launch(model, REVISION, allocated=0)
 
     assert await control.choose(model) == "modal"
+    # A first request alone stays on the fallback; demand that lasts starts Lambda.
+    with pytest.raises(NoCapacityError, match="idle"):
+        await control.before_launch(model, REVISION, allocated=0)
+    for elapsed in range(60, SUSTAINED_DEMAND_SECONDS + 1, 60):
+        control.clock = lambda elapsed=elapsed: 1000 + elapsed
+        assert await control.choose(model) == "modal"
     await control.before_launch(model, REVISION, allocated=0)
     assert primary.update_autoscaler.aio.await_args.kwargs["min_containers"] == 1
     maximum = policy_for(model).max_capacity
     fallback.health.get_current_stats.aio.return_value.backlog = maximum * sequence_capacity(model)
-    control.clock = lambda: 1201
+    control.clock = lambda: 1000 + SUSTAINED_DEMAND_SECONDS + DEMAND_WINDOW_SECONDS + 1
     await control.reconcile_model(model)
     assert primary.update_autoscaler.aio.await_args.kwargs["min_containers"] == maximum
     # Capacity retries continue while demand exists, even after the recent-request window.

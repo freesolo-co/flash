@@ -41,7 +41,18 @@ CALL = "<tool_call>\n<function=get_order>\n<parameter=order_id>\nA1\n</parameter
 ANSWER = "Order A1 has shipped."
 
 
-def _env_class(*, schemas, steps, turns=4):
+def _png_data_uri() -> str:
+    import base64
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), (10, 120, 200)).save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+def _env_class(*, schemas, steps, turns=4, image_uri=None):
     from freesolo.environments import (
         EnvironmentEpisode,
         EnvironmentMultiTurn,
@@ -54,9 +65,17 @@ def _env_class(*, schemas, steps, turns=4):
         tool_schemas = schemas
 
         def start_episode(self, example, prompt_text):
+            user = (
+                example.input
+                if image_uri is None
+                else [
+                    {"type": "image_url", "image_url": {"url": image_uri}},
+                    {"type": "text", "text": example.input},
+                ]
+            )
             return [
                 {"role": "system", "content": "support"},
-                {"role": "user", "content": example.input},
+                {"role": "user", "content": user},
             ]
 
         def max_episode_turns(self, example) -> int:
@@ -81,10 +100,12 @@ def _env_class(*, schemas, steps, turns=4):
     return _SupportEnv
 
 
-def _adapter(*, schemas=TOOLS, steps=None, turns=4):
+def _adapter(*, schemas=TOOLS, steps=None, turns=4, image_uri=None):
     from flash.envs.loading.adapter import FreesoloEnvironment
 
-    env_class = _env_class(schemas=schemas, steps=[] if steps is None else steps, turns=turns)
+    env_class = _env_class(
+        schemas=schemas, steps=[] if steps is None else steps, turns=turns, image_uri=image_uri
+    )
     return FreesoloEnvironment(env_class(), "support", source=None)
 
 
@@ -216,13 +237,50 @@ def test_episode_stops_at_the_env_turn_budget() -> None:
     assert not result.passed
 
 
-def test_tool_env_with_image_cases_fails_with_a_clear_error() -> None:
+def test_tool_env_image_case_sends_the_image_with_the_tools() -> None:
+    # an image case on a tool environment is generated like a text one: the request carries the
+    # image block AND the declarations, and the served call comes back as the raw turn text.
     client = _ToolClient([CALL])
-    prompt = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:,"}}]}]
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+    prompt = [{"role": "user", "content": [image, {"type": "text", "text": "Where is A1?"}]}]
     outcome = env_eval._generate_case(client, "flash-1/final", prompt, _args(), WIRE)
-    assert isinstance(outcome, env_eval._GenerationFailure)
-    assert "not supported on image-bearing cases" in outcome.error
-    assert client.requests == []
+    assert not isinstance(outcome, env_eval._GenerationFailure)
+    assert "<function=get_order>" in outcome
+    assert "A1" in outcome
+    (request,) = client.requests
+    assert request["tools"] == WIRE
+    assert request["messages"] == prompt
+
+
+def test_image_tool_episode_replays_the_image_the_call_and_the_result() -> None:
+    steps: list = []
+    environment = _adapter(steps=steps, image_uri=_png_data_uri())
+    client = _ToolClient([CALL, ANSWER])
+
+    (result,) = episode_module._run_episode_cases(
+        client,
+        "flash-1/final",
+        _TranscriptSuite(),
+        [EvalCase(id="img", input="Where is order A1?")],
+        _args(),
+        environment,
+    )
+
+    assert result.error is None
+    assert result.passed
+    assert [request["tools"] for request in client.requests] == [WIRE, WIRE]
+    assert json.loads(steps[0][0]["tool_calls"][0]["function"]["arguments"]) == {"order_id": "A1"}
+    for request in client.requests:
+        user = request["messages"][1]
+        assert user["role"] == "user"
+        (image,) = [block for block in user["content"] if block["type"] == "image_url"]
+        assert image["image_url"]["url"].startswith("data:image/png;base64,")
+    # the image normalization keeps the openai tool fields the second turn replays
+    second = client.requests[1]["messages"]
+    assert second[-2]["role"] == "assistant"
+    assert second[-2]["tool_calls"][0]["function"]["name"] == "get_order"
+    assert second[-1]["role"] == "tool"
+    assert second[-1]["tool_call_id"] == second[-2]["tool_calls"][0]["id"]
 
 
 def test_single_reply_suite_on_a_tool_env_sees_the_call_in_the_raw_text() -> None:

@@ -16,7 +16,7 @@ from flash.runner.lifecycle.state import RunStatus
 from tests.test_charge_pricing import _spec
 from tests.test_spot_billing import spot_spec
 
-H100_MODAL = 4.42512
+H100_MODAL = 4.76712
 
 
 def _event(name, state, span="a" * 32, **kw):

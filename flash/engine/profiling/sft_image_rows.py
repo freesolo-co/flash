@@ -20,6 +20,7 @@ from flash.content.multimodal import (
     text_only_prompt_messages,
 )
 from flash.content.thinking import messages_for_chat_template
+from flash.content.training_template import training_template_kwargs
 from flash.engine.profiling.image_tokens import (
     ImageGeometry,
     ImageProfileValidationState,
@@ -133,8 +134,14 @@ def estimate_sft_image_row(
     validation_state: ImageProfileValidationState,
     max_length: int,
     thinking: bool,
+    tools: list[dict] | None = None,
 ) -> tuple[list[int], list[int], bytes, int, bool]:
-    """count the exact processor token ids without constructing image tensors."""
+    """count the exact processor token ids without constructing image tensors.
+
+    ``tools`` are the row's wire-form declarations (``sft_row_tools``); every render below passes
+    them, exactly as a text row's renders do, so the count includes the template's tool block.
+    """
+    template_kwargs = training_template_kwargs(thinking, tools)
     normalized_prompt = messages_for_chat_template(prompt_messages)
     normalized_completion = messages_for_chat_template(completion_messages)
     full_messages = [*normalized_prompt, *normalized_completion]
@@ -142,7 +149,7 @@ def estimate_sft_image_row(
         tokenizer,
         full_messages,
         IMAGE_PAD_TOKEN,
-        template_kwargs={"enable_thinking": thinking, "preserve_thinking": False},
+        template_kwargs=template_kwargs,
     )
     try:
         pad_token_id = _registered_token_id(tokenizer, IMAGE_PAD_TOKEN)
@@ -167,8 +174,7 @@ def estimate_sft_image_row(
                 tokenize=True,
                 return_dict=True,
                 add_generation_prompt=add_generation_prompt,
-                enable_thinking=thinking,
-                preserve_thinking=False,
+                **template_kwargs,
             )
         )["input_ids"]
         return expand_image_pad_runs(_normalize_token_ids(rendered), pad_token_id, pad_counts)
@@ -195,7 +201,7 @@ def estimate_sft_image_row(
         appended_eos=False,
         template_source=tokenizer,
         source_messages=full_messages,
-        template_kwargs={"enable_thinking": thinking, "preserve_thinking": False},
+        template_kwargs=template_kwargs,
         rendered_probe=rendered_probe,
     )
     return input_ids, mask, b"", untruncated_length, role_aware
@@ -210,8 +216,14 @@ def process_sft_image_row(
     package_root: str | Path | None,
     max_length: int,
     thinking: bool,
+    tools: list[dict] | None = None,
 ) -> tuple[list[int], list[int], bytes, int, bool]:
-    """tokenize one image row through the real processor and serialize its tensors."""
+    """tokenize one image row through the real processor and serialize its tensors.
+
+    ``tools`` reach every processor render as ``tools=``, so an image row with declarations trains
+    on the text row's tool-bearing prompt plus the image placeholders.
+    """
+    template_kwargs = training_template_kwargs(thinking, tools)
     images = cast("list[Any]", decode_image_descriptors(descriptors, package_root))
     try:
         # images bind in conversation order: the prompt's first, then any user observation images
@@ -224,14 +236,13 @@ def process_sft_image_row(
             processor,
             full_messages,
             IMAGE_PAD_TOKEN,
-            template_kwargs={"enable_thinking": thinking, "preserve_thinking": False},
+            template_kwargs=template_kwargs,
         )
         common = {
             "tokenize": True,
             "return_dict": True,
             "return_tensors": "pt",
-            "enable_thinking": thinking,
-            "preserve_thinking": False,
+            **template_kwargs,
         }
         full = dict(
             processor.apply_chat_template(
@@ -263,7 +274,7 @@ def process_sft_image_row(
             appended_eos=False,
             template_source=processor,
             source_messages=full_messages,
-            template_kwargs={"enable_thinking": thinking, "preserve_thinking": False},
+            template_kwargs=template_kwargs,
             rendered_probe=rendered_probe,
         )
         full.pop("attention_mask", None)

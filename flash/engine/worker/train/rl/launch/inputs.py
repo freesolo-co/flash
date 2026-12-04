@@ -81,12 +81,14 @@ def _validate_grpo_environment(env):
     return True
 
 
-def _resolve_grpo_tools(env, train, *, multi_turn, multimodal, stop_sequences):
+def _resolve_grpo_tools(env, train, *, multi_turn, stop_sequences):
     """the environment's native tool declarations in serving wire form, or None for none.
 
     every multi-turn render passes these as ``tools=`` (prompt, generation prefix, glue), so the
-    policy trains on exactly the prompt serving renders for the same conversation. the shapes that
-    could not keep that promise are refused here, before anything launches.
+    policy trains on exactly the prompt serving renders for the same conversation. that holds for
+    image-bearing runs too: the processor renders of the first prompt and of image-bearing replies
+    receive the same declarations. the shapes that could not keep that promise are refused here,
+    before anything launches.
     """
     tools_of = getattr(env, "tools", None)
     tools = list(tools_of() or ()) if callable(tools_of) else []
@@ -97,8 +99,6 @@ def _resolve_grpo_tools(env, train, *, multi_turn, multimodal, stop_sequences):
             "environment tool_schemas are supported only for multi-turn grpo; the environment "
             "executes the calls in step_episode, which a single-turn rollout never reaches"
         )
-    if multimodal:
-        raise RuntimeError("environment tool_schemas are not supported on image-bearing grpo runs")
     from flash.serve.request.tool_calls import (
         normalize_tools,
         tools_wire,
@@ -342,6 +342,7 @@ def _build_grpo_prompts(
                 tuple(normalized.descriptors),
                 package_root,
                 enable_thinking=bool(context.config.thinking),
+                tools=tools,
             )
             if 0 < len(expanded) <= prompt_budget:
                 prompts.append(
@@ -577,7 +578,6 @@ def _resolve_grpo_inputs(*, context: WorkerContext):
         env,
         train,
         multi_turn=multi_turn,
-        multimodal=multimodal,
         stop_sequences=options["stop_sequences"],
     )
     targeting = resolve_lora_targeting(model_id, algorithm="grpo", multimodal=multimodal)

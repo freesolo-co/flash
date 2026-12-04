@@ -320,6 +320,9 @@ async def generate(
         **_usage_fields(
             final_output,
             completion_ids,
+            # metering needs only the counts (usage_facts); the public completion ids are
+            # already in token_ids/choices, and internal id lists never reach a client.
+            include_token_ids=False,
             start=start,
             # under FINAL_ONLY the engine yields once, at completion, so there is no first-token
             # boundary to observe here. reporting the completion interval as a time-to-first-token
