@@ -36,9 +36,9 @@ SFT_EXPECTED_FIRST_UPDATE_S = 72.0
 # sft per-step work the flops term does not see (optimizer step, logging, micro-batch launch). the
 # flops term is held at 1.0 (3,400 production runs support it), so 27B sft reads ~0.8-0.9.
 SFT_EXPECTED_STEP_FLOOR_SECONDS = 0.49
-# moe sft realizes 0.27-0.53 of the cap's total-param compute term depending on row packing; 0.38
-# is the geometric mean of the two measured 35B-A3B runs.
-SFT_MOE_EXPECTED_COMPUTE_SCALE = 0.38
+# moe sft realizes ~0.5 of the cap's total-param compute term (35B-A3B H200: 0.50 at ~23k tokens per
+# step, where the token budget stays at 1, and 0.53 at ~2k tokens per step with it at 4).
+SFT_MOE_EXPECTED_COMPUTE_SCALE = 0.52
 # grpo step = base + per active B + per completion + a share of the capped step's token work
 # (decode + update, the cap's per-completion floor excluded). reusing rollout log-probs removed
 # most of that floor, so one fraction of the capped step could not fit 16-512 completions. the

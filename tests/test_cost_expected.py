@@ -108,7 +108,7 @@ BRANCH_MEASURED = [
     _sft(Q9, "H100", "modal", 40, 235.859, batch_size=32, train_tokens=906_341, lora_rank=32),
     _sft(Q9, "H100", "modal", 40, 224.002, batch_size=32, train_tokens=906_341, lora_rank=32),
     _sft(Q4, "H100", "modal", 40, 189.988, batch_size=32, train_tokens=827_314, lora_rank=32),
-    _sft(Q35, "H200", "modal", 15, 158.97, batch_size=32, train_tokens=340_175, lora_rank=32),
+    _sft(Q35, "H200", "modal", 15, 226.096, batch_size=32, train_tokens=340_175, lora_rank=32),
     _grpo(Q9, "H100", "modal", 15, 2214.853, **_AB),
     _grpo(Q9, "H100", "modal", 15, 1791.811, **_AB),
     _grpo(Q4, "H100", "modal", 15, 1584.519, **_AB),

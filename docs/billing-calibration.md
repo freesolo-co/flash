@@ -196,7 +196,7 @@ model). The cap is unchanged and still bounds every run.
 |---|---|---|---|
 | SFT first update | 85 s | 72 s | median of 10 runs, 60–101 s, no size or provider trend |
 | SFT per-step floor | 1.0 s | 0.49 s | 288-step 9B runs read 1.6–2.0× at 1.0 s once rows pack per forward |
-| MoE SFT compute | × 0.45 | × 0.38 | 35B-A3B realized 0.27 (A/B, ~23k tokens/step) and 0.53 (dev, ~2k); geometric mean |
+| MoE SFT compute | × 0.45 | × 0.52 | 35B-A3B realized 0.50 (A/B, ~23k tokens/step, token budget 1 as shipped) and 0.53 (dev, ~2k tokens/step, budget 4) |
 | GRPO step | 0.62 × capped step | 2.88 s + 0.223 s/active B + 0.159 s/completion + 0.216 × token work | log-prob reuse removed most of the cap's 0.466 s/completion floor, so one fraction could not fit 16–512 completions |
 | GRPO first update | cap's 60 s + 6 s/B | 90 s + 1.5 s/active B | measured 83–151 s |
 | Custom session | none (cap = `max_wall_seconds`) | 110 s + 1 s/B fixed; 5 s/step + 0.21 s/B above 9B (+ MoE step overhead) | 9 DPO sessions, 30 steps |
@@ -206,7 +206,7 @@ Expected / metered seconds:
 | method | runs | before | after |
 |---|---|---|---|
 | SFT (dev) | 10 | median 1.29, mean abs error 38% | median 0.94, 13% (27B reads 0.80–0.88) |
-| SFT (A/B shipped flags) | 4 | — | 0.78–1.48 (35B-A3B at a 23k-token step is the high one) |
+| SFT (A/B shipped flags) | 4 | — | 0.78–1.03 |
 | GRPO (dev) | 8 | median 1.38, 50% | median 0.94, 12% (leave-one-out 19%) |
 | GRPO (A/B shipped flags) | 5 | — | 0.72–1.00 |
 | Custom (dev) | 9 | cap alone 4.5–15× | median 0.97, 10% (35B-A3B 0.65) |
