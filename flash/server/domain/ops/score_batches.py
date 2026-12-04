@@ -55,11 +55,13 @@ ITEM_BACKOFF_SECONDS = 5
 ITEM_MAX_BACKOFF_SECONDS = 60
 # Generation slots in flight across every batch on this plane.
 MAX_INFLIGHT_ENV = "FLASH_SCORE_BATCH_MAX_INFLIGHT"
-# Sized for long (up to 16k-token) generations: 9B-Base and 27B are served by their on-demand
-# Lambda pools with Modal fallback, and 8-H100 fleets have logged engine timeouts at 32 long
-# generations per worker, so do not raise this to speed up long batches. A long request holds one
-# slot; a short one (see SHORT_MAX_TOKENS) holds 1/SHORT_ITEMS_PER_SLOT of a slot, so logprob
-# scoring (max_tokens=1) runs many more requests at once without adding long-generation load.
+# 5 reserved 9B-Base H100s (reserved.SLOT_COUNT) x 48 sequences, under each engine's 64-sequence
+# limit; a test keeps it in step with the fleet. At 32 per worker the 8-H100 fleet already logged
+# engine timeouts under 16k-token generations, so do not raise the per-worker share. 27B has no
+# reserved slot (it is served by its on-demand pool), so it adds nothing here. The budget counts
+# slots: a long request holds one, a short one (see SHORT_MAX_TOKENS) 1/SHORT_ITEMS_PER_SLOT of
+# one, so logprob scoring (max_tokens=1) runs many more requests at once without adding
+# long-generation load.
 DEFAULT_MAX_INFLIGHT = 240
 # A request is "short" when it asks for at most this many tokens per choice (max_tokens or
 # max_completion_tokens, times n) and its messages are under SHORT_MAX_PROMPT_CHARS when
