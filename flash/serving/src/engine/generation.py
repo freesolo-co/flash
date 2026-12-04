@@ -104,6 +104,7 @@ def _sampling_params(
             owner.base_model,
             getattr(owner, "tokenizer", None),
             is_chat=payload.messages is not None,
+            constrained=structured is not None,
         ),
     )
 
