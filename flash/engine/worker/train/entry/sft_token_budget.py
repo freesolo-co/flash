@@ -10,6 +10,10 @@ from __future__ import annotations
 # the 35B MoE, 80.2 vs 88.1 GB measured, so the headroom leaves room for that error).
 SFT_TOKEN_BUDGET_MULTIPLIERS = (4, 2)
 SFT_TOKEN_BUDGET_HEADROOM = 0.8
+# without checkpointing (short rows), a step of tiny micro-batches is launch-bound: measured
+# 2026-12-04 on prod, 38-token rows ran 8 forwards of ~52 tokens at ~2.8 s/step on Qwen3.5-9B H100.
+# the gc-off estimate is checked at the packed size, keeping the margin that let checkpointing off
+# (SFT_GC_OFF_MARGIN_GB_* in flash.engine.plan.vram).
 
 
 def sft_token_budget_multiplier(
@@ -24,13 +28,21 @@ def sft_token_budget_multiplier(
     vocab: int,
     fused_ce: bool,
     model_revision: str = "",
+    hidden: int | None = None,
+    num_layers: int | None = None,
 ) -> int:
     """How many planned micro-batches one forward may pack; 1 whenever unsure. Never raises."""
-    if not gradient_checkpointing or card_vram_gb <= 0:
+    if card_vram_gb <= 0 or (not gradient_checkpointing and not (hidden and num_layers)):
         return 1
     try:
         from flash.core.catalog import MODELS
-        from flash.engine.plan.vram import catalog_geometry_trusted, sft_gc_on_peak_gb
+        from flash.engine.plan.vram import (
+            SFT_GC_OFF_MARGIN_GB_DENSE,
+            SFT_GC_OFF_MARGIN_GB_MOE,
+            catalog_geometry_trusted,
+            sft_gc_off_peak_gb,
+            sft_gc_on_peak_gb,
+        )
 
         # the catalog size, never a hub lookup: this runs on the billed gpu, and a guard estimate
         # does not need revision-exact parameter counts. non-catalog models keep one micro-batch.
@@ -46,18 +58,33 @@ def sft_token_budget_multiplier(
         )
         if model_info is None and active_params_b:
             return 1
+        margin = SFT_GC_OFF_MARGIN_GB_MOE if active_params_b else SFT_GC_OFF_MARGIN_GB_DENSE
         for multiplier in SFT_TOKEN_BUDGET_MULTIPLIERS:
-            peak = sft_gc_on_peak_gb(
-                params_b,
-                seq_len,
-                micro_batch * multiplier,
-                lora_rank=lora_rank,
-                vocab=vocab,
-                fused=fused_ce,
-                active_params_b=active_params_b,
-                model_info=model_info,
-            )
-            if peak <= SFT_TOKEN_BUDGET_HEADROOM * card_vram_gb:
+            if gradient_checkpointing:
+                peak = sft_gc_on_peak_gb(
+                    params_b,
+                    seq_len,
+                    micro_batch * multiplier,
+                    lora_rank=lora_rank,
+                    vocab=vocab,
+                    fused=fused_ce,
+                    active_params_b=active_params_b,
+                    model_info=model_info,
+                )
+                limit = SFT_TOKEN_BUDGET_HEADROOM * card_vram_gb
+            else:
+                peak = sft_gc_off_peak_gb(
+                    params_b,
+                    active_params_b=active_params_b,
+                    seq_len=seq_len,
+                    hidden=int(hidden),
+                    num_layers=int(num_layers),
+                    batch=micro_batch * multiplier,
+                    lora_rank=lora_rank,
+                    model_info=model_info,
+                )
+                limit = min(SFT_TOKEN_BUDGET_HEADROOM * card_vram_gb, card_vram_gb - margin)
+            if peak <= limit:
                 print(
                     f"[sft] token budget: {multiplier} micro-batches per forward "
                     f"(estimated peak {peak:.1f} of {card_vram_gb:g} GB)",
