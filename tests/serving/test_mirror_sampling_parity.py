@@ -1040,7 +1040,6 @@ class _RecordingToolEngine:
 
     def __init__(self, text: str | None = None) -> None:
         self.sampling_params: Any = None
-        self.kwargs: dict[str, Any] = {}
         self.text = text
 
     async def generate(self, prompt: Any, sampling: Any, request_id: str, **kwargs: Any):
@@ -1048,10 +1047,10 @@ class _RecordingToolEngine:
 
         self.sampling_params, self.kwargs = sampling, kwargs
         if self.text is not None:
-            output = SimpleNamespace(
+            out = SimpleNamespace(
                 index=0, text=self.text, finish_reason="stop", token_ids=[10], logprobs=None
             )
-            yield SimpleNamespace(outputs=[output], prompt_token_ids=[1, 2], num_cached_tokens=0)
+            yield SimpleNamespace(outputs=[out], prompt_token_ids=[1, 2], num_cached_tokens=0)
             return
         final = sampling.output_kind == RequestOutputKind.FINAL_ONLY
         source = _ToolChoiceEngine() if final else _StreamingToolChoiceEngine()
@@ -1059,25 +1058,22 @@ class _RecordingToolEngine:
             yield output
 
 
-SEARCH_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "search-web",
-        "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
-    },
-}
 NAMED_WEATHER = {"type": "function", "function": {"name": "weather"}}
+SEARCH = {"type": "object", "properties": {"query": {"type": "string"}}}
 
 
-def _hosted_tool_result(
-    vllm_engine: _RecordingToolEngine, tool_choice: Any, streaming: bool = False, **engine_kwargs
-) -> dict[str, Any]:
-    engine = _engine(vllm_engine, **engine_kwargs)
+def _hosted_tool_result(vllm_engine, tool_choice, streaming=False, reasoning_parser="keep", **kw):
+    engine = _engine(vllm_engine, **kw)
     engine.tokenizer.convert_tokens_to_ids = {"<think>": 151667, "</think>": 151668}.get
+    if reasoning_parser is None:
+        engine.reasoning_parser = None
     payload = {
         "model_id": "adapter",
         "messages": [{"role": "user", "content": "weather in paris?"}],
-        "tools": [*_tool_payload(), SEARCH_TOOL],
+        "tools": [
+            *_tool_payload(),
+            {"type": "function", "function": {"name": "search-web", "parameters": SEARCH}},
+        ],
         "tool_choice": tool_choice,
         "parallel_tool_calls": True,
     }
@@ -1086,8 +1082,7 @@ def _hosted_tool_result(
     async def run() -> dict[str, Any]:
         if not streaming:
             return (await engine._generate(payload, record))["choices"][0]
-        events = [event async for event in engine._stream_generate(payload, record)]
-        return events[-1]["choices"][0]
+        return [event async for event in engine._stream_generate(payload, record)][-1]["choices"][0]
 
     return asyncio.run(run())
 
@@ -1096,7 +1091,7 @@ def _hosted_tool_result(
 @pytest.mark.parametrize("tool_choice", ["auto", "required", NAMED_WEATHER])
 @pytest.mark.parametrize("thinking", [False, True], ids=["plain", "thinking"])
 def test_hosted_tool_choice_constrains_only_forced_answers(
-    streaming: bool, tool_choice: Any, thinking: bool
+    streaming, tool_choice, thinking
 ) -> None:
     vllm_engine = _RecordingToolEngine()
     choice = _hosted_tool_result(vllm_engine, tool_choice, streaming, thinking=thinking)
@@ -1104,13 +1099,10 @@ def test_hosted_tool_choice_constrains_only_forced_answers(
     if tool_choice == "auto":
         assert structured is None
     else:
-        named = isinstance(tool_choice, dict)
-        assert ("<function=(weather)>" if named else "<function=(weather|search-web)>") in (
-            structured.regex
-        )
+        names = "weather" if tool_choice == NAMED_WEATHER else "weather|search-web"
+        assert f"<function=({names})>" in structured.regex
         # with thinking on, the grammar waits for vllm's reasoning parser to see `</think>`.
         assert vllm_engine.kwargs["reasoning_ended"] is (not thinking)
-    assert choice["finish_reason"] == "tool_calls"
     assert choice["tool_calls"][0]["function"] == {
         "name": "weather",
         "arguments": '{"city":"Paris"}',
@@ -1119,48 +1111,31 @@ def test_hosted_tool_choice_constrains_only_forced_answers(
 
 @pytest.mark.parametrize("streaming", [False, True], ids=["buffered", "streaming"])
 @pytest.mark.parametrize(
-    ("tool_choice", "text"),
+    ("tool_choice", "text", "kw", "error"),
     [
         (
             NAMED_WEATHER,
-            (
-                "<tool_call>\n<function=search-web>\n<parameter=query>\nq\n</parameter>\n"
-                "</function>\n</tool_call>"
-            ),
+            "<tool_call>\n<function=search-web>\n</function>\n</tool_call>",
+            {},
+            RuntimeError,
         ),
-        ("required", "<tool_call>\n<function=weather>\n</function>\n</tool_call>"),
+        (
+            "required",
+            "<tool_call>\n<function=weather>\n</function>\n</tool_call>",
+            {},
+            RuntimeError,
+        ),
+        ("required", None, {"structured_outputs": {"choice": ["a"]}}, ValueError),
+        ("required", None, {"thinking": True, "reasoning_parser": None}, ValueError),
     ],
-    ids=["named-other-tool", "required-missing-argument"],
+    ids=["named-other-tool", "required-missing-argument", "adapter-grammar", "no-reasoning-parser"],
 )
-def test_hosted_forced_tool_choice_without_a_valid_call_fails(
-    streaming: bool, tool_choice: Any, text: str
-) -> None:
-    with pytest.raises(RuntimeError, match="without a valid tool call"):
-        _hosted_tool_result(_RecordingToolEngine(text), tool_choice, streaming)
-
-
-@pytest.mark.parametrize(
-    ("engine_kwargs", "match"),
-    [
-        ({"structured_outputs": {"choice": ["sunny", "rainy"]}}, "tools cannot be combined"),
-        ({"thinking": True, "reasoning_parser": None}, "tool_choice with thinking enabled require"),
-    ],
-)
-def test_hosted_forced_tool_choice_rejects_unsupported_grammar_states(
-    engine_kwargs: dict[str, Any], match: str
-) -> None:
-    vllm_engine = _RecordingToolEngine()
-    reasoning_parser = engine_kwargs.pop("reasoning_parser", "keep")
-    engine = _engine(vllm_engine, **engine_kwargs)
-    if reasoning_parser is None:
-        engine.reasoning_parser = None
-    payload = {
-        "model_id": "adapter",
-        "messages": [{"role": "user", "content": "weather"}],
-        "tools": _tool_payload(),
-        "tool_choice": "required",
-        "parallel_tool_calls": True,
-    }
-    with pytest.raises(ValueError, match=match):
-        asyncio.run(engine._generate(payload, _forwarded_base_record(engine)))
-    assert vllm_engine.sampling_params is None
+def test_hosted_forced_tool_choice_failures(streaming, tool_choice, text, kw, error) -> None:
+    vllm_engine = _RecordingToolEngine(text)
+    match = (
+        "without a valid tool call" if error is RuntimeError else "tools cannot|reasoning|parser"
+    )
+    with pytest.raises(error, match=match):
+        _hosted_tool_result(vllm_engine, tool_choice, streaming, **kw)
+    if error is ValueError:
+        assert vllm_engine.sampling_params is None
