@@ -1036,87 +1036,80 @@ def test_hosted_sse_treats_final_as_terminal_and_closes_a_stalled_source() -> No
 
 
 class _RecordingToolEngine:
-    """records the request, then answers with a call: whole when buffered, split when streamed."""
+    """records the request, then answers with ``text`` or, by default, the weather call."""
 
-    def __init__(self) -> None:
+    def __init__(self, text: str | None = None) -> None:
         self.sampling_params: Any = None
         self.kwargs: dict[str, Any] = {}
+        self.text = text
 
     async def generate(self, prompt: Any, sampling: Any, request_id: str, **kwargs: Any):
         from vllm.sampling_params import RequestOutputKind
 
-        self.sampling_params = sampling
-        self.kwargs = kwargs
-        if sampling.output_kind == RequestOutputKind.FINAL_ONLY:
-            async for output in _ToolChoiceEngine().generate(prompt, sampling, request_id):
-                yield output
+        self.sampling_params, self.kwargs = sampling, kwargs
+        if self.text is not None:
+            output = SimpleNamespace(
+                index=0, text=self.text, finish_reason="stop", token_ids=[10], logprobs=None
+            )
+            yield SimpleNamespace(outputs=[output], prompt_token_ids=[1, 2], num_cached_tokens=0)
             return
-        async for output in _StreamingToolChoiceEngine().generate(prompt, sampling, request_id):
+        final = sampling.output_kind == RequestOutputKind.FINAL_ONLY
+        source = _ToolChoiceEngine() if final else _StreamingToolChoiceEngine()
+        async for output in source.generate(prompt, sampling, request_id):
             yield output
 
 
-def _forced_tool_payload() -> list[dict[str, Any]]:
-    return [
-        *_tool_payload(),
-        {
-            "type": "function",
-            "function": {
-                "name": "search-web",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"query": {"type": "string"}},
-                    "required": ["query"],
-                    "additionalProperties": False,
-                },
-            },
-        },
-    ]
+SEARCH_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "search-web",
+        "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
+    },
+}
+NAMED_WEATHER = {"type": "function", "function": {"name": "weather"}}
 
 
-async def _hosted_tool_result(
-    engine: _LoraEngineImpl, payload: dict[str, Any], streaming: bool
+def _hosted_tool_result(
+    vllm_engine: _RecordingToolEngine, tool_choice: Any, streaming: bool = False, **engine_kwargs
 ) -> dict[str, Any]:
-    record = _forwarded_base_record(engine)
-    if not streaming:
-        result = await engine._generate(payload, record)
-        return result["choices"][0]
-    events = [event async for event in engine._stream_generate(payload, record)]
-    return events[-1]["choices"][0]
-
-
-@pytest.mark.parametrize("streaming", [False, True], ids=["buffered", "streaming"])
-@pytest.mark.parametrize(
-    ("tool_choice", "alternatives"),
-    [
-        ("required", "weather|search-web"),
-        ({"type": "function", "function": {"name": "weather"}}, "weather"),
-    ],
-    ids=["required", "named"],
-)
-@pytest.mark.parametrize("thinking", [False, True], ids=["plain", "thinking"])
-def test_hosted_forced_tool_choice_constrains_the_answer_opening(
-    streaming: bool, tool_choice: Any, alternatives: str, thinking: bool
-) -> None:
-    vllm_engine = _RecordingToolEngine()
-    engine = _engine(vllm_engine, thinking=thinking)
+    engine = _engine(vllm_engine, **engine_kwargs)
     engine.tokenizer.convert_tokens_to_ids = {"<think>": 151667, "</think>": 151668}.get
     payload = {
         "model_id": "adapter",
         "messages": [{"role": "user", "content": "weather in paris?"}],
-        "tools": _forced_tool_payload(),
+        "tools": [*_tool_payload(), SEARCH_TOOL],
         "tool_choice": tool_choice,
         "parallel_tool_calls": True,
     }
+    record = _forwarded_base_record(engine)
 
-    choice = asyncio.run(_hosted_tool_result(engine, payload, streaming))
+    async def run() -> dict[str, Any]:
+        if not streaming:
+            return (await engine._generate(payload, record))["choices"][0]
+        events = [event async for event in engine._stream_generate(payload, record)]
+        return events[-1]["choices"][0]
 
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["buffered", "streaming"])
+@pytest.mark.parametrize("tool_choice", ["auto", "required", NAMED_WEATHER])
+@pytest.mark.parametrize("thinking", [False, True], ids=["plain", "thinking"])
+def test_hosted_tool_choice_constrains_only_forced_answers(
+    streaming: bool, tool_choice: Any, thinking: bool
+) -> None:
+    vllm_engine = _RecordingToolEngine()
+    choice = _hosted_tool_result(vllm_engine, tool_choice, streaming, thinking=thinking)
     structured = vllm_engine.sampling_params.structured_outputs
-    # the engine attaches the forcing spec: complete calls only, to any declared function for
-    # required or the named one (the grammar itself is tested in test_serving_tool_choice).
-    assert f"<function=({alternatives})>" in structured.regex
-    assert not structured.regex.endswith(r"[\s\S]*")
-    # with thinking on, the grammar waits for vllm's reasoning parser to see `</think>`.
-    assert vllm_engine.kwargs["reasoning_ended"] is (not thinking)
+    if tool_choice == "auto":
+        assert structured is None
+    else:
+        named = isinstance(tool_choice, dict)
+        assert ("<function=(weather)>" if named else "<function=(weather|search-web)>") in (
+            structured.regex
+        )
+        # with thinking on, the grammar waits for vllm's reasoning parser to see `</think>`.
+        assert vllm_engine.kwargs["reasoning_ended"] is (not thinking)
     assert choice["finish_reason"] == "tool_calls"
     assert choice["tool_calls"][0]["function"] == {
         "name": "weather",
@@ -1124,29 +1117,43 @@ def test_hosted_forced_tool_choice_constrains_the_answer_opening(
     }
 
 
-def test_hosted_named_tool_choice_parses_against_the_chosen_declaration_only() -> None:
-    from flash.serving.src.engine.generation import _active_tools, _payload
-
-    def parse_names(tool_choice: Any) -> list[str]:
-        payload, _ = _payload(
-            {
-                "model_id": "adapter",
-                "messages": [{"role": "user", "content": "weather in paris?"}],
-                "tools": _forced_tool_payload(),
-                "tool_choice": tool_choice,
-                "parallel_tool_calls": True,
-            }
-        )
-        return [tool.name for tool in _active_tools(payload)]
-
-    assert parse_names("required") == ["weather", "search-web"]
-    assert parse_names({"type": "function", "function": {"name": "search-web"}}) == ["search-web"]
-
-
 @pytest.mark.parametrize("streaming", [False, True], ids=["buffered", "streaming"])
-def test_hosted_forced_tool_choice_rejects_persisted_structured_default(streaming: bool) -> None:
+@pytest.mark.parametrize(
+    ("tool_choice", "text"),
+    [
+        (
+            NAMED_WEATHER,
+            (
+                "<tool_call>\n<function=search-web>\n<parameter=query>\nq\n</parameter>\n"
+                "</function>\n</tool_call>"
+            ),
+        ),
+        ("required", "<tool_call>\n<function=weather>\n</function>\n</tool_call>"),
+    ],
+    ids=["named-other-tool", "required-missing-argument"],
+)
+def test_hosted_forced_tool_choice_without_a_valid_call_fails(
+    streaming: bool, tool_choice: Any, text: str
+) -> None:
+    with pytest.raises(RuntimeError, match="without a valid tool call"):
+        _hosted_tool_result(_RecordingToolEngine(text), tool_choice, streaming)
+
+
+@pytest.mark.parametrize(
+    ("engine_kwargs", "match"),
+    [
+        ({"structured_outputs": {"choice": ["sunny", "rainy"]}}, "tools cannot be combined"),
+        ({"thinking": True, "reasoning_parser": None}, "tool_choice with thinking enabled require"),
+    ],
+)
+def test_hosted_forced_tool_choice_rejects_unsupported_grammar_states(
+    engine_kwargs: dict[str, Any], match: str
+) -> None:
     vllm_engine = _RecordingToolEngine()
-    engine = _engine(vllm_engine, structured_outputs={"choice": ["sunny", "rainy"]})
+    reasoning_parser = engine_kwargs.pop("reasoning_parser", "keep")
+    engine = _engine(vllm_engine, **engine_kwargs)
+    if reasoning_parser is None:
+        engine.reasoning_parser = None
     payload = {
         "model_id": "adapter",
         "messages": [{"role": "user", "content": "weather"}],
@@ -1154,55 +1161,6 @@ def test_hosted_forced_tool_choice_rejects_persisted_structured_default(streamin
         "tool_choice": "required",
         "parallel_tool_calls": True,
     }
-    with pytest.raises(ValueError, match=r"tools cannot be combined.*structured outputs"):
-        asyncio.run(_hosted_tool_result(engine, payload, streaming))
+    with pytest.raises(ValueError, match=match):
+        asyncio.run(engine._generate(payload, _forwarded_base_record(engine)))
     assert vllm_engine.sampling_params is None
-
-
-def test_hosted_forced_tool_choice_with_thinking_requires_a_reasoning_parser() -> None:
-    vllm_engine = _RecordingToolEngine()
-    engine = _engine(vllm_engine, thinking=True)
-    engine.reasoning_parser = None
-    payload = {
-        "model_id": "adapter",
-        "messages": [{"role": "user", "content": "weather"}],
-        "tools": _tool_payload(),
-        "tool_choice": "required",
-        "parallel_tool_calls": True,
-    }
-    with pytest.raises(ValueError, match="tool_choice with thinking enabled require"):
-        asyncio.run(_hosted_tool_result(engine, payload, False))
-    assert vllm_engine.sampling_params is None
-
-
-def test_hosted_auto_tool_choice_adds_no_constraint() -> None:
-    vllm_engine = _RecordingToolEngine()
-    engine = _engine(vllm_engine)
-    payload = {
-        "model_id": "adapter",
-        "messages": [{"role": "user", "content": "weather"}],
-        "tools": _tool_payload(),
-        "tool_choice": "auto",
-        "parallel_tool_calls": True,
-    }
-    choice = asyncio.run(_hosted_tool_result(engine, payload, False))
-    assert vllm_engine.sampling_params.structured_outputs is None
-    assert choice["finish_reason"] == "tool_calls"
-
-
-def test_hosted_envelope_canonicalizes_and_checks_named_tool_choice() -> None:
-    controls = {
-        "model_id": "adapter",
-        "messages": [{"role": "user", "content": "weather"}],
-        "tools": _forced_tool_payload(),
-        "parallel_tool_calls": True,
-    }
-    named = {"type": "function", "function": {"name": "search-web"}}
-    request = OpenAIGenerateRequest.model_validate({**controls, "tool_choice": named})
-    assert request.tool_choice == named
-    required = OpenAIGenerateRequest.model_validate({**controls, "tool_choice": "required"})
-    assert required.tool_choice == "required"
-    with pytest.raises(ValidationError, match="'missing', which is not a declared tool"):
-        OpenAIGenerateRequest.model_validate(
-            {**controls, "tool_choice": {"type": "function", "function": {"name": "missing"}}}
-        )

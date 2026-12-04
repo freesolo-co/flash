@@ -1025,56 +1025,28 @@ def test_packaged_route_treats_tool_choice_none_as_inactive() -> None:
 
 
 @pytest.mark.parametrize(
-    "tool_choice",
-    ["required", {"type": "function", "function": {"name": "weather"}}],
-    ids=["required", "named"],
+    ("tool_choice", "status"),
+    [
+        ("required", 200),
+        ({"type": "function", "function": {"name": "weather"}}, 200),
+        # the packaged app reports request validation generically; vllm is never reached.
+        ({"type": "function", "function": {"name": "nope"}}, 422),
+    ],
+    ids=["required", "named", "undeclared"],
 )
-def test_packaged_route_accepts_forced_tool_choice_and_sdk_store(tool_choice) -> None:
+def test_packaged_route_accepts_forced_tool_choice_and_sdk_store(tool_choice, status) -> None:
     owner, runtime = _published_owner(thinking_default=False)
+    weather = {"type": "object", "properties": {"city": {"type": "string"}}}
+    tools = [{"type": "function", "function": {"name": "weather", "parameters": weather}}]
+    body = _chat_body(tools=tools, tool_choice=tool_choice, store=True)
     app = create_app(owner, bearer_token=AUTH_TOKEN)
-    tools = [
-        {
-            "type": "function",
-            "function": {
-                "name": "weather",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"city": {"type": "string"}},
-                    "required": ["city"],
-                    "additionalProperties": False,
-                },
-            },
-        }
-    ]
-
     response = asyncio.run(
-        _request(
-            app,
-            "POST",
-            "/v1/chat/completions",
-            headers=_auth(),
-            json=_chat_body(tools=tools, tool_choice=tool_choice, store=True),
-        )
+        _request(app, "POST", "/v1/chat/completions", headers=_auth(), json=body)
     )
 
-    assert response.status_code == 200, response.text
-    assert runtime.generation_requests[-1].tool_choice == tool_choice
-    accepted = len(runtime.generation_requests)
-
-    unknown = asyncio.run(
-        _request(
-            app,
-            "POST",
-            "/v1/chat/completions",
-            headers=_auth(),
-            json=_chat_body(
-                tools=tools, tool_choice={"type": "function", "function": {"name": "nope"}}
-            ),
-        )
-    )
-    # the packaged app reports request validation generically; the request never reaches vllm.
-    assert unknown.status_code == 422
-    assert len(runtime.generation_requests) == accepted
+    assert response.status_code == status, response.text
+    requests = runtime.generation_requests
+    assert (requests[-1].tool_choice == tool_choice) if status == 200 else requests == []
 
 
 @pytest.mark.parametrize(

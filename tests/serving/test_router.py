@@ -1719,24 +1719,16 @@ class _PayloadPool(FakePool):
         )
 
 
-def _weather_tools() -> list[dict]:
-    return [
-        {
-            "type": "function",
-            "function": {
-                "name": "weather",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"city": {"type": "string"}},
-                    "required": ["city"],
-                    "additionalProperties": False,
-                },
-            },
-        }
-    ]
-
-
-def _png_data_uri() -> str:
+@pytest.mark.parametrize(
+    ("tool_choice", "status"),
+    [
+        ("required", 200),
+        ({"type": "function", "function": {"name": "weather"}}, 200),
+        ({"type": "function", "function": {"name": "lookup"}}, 422),
+    ],
+    ids=["required", "named", "undeclared"],
+)
+def test_chat_route_forwards_forced_tool_choice_with_images_and_store(tool_choice, status) -> None:
     import base64
     import io
 
@@ -1744,57 +1736,27 @@ def _png_data_uri() -> str:
 
     buffer = io.BytesIO()
     Image.new("RGB", (2, 2), (1, 2, 3)).save(buffer, format="PNG")
-    return f"data:image/png;base64,{base64.b64encode(buffer.getvalue()).decode()}"
-
-
-@pytest.mark.parametrize(
-    "tool_choice",
-    ["required", {"type": "function", "function": {"name": "weather"}}],
-    ids=["required", "named"],
-)
-def test_chat_route_forwards_forced_tool_choice_with_images_and_store(tool_choice) -> None:
+    uri = f"data:image/png;base64,{base64.b64encode(buffer.getvalue()).decode()}"
+    weather = {"type": "object", "properties": {"city": {"type": "string"}}}
     pool = _PayloadPool()
-    client = _serve(pool, _router_for("qa", QWEN))
-    response = client.post(
+    response = _serve(pool, _router_for("qa", QWEN)).post(
         "/v1/chat/completions",
         json={
             "model": _revision_id("qa"),
             "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url", "image_url": {"url": _png_data_uri()}},
-                        {"type": "text", "text": "weather in the pictured city?"},
-                    ],
-                }
+                {"role": "user", "content": [{"type": "image_url", "image_url": {"url": uri}}]}
             ],
-            "tools": _weather_tools(),
+            "tools": [{"type": "function", "function": {"name": "weather", "parameters": weather}}],
             "tool_choice": tool_choice,
             "store": True,
             "metadata": {"source": "sdk"},
         },
     )
 
-    assert response.status_code == 200, response.text
-    payload = pool.payloads[-1]
-    assert payload.tool_choice == tool_choice
-    assert payload.tools[0]["function"]["name"] == "weather"
-    assert "store" not in payload.model_dump()
-
-
-def test_chat_route_rejects_named_tool_choice_for_undeclared_tool() -> None:
-    pool = _PayloadPool()
-    client = _serve(pool, _router_for("qa", QWEN))
-    response = client.post(
-        "/v1/chat/completions",
-        json={
-            "model": _revision_id("qa"),
-            "messages": [{"role": "user", "content": "hi"}],
-            "tools": _weather_tools(),
-            "tool_choice": {"type": "function", "function": {"name": "lookup"}},
-        },
-    )
-
-    assert response.status_code == 422
-    assert "'lookup', which is not a declared tool" in response.json()["detail"]
-    assert pool.payloads == []
+    assert response.status_code == status, response.text
+    if status != 200:
+        assert "'lookup', which is not a declared tool" in response.json()["detail"]
+        assert pool.payloads == []
+        return
+    assert pool.payloads[-1].tool_choice == tool_choice
+    assert "store" not in pool.payloads[-1].model_dump()

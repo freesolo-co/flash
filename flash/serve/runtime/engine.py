@@ -16,7 +16,12 @@ from flash.content.stop_tokens import chat_stop_token_ids
 from flash.content.structured_options import vllm_structured_kwargs
 from flash.serve.request.runtime_support import argument_names, reasoning_compatibility_guard
 from flash.serve.request.tool_calls import tools_active
-from flash.serve.request.tool_choice import parse_tools, tool_choice_structured_outputs
+from flash.serve.request.tool_choice import (
+    forced_tool_names,
+    parse_tools,
+    require_tool_call,
+    tool_choice_structured_outputs,
+)
 
 from .adapters import AdapterBinding, AdapterManager
 from .errors import (
@@ -84,14 +89,22 @@ class _StreamState:
     prompt_tokens: int | None = None
     cached_tokens: int = 0
     cached_reported: bool = False
+    forced: bool = False
 
     @classmethod
     def create(
-        cls, n: int, top_logprobs: int, tools: Any = None, *, thinking: bool = False
+        cls,
+        n: int,
+        top_logprobs: int,
+        tools: Any = None,
+        *,
+        thinking: bool = False,
+        forced: bool = False,
     ) -> _StreamState:
         return cls(
             n=n,
             top_logprobs=top_logprobs,
+            forced=forced,
             choices={
                 index: _ChoiceStreamState(
                     token_ids=[],
@@ -147,6 +160,7 @@ class _StreamState:
                 elif parsed.content:
                     choice.text += parsed.content
                     events.append((StreamDelta(index=index, text=parsed.content), None))
+            require_tool_call(self.forced, finish_reason, error_type=ServingRuntimeError)
             choice.finish_reason = finish_reason
             choice.tool_calls = tool_calls
             events.append(
@@ -177,8 +191,18 @@ def _parse_tools(request: GenerationRequest) -> Any:
     return parse_tools(request.tools, request.tool_choice)
 
 
+def _forced(request: GenerationRequest) -> bool:
+    return bool(forced_tool_names(request.tools, request.tool_choice))
+
+
 def _generation_choice(
-    index: int, output: Any, *, top_logprobs: int, tools: Any = None, thinking: bool = False
+    index: int,
+    output: Any,
+    *,
+    top_logprobs: int,
+    tools: Any = None,
+    thinking: bool = False,
+    forced: bool = False,
 ) -> GenerationChoice:
     token_ids = tuple(int(value) for value in (getattr(output, "token_ids", None) or []))
     finish_reason = getattr(output, "finish_reason", None)
@@ -192,6 +216,7 @@ def _generation_choice(
             text = parsed.content or ""
             tool_calls = parsed.calls
             finish_reason = "tool_calls"
+    require_tool_call(forced, finish_reason, error_type=ServingRuntimeError)
     return GenerationChoice(
         index=index,
         text=text,
@@ -387,6 +412,7 @@ class VllmLoraRuntime:
                 ),
                 tools=_parse_tools(request),
                 thinking=bool(thinking),
+                forced=_forced(request),
             )
             for index, output in sorted(complete_indexed_outputs(final_output, n=request.n).items())
         )
@@ -439,6 +465,7 @@ class VllmLoraRuntime:
                     response_logprob_width(request.top_logprobs, request.logprob_token_ids),
                     _parse_tools(request),
                     thinking=bool(thinking),
+                    forced=_forced(request),
                 )
                 output = first_output
                 while True:

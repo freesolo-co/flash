@@ -127,65 +127,60 @@ def _assert_tool_image_prompt(image_prompt: str, text_prompt: str) -> None:
     assert "<tool_response>\nsunny\n</tool_response>" in image_prompt
 
 
-@pytest.mark.parametrize("block_history", [False, True], ids=["plain-history", "block-history"])
-@pytest.mark.parametrize("thinking", [False, True])
-def test_packaged_image_tool_prompt_equals_text_prompt_with_placeholders(
-    thinking: bool, block_history: bool
-) -> None:
+def _packaged_prompts(image_messages, text_messages, controls, thinking) -> tuple[str, str]:
     from flash.serve.runtime import EngineConfig, GenerationRequest
     from flash.serve.runtime.prompt import PromptPreparer
 
     preparer = PromptPreparer(
         EngineConfig(model="model", image_limit=4), _CharTokenizer(), _processor()
     )
-    image_messages = _messages(with_image=True, block_history=block_history)
-    choice = "required" if block_history else "auto"
-    tool_controls = {"tools": TOOLS, "tool_choice": choice, "parallel_tool_calls": True}
-    image_request = GenerationRequest(messages=image_messages, **tool_controls)
-    text_request = GenerationRequest(messages=_text_equivalent(image_messages), **tool_controls)
-
-    prepared = asyncio.run(preparer.prepare(image_request, thinking))
+    prepared = asyncio.run(
+        preparer.prepare(GenerationRequest(messages=image_messages, **controls), thinking)
+    )
     try:
-        image_prompt = prepared.value["prompt"]
         assert len(prepared.images) == 1
         assert prepared.value["multi_modal_data"]["image"] is prepared.images[0]
+        image_prompt = prepared.value["prompt"]
     finally:
         prepared.close()
-    text_prompt = _decode(
-        asyncio.run(preparer.prepare(text_request, thinking)).value["prompt_token_ids"]
+    text = asyncio.run(
+        preparer.prepare(GenerationRequest(messages=text_messages, **controls), thinking)
     )
-    _assert_tool_image_prompt(image_prompt, text_prompt)
+    return image_prompt, _decode(text.value["prompt_token_ids"])
 
 
-@pytest.mark.parametrize("block_history", [False, True], ids=["plain-history", "block-history"])
-@pytest.mark.parametrize("thinking", [False, True])
-def test_hosted_image_tool_prompt_equals_text_prompt_with_placeholders(
-    thinking: bool, block_history: bool
-) -> None:
+def _hosted_prompts(image_messages, text_messages, controls, thinking) -> tuple[str, str]:
     from flash.serving.src.engine.lora_engine import _LoraEngineImpl
     from flash.serving.src.io.openai_request import OpenAIGenerateRequest
 
     engine = object.__new__(_LoraEngineImpl)
     engine.base_model = "Qwen/Qwen3.5-9B"
-    engine.processor = _processor()
-    engine.tokenizer = _CharTokenizer()
-    engine._prompt_token_cache = None
-    engine._prompt_cache_size = 0
-    image_messages = _messages(with_image=True, block_history=block_history)
-    choice = "required" if block_history else "auto"
-    tool_controls = {"tools": TOOLS, "tool_choice": choice, "parallel_tool_calls": True}
-    image_payload = OpenAIGenerateRequest.model_validate(
-        {"model_id": "adapter", "messages": image_messages, **tool_controls}
-    )
-    text_payload = OpenAIGenerateRequest.model_validate(
-        {"model_id": "adapter", "messages": _text_equivalent(image_messages), **tool_controls}
-    )
+    engine.processor, engine.tokenizer = _processor(), _CharTokenizer()
+    engine._prompt_token_cache, engine._prompt_cache_size = None, 0
 
-    prompt_input = asyncio.run(engine._prepare_prompt_input(image_payload, thinking))
+    def payload(messages):
+        body = {"model_id": "adapter", "messages": messages, **controls}
+        return OpenAIGenerateRequest.model_validate(body)
+
+    prompt_input = asyncio.run(engine._prepare_prompt_input(payload(image_messages), thinking))
     try:
-        image_prompt = prompt_input["prompt"]
         assert set(prompt_input) == {"prompt", "multi_modal_data"}
+        image_prompt = prompt_input["prompt"]
     finally:
         engine._close_prompt_images(prompt_input)
-    text_prompt = _decode(engine._tokenize_prompt(text_payload, thinking))
+    return image_prompt, _decode(engine._tokenize_prompt(payload(text_messages), thinking))
+
+
+@pytest.mark.parametrize("stack", [_packaged_prompts, _hosted_prompts], ids=["packaged", "hosted"])
+@pytest.mark.parametrize("block_history", [False, True], ids=["plain-history", "block-history"])
+@pytest.mark.parametrize("thinking", [False, True])
+def test_image_tool_prompt_equals_text_prompt_with_placeholders(
+    stack: Any, thinking: bool, block_history: bool
+) -> None:
+    image_messages = _messages(with_image=True, block_history=block_history)
+    choice = "required" if block_history else "auto"
+    controls = {"tools": TOOLS, "tool_choice": choice, "parallel_tool_calls": True}
+    image_prompt, text_prompt = stack(
+        image_messages, _text_equivalent(image_messages), controls, thinking
+    )
     _assert_tool_image_prompt(image_prompt, text_prompt)

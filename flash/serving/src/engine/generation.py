@@ -16,7 +16,12 @@ from flash.serve.request.tool_calls import (
     tools_active,
     validate_tool_request_contract,
 )
-from flash.serve.request.tool_choice import parse_tools, tool_choice_structured_outputs
+from flash.serve.request.tool_choice import (
+    forced_tool_names,
+    parse_tools,
+    require_tool_call,
+    tool_choice_structured_outputs,
+)
 from flash.serve.runtime.sampling import (
     complete_indexed_outputs,
     indexed_outputs,
@@ -103,7 +108,9 @@ def _sampling_params(
     )
 
 
-def _choice(index: int, output: Any, *, top_logprobs: int, tools: Any = None) -> dict[str, Any]:
+def _choice(
+    index: int, output: Any, *, top_logprobs: int, tools: Any = None, forced: bool = False
+) -> dict[str, Any]:
     token_ids = [int(value) for value in (getattr(output, "token_ids", None) or [])]
     finish_reason = getattr(output, "finish_reason", None)
     if not isinstance(finish_reason, str) or not finish_reason:
@@ -116,6 +123,7 @@ def _choice(index: int, output: Any, *, top_logprobs: int, tools: Any = None) ->
             text = parsed.content or ""
             tool_calls = parsed.calls
             finish_reason = "tool_calls"
+    require_tool_call(forced, finish_reason)
     return {
         "index": index,
         "text": text,
@@ -293,6 +301,7 @@ async def generate(
                 payload.top_logprobs, payload.logprob_token_id_tuple
             ),
             tools=active_tools,
+            forced=bool(forced_tool_names(payload.tools, payload.tool_choice)),
         )
         for index, output in sorted(complete_indexed_outputs(final_output, n=payload.n).items())
     ]
@@ -407,6 +416,8 @@ def _consume_stream_output(
                     usage_kwargs,
                 )
             )
+            forced = bool(forced_tool_names(payload.tools, payload.tool_choice))
+            require_tool_call(forced, state["finish_reason"])
     return events
 
 

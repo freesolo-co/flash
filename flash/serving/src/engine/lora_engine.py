@@ -470,15 +470,11 @@ class _LoraEngineImpl(TextPromptTokenizer):
     ) -> tuple[Any, bool | None, dict[str, Any] | None]:
         """Resolve fresh request-local grammar params and reasoning state.
 
-        ``spec`` is an internal grammar (a forced tool_choice) used in place of the caller's or
-        the adapter's structured outputs, which it never combines with.
+        ``spec`` is a forced tool_choice's grammar, used in place of caller or adapter outputs.
         """
-        subject = (
-            "structured outputs with thinking enabled require"
-            if spec is None
-            else "a required or named tool_choice with thinking enabled requires"
-        )
+        subject = "a required or named tool_choice with thinking enabled requires"
         if spec is None:
+            subject = "structured outputs with thinking enabled require"
             request_spec = getattr(payload, "structured_outputs", None)
             spec = request_spec if request_spec is not None else record.structured_outputs
         if not spec:
