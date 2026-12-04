@@ -46,6 +46,9 @@ class PreparedJob:
     estimated_cost_usd: float
     adapter_identity: dict | None = None
     prompt_budget: object | None = None
+    # display-only typical charge (``CostEstimate.expected_usd``). ``estimated_cost_usd`` stays the
+    # cap that affordability authorizes; nothing holds or bills on this one.
+    expected_cost_usd: float | None = None
 
 
 def _with_model_disk(spec: JobSpec, info) -> dict:
@@ -158,7 +161,12 @@ def prepare_job(
     from flash.cost.currency import usd_amount
     from flash.cost.spec import estimate_for_spec
 
-    estimated_cost_usd = usd_amount(estimate_for_spec(worker_spec).total_usd)
+    estimate = estimate_for_spec(worker_spec)
+    estimated_cost_usd = usd_amount(estimate.total_usd)
+    expected = getattr(estimate, "expected_usd", None)
+    expected_cost_usd = (
+        min(estimated_cost_usd, usd_amount(expected)) if expected is not None else None
+    )
     # derive the rl prompt budget from the same resolved spec the quote is built from, so the
     # reported budget describes the run that was actually priced and submitted.
     from flash.engine.plan.prompt_budget import rl_prompt_budget
@@ -173,6 +181,7 @@ def prepare_job(
         estimated_cost_usd=estimated_cost_usd,
         adapter_identity=adapter_identity,
         prompt_budget=prompt_budget,
+        expected_cost_usd=expected_cost_usd,
     )
 
 
@@ -360,6 +369,7 @@ def _submit_prepared_job(
         state="queued",
         spec=public_spec.to_dict(),
         estimated_cost_usd=estimated_cost_usd,
+        expected_cost_usd=prepared.expected_cost_usd,
         billing_context=billing_context,
         billing_state="pending" if billing_context else None,
         platform_context=platform_context,

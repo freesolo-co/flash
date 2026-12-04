@@ -991,7 +991,7 @@ def allocate(
     return _cheapest_allocation(
         candidates,
         need=need,
-        cost_per_step=None if provider == "spot" else cost_per_step,
+        cost_per_step=cost_per_step,
         provider_rank=provider_rank,
         preferred_width=preferred_width,
     )

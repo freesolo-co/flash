@@ -266,12 +266,16 @@ def sdk(monkeypatch):
         Volume=SimpleNamespace(from_name=volume),
         Secret=SimpleNamespace(from_dict=secret),
         Sandbox=SimpleNamespace(create=AsyncMethod(create), from_name=AsyncMethod(lookup)),
-        exception=SimpleNamespace(NotFoundError=Missing),
+        exception=SimpleNamespace(NotFoundError=Missing, ResourceExhaustedError=QuotaFull),
     )
     monkeypatch.setattr(
         api, "call", lambda operation, **kw: asyncio.run(operation(module, object()))
     )
     return state
+
+
+class QuotaFull(Exception):
+    """Stands in for modal.exception.ResourceExhaustedError."""
 
 
 def launch(**overrides):
@@ -326,6 +330,17 @@ def test_unreconciled_create_names_the_cause_class_but_never_its_text(sdk):
         launch()
     assert error.value.cause == "GpuCapacityTimeout"
     assert "private transport detail" not in str(error.value) + error.value.cause
+
+
+def test_quota_refusal_with_no_sandbox_is_a_definitive_capacity_refusal(sdk):
+    from flash.providers.core.base import CapacityUnavailableError
+
+    sdk.create_error = QuotaFull("workspace GPU limit reached")
+    with pytest.raises(CapacityUnavailableError) as error:
+        launch()
+    assert error.value.definitive
+    assert error.value.cause == "QuotaFull"
+    assert "workspace GPU limit" not in str(error.value)
 
 
 def test_name_collision_with_different_spec_fails_closed(sdk):

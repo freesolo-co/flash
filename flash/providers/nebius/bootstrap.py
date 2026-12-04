@@ -43,9 +43,23 @@ def boot_progress_blob(hf_repo, phase, run_id, attempt):
     return f"{repo_prefix(hf_repo)}/{phase}/{run_id}/nebius_boot_{attempt}.json"
 
 
-def startup_script(payload, capsule, image, *, deadline_at):
+def weight_cache_source():
+    """The stdlib-only host module the launcher runs to stage base weights (``weight_cache_host``)."""
+    import inspect
+
+    from flash.engine.support.model_snapshot import snapshot_has_weights
+    from flash.providers.nebius import weight_cache_host
+
+    lines = inspect.getsource(weight_cache_host).splitlines()
+    host = "\n".join(line for line in lines if not line.endswith("# flash-only"))
+    return inspect.getsource(snapshot_has_weights) + "\n\n" + host + "\n"
+
+
+def startup_script(payload, capsule, image, *, deadline_at, weight_cache=None):
+    """``weight_cache``: {"model", "revision", "mount_tag"} when the VM has the cache attached."""
     capsule_ref = publish_capsule(payload, capsule, deadline_at=deadline_at)
     bundle = {
+        "weight_cache": weight_cache,
         "payload": payload,
         "capsule": capsule_ref,
         "image": image,
@@ -56,7 +70,14 @@ def startup_script(payload, capsule, image, *, deadline_at):
         ),
     }
     # Large source descriptors and runtime secrets stay in private storage, not the API's script.
-    source = "BUNDLE = " + repr(bundle) + "\n" + WORKER
+    source = (
+        "BUNDLE = "
+        + repr(bundle)
+        + "\nWEIGHT_CACHE_SOURCE = "
+        + repr(weight_cache_source())
+        + "\n"
+        + WORKER
+    )
     ref = _publish(payload, source.encode(), "py", deadline_at=deadline_at)
     ref["sas"] = payload["env"]["FLASH_ARTIFACT_BLOB_SAS_URL"]
     encoded = base64.b64encode(json.dumps(ref).encode()).decode()
@@ -122,6 +143,8 @@ def report():
         used=shutil.disk_usage('/var/lib/docker' if os.path.isdir('/var/lib/docker') else '/').used
     except OSError:
         used=None
+    if boot['stage']=='staging_weights':
+        used=boot.get('staged',0)
     body=json.dumps({'stage':boot['stage'],'reason':boot['reason'],'disk_used':used}).encode()
     try:
         put=urllib.request.Request(blob_url(BUNDLE['boot_blob']),data=body,method='PUT',
@@ -159,6 +182,31 @@ def pull(image):
         done.set()
     stage('failed','worker image pull failed')
     raise RuntimeError('worker image pull failed')
+def weight_stager():
+    # The base-weight cache is an optimization: any failure here means the worker downloads them.
+    try:
+        ns={'__name__':'flash_weight_cache'}
+        exec(compile(WEIGHT_CACHE_SOURCE,'weight_cache_host','exec'),ns)
+        stager=ns['Stager'](BUNDLE.get('weight_cache'),payload['env'].get('HF_TOKEN',''))
+        stager.start()
+        return stager
+    except Exception:
+        return None
+def staged_weights(stager):
+    if stager is None:
+        payload['env'].pop('FLASH_WEIGHT_CACHE_DIR',None)
+        return []
+    try:
+        if BUNDLE.get('weight_cache'):
+            stage('staging_weights')
+        def progress(staged):
+            boot['staged']=staged
+            report()
+        entry=stager.finish(deadline_at=BUNDLE['deadline_at'],report=progress)
+        return stager.apply(payload['env'],entry)
+    except Exception:
+        payload['env'].pop('FLASH_WEIGHT_CACHE_DIR',None)
+        return []
 def run():
     if time.time() >= BUNDLE['deadline_at']:
         raise RuntimeError('deadline reached')
@@ -173,9 +221,12 @@ def run():
     if hashlib.sha256(data).hexdigest()!=BUNDLE['capsule']['sha256']:
         raise RuntimeError('Flash capsule checksum mismatch')
     (root/'capsule.pyz').write_bytes(data)
-    (root/'payload.env').write_text('FLASH_BOOTSTRAP_PAYLOAD='+json.dumps(payload,separators=(',',':'))+'\\n')
+    # stage the base weights onto the shared cache while the image pulls
+    stager=weight_stager()
     stage('pulling_image')
     pull(BUNDLE['image'])
+    cache_args=staged_weights(stager)
+    (root/'payload.env').write_text('FLASH_BOOTSTRAP_PAYLOAD='+json.dumps(payload,separators=(',',':'))+'\\n')
     stage('starting_worker')
     custom=json.loads(payload['job_spec_json']).get('algorithm')=='custom'
     seconds=int(BUNDLE['deadline_at']-time.time())
@@ -183,7 +234,7 @@ def run():
         raise RuntimeError('deadline reached')
     command=['timeout','--signal=TERM','--kill-after=30',str(seconds),
         'docker','run','--rm','--gpus','all','--ipc=host','--env-file',str(root/'payload.env'),
-        '-v','/opt/flash/capsule.pyz:/opt/flash/capsule.pyz:ro',
+        '-v','/opt/flash/capsule.pyz:/opt/flash/capsule.pyz:ro',*cache_args,
         '--workdir','/root/flash']
     if custom:
         command+=['-p','8000:8000']
@@ -198,7 +249,7 @@ except Exception:
     # URLs can contain SAS credentials: never print a host traceback.
     print('Flash worker bootstrap failed',flush=True)
     # Only the VM that owns the claim reports; once the worker runs, its own markers speak.
-    if boot['stage'] in ('claimed','pulling_image'):
+    if boot['stage'] in ('claimed','pulling_image','staging_weights'):
         stage('failed','host launcher failed at '+boot['stage'])
 finally:
     subprocess.run(['shutdown','-h','now'],check=False)

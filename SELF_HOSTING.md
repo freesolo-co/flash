@@ -31,6 +31,21 @@ plane:
   NVIDIA container toolkit, Python 3 and outbound registry/Azure access. Set
   `preemptible_vm_limit` to the region's `compute.instance.preemptible.count` quota so runs
   wait for a free slot instead of being refused.
+
+  Optional `weight_cache_filesystem_id` (`computefilesystem-...`) gives a region a shared
+  base-model weight cache, so a retry after a preemption doesn't download the base weights again
+  on billed GPU time. Create a Nebius shared filesystem in that region's project (size it for the
+  catalog models you train: about 2 GB per billion parameters per model revision; one revision of
+  every catalog model is ~177 GB, so 512 GiB holds a few revisions and can be grown later) and
+  set its id here. Each Spot VM in the region attaches it with mount tag `flash-weights`. While
+  the worker image pulls, the VM's launcher mounts the filesystem over virtiofs at
+  `/mnt/flash-weights` and fills `flash-weights-v1/<model>/<commit>` once. It fills a private
+  staging directory, publishes it with an atomic rename, and uses a lease file so only one VM
+  downloads a given model at a time. The worker then sees that entry at `/weight-cache`. A
+  region without the setting, a create that refuses the filesystem, a failed mount or a failed
+  fill all fall back to the worker downloading the weights itself, as before. The cache never
+  evicts anything, so to reclaim space delete old `<commit>` directories while no Spot VM is
+  running.
 - `FLASH_NEBIUS_ACCOUNTS` (optional, replaces the two above): several Nebius accounts, each
   with its own tenant, quotas and `nebius` CLI profile. Nebius counts preemptible-VM and GPU
   quotas per tenant and region, so a second account adds its own slots in every region it

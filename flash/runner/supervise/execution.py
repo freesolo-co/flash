@@ -14,6 +14,7 @@ from flash._internal.background import checkpoint, pause
 from flash.core.spec import JobSpec
 from flash.runner.lifecycle.attempts import AttemptLaunchClaim
 from flash.runner.supervise.retry_decision import (
+    QUOTA_EXHAUSTED_FAILURE,
     SPOT_CAPACITY_EXHAUSTED_FAILURE,
     UNRECONCILED_CREATE_FAILURE,
     FailureObservation,
@@ -445,7 +446,7 @@ def _handle_callback(ctx: _SubmitContext, prepared, candidate_plan):
 
 def _submit_provider(ctx: _SubmitContext, prepared, candidate_plan):
     claim, _, attempt_runtime_secrets, _ = prepared
-    _, chosen, _, run_spec = candidate_plan
+    candidates, chosen, _, run_spec = candidate_plan
     from flash.providers.core.base import (
         CapacityUnavailableError,
         PollResult,
@@ -471,6 +472,17 @@ def _submit_provider(ctx: _SubmitContext, prepared, candidate_plan):
         }
         if attempt_runtime_secrets:
             submit_kwargs["runtime_secrets"] = attempt_runtime_secrets
+        if chosen.provider == "spot":
+            # spot picks the class when a VM comes up: offer it only what allocation kept (the
+            # need fit and any retry vram floor), at the chosen card count.
+            count = getattr(chosen, "gpu_count", 1)
+            submit_kwargs["_admissible_gpus"] = tuple(
+                dict.fromkeys(
+                    c.gpu
+                    for c in candidates or ()
+                    if c.provider == "spot" and getattr(c, "gpu_count", 1) == count
+                )
+            )
         return provider.submit_attempt(run_spec, **submit_kwargs), False
     except _TerminalHandleRace:
         raise
@@ -478,6 +490,17 @@ def _submit_provider(ctx: _SubmitContext, prepared, candidate_plan):
         # nothing is running: every affordable Spot pair already failed this run twice.
         return PollResult(False, failure=SPOT_CAPACITY_EXHAUSTED_FAILURE, detail=str(exc)), True
     except CapacityUnavailableError as exc:
+        if chosen.provider == "modal" and getattr(exc, "cause", "") == "ResourceExhaustedError":
+            # the workspace GPU quota is full: a larger GPU hits the same quota, so requeue the
+            # same shape (paced below) instead of failing or climbing.
+            return (
+                PollResult(
+                    False,
+                    failure=QUOTA_EXHAUSTED_FAILURE,
+                    detail="Modal GPU quota is full; requeuing (nothing was provisioned)",
+                ),
+                True,
+            )
         # Either the provider definitively refused the create (quota/capacity) and nothing was
         # provisioned, or the outcome is unknown and bounded reconciliation found nothing yet (the
         # next attempt cancels any late resource before it creates). Both requeue; only the first
@@ -648,10 +671,13 @@ def _handle_failure(ctx: _SubmitContext, prepared, outcome):
     retry_delay = (
         _retry_delay(ctx, plan.infra_retry_ordinal) if plan.retry and candidate_not_started else 0.0
     )
-    requeued = result.failure == "no_capacity" or (
+    requeued = result.failure in ("no_capacity", QUOTA_EXHAUSTED_FAILURE) or (
         result.failure == "poll_error" and gpu_never_assigned
     )
-    if plan.retry and requeued and getattr(chosen, "provider", "") in ("spot", "lambda"):
+    paced = getattr(chosen, "provider", "") in ("spot", "lambda") or (
+        result.failure == QUOTA_EXHAUSTED_FAILURE
+    )
+    if plan.retry and requeued and paced:
         # Wait like the Spot price queue instead of hammering a provider that just said no.
         remaining = _load_run_deadline_at(ctx.spec.run_id) - time.time()
         retry_delay = max(retry_delay, min(SPOT_CAPACITY_REQUEUE_SECONDS, max(0.0, remaining)))

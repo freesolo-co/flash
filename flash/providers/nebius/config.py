@@ -18,11 +18,17 @@ all key on it, so each account's per-region quotas are counted separately. ``pre
 is optional (the region's `compute.instance.preemptible.count` quota; set it so runs queue for a
 free slot instead of being refused). Ownership is the tenant, so adding or removing a region never
 orphans a live VM's handle; the first account's tenant is the run-level owner scope.
+
+``weight_cache_filesystem_id`` is optional too: a Nebius shared filesystem
+(``computefilesystem-...``) in that site's project and region, attached to every Spot VM there as
+the base-model weight cache (see ``weight_cache_host``). Without it the site's VMs download the base
+weights themselves, as before.
 """
 
 import hashlib
 import json
 import os
+import re
 import shutil
 from dataclasses import dataclass
 
@@ -39,6 +45,8 @@ class Region:
     account: str = ""
     profile: str = ""  # the nebius CLI profile; "" uses the CLI's default profile
     tenant_id: str = ""
+    # a shared filesystem in this site's project holding the base-model weight cache; "" for none
+    weight_cache_filesystem_id: str = ""
 
     def __post_init__(self) -> None:
         if not self.nebius_region:
@@ -73,10 +81,19 @@ def _parse_regions(data, *, where, account="", profile="", tenant=""):
         limit = entry.get("preemptible_vm_limit")
         if limit is not None and (type(limit) is not int or limit < 1):
             raise ValueError(f"{where}[{region!r}].preemptible_vm_limit must be a positive integer")
+        filesystem = entry.get("weight_cache_filesystem_id")
+        if filesystem is not None and (
+            not isinstance(filesystem, str)
+            or not re.fullmatch(r"computefilesystem-[A-Za-z0-9_-]+", filesystem.strip())
+        ):
+            raise ValueError(
+                f"{where}[{region!r}].weight_cache_filesystem_id must be a computefilesystem- id"
+            )
         key = f"{account}/{region}" if account else region
         result[key] = Region(
             key,
             preemptible_vm_limit=limit,
+            weight_cache_filesystem_id=(filesystem or "").strip(),
             nebius_region=region,
             account=account,
             profile=profile,
@@ -155,6 +172,19 @@ def configured() -> bool:
         return bool(tenant_id() and regions()) and shutil.which("nebius") is not None
     except ValueError:
         return False
+
+
+def weight_cache_sites() -> dict[str, str]:
+    """Site key -> weight-cache filesystem id, for every site that has one."""
+    try:
+        sites = regions()
+    except ValueError:
+        return {}
+    return {
+        key: site.weight_cache_filesystem_id
+        for key, site in sites.items()
+        if site.weight_cache_filesystem_id
+    }
 
 
 def _fingerprint(tenant: str) -> str:

@@ -35,7 +35,10 @@ from flash.engine.worker.train.entry.prompt_rows import (
     prompt_message_features,
 )
 from flash.engine.worker.train.entry.sft_train import _hydra_val
-from flash.engine.worker.verl.capabilities import rollout_max_num_seqs
+from flash.engine.worker.verl.capabilities import (
+    rollout_cudagraph_capture_sizes,
+    rollout_max_num_seqs,
+)
 from flash.engine.worker.verl.parallelism import (
     ULYSSES_SEQUENCE_PARALLEL_SIZE,
     resolve_reshard_after_forward,
@@ -197,6 +200,32 @@ def _algorithm_overrides(cfg: dict) -> list[str]:
         # when calculate_log_probs is true (agent_loop.py:124,501), and ray_trainer.py:1608 gates
         # correction on that key. without it these overrides silently do nothing, including multi-turn.
         "actor_rollout_ref.rollout.calculate_log_probs=True",
+        *_bypass_old_log_prob_overrides(cfg),
+    ]
+
+
+def _bypass_old_log_prob_overrides(cfg: dict) -> list[str]:
+    """Reuse the rollout's log-probs as old_log_prob when there is one update per rollout.
+
+    With ppo_epochs=1 the actor has not moved between rollout and update, so a second actor forward
+    to recompute old_log_prob only re-measures the rollout/train numeric mismatch. verl's bypass mode
+    skips it; the PPO ratio pi/pi_rollout then carries that correction. measured 2026-12-03 on
+    Qwen3.5-9B GRPO: -16% step time, reward unchanged (0.929 vs 0.925/0.932 baselines).
+    """
+    if int(cfg.get("ppo_epochs", 1)) != 1:
+        return []
+    # the ratio pi/pi_rollout now absorbs every rollout/train numeric gap, and PPO clipping drops
+    # tokens where it is large. measured only for dense text-only models with bf16 kv; fp8 kv,
+    # fused-expert MoE (no router replay) and vision inputs widen that gap, so they keep the
+    # recompute until measured.
+    if cfg.get("fp8_kv") or cfg.get("target_parameters") or cfg.get("multimodal"):
+        return []
+    # bypass skips the forward that reported actor/entropy (the collapse diagnostic). ask the
+    # update's forward for it instead: the fused kernel computes it per token in its chunks, and
+    # with entropy_coeff 0 it never enters the loss. it arrives as actor/entropy_loss.
+    return [
+        "algorithm.rollout_correction.bypass_mode=True",
+        "actor_rollout_ref.actor.calculate_entropy=True",
     ]
 
 
@@ -312,6 +341,11 @@ def _actor_overrides(cfg: dict) -> list[str]:
     ]
 
 
+def _cudagraph_capture_sizes_override(max_num_seqs: int) -> str:
+    sizes = ",".join(str(size) for size in rollout_cudagraph_capture_sizes(max_num_seqs))
+    return f"actor_rollout_ref.rollout.cudagraph_capture_sizes=[{sizes}]"
+
+
 def _rollout_overrides(cfg: dict) -> list[str]:
     """configure generation, batching, and rollout engine behavior."""
     return [
@@ -335,6 +369,11 @@ def _rollout_overrides(cfg: dict) -> list[str]:
         # per-slot recurrent state from that number, both up front -- so a 32-sequence run paid a
         # 1024-sequence reservation and OOMed during capture with most of the card still free.
         f"actor_rollout_ref.rollout.max_num_seqs={rollout_max_num_seqs(int(cfg['prompts_per_step']) * int(cfg['group_size']))}",
+        # capture graphs only up to that slot count instead of vllm's 2x default; with lora every
+        # rung is captured twice, so the unused top half was pure startup time.
+        _cudagraph_capture_sizes_override(
+            rollout_max_num_seqs(int(cfg["prompts_per_step"]) * int(cfg["group_size"]))
+        ),
         # multi-turn runs flash's own agent loop, registered in the child by flash_grpo_plugin. the
         # stock single_turn_agent generates once and returns; it has no notion of an environment
         # reply, so a multi-turn env on the default loop would train on first turns only.
@@ -590,6 +629,65 @@ def resolve_gpu_mem_util(
         return _DEFAULT_GPU_MEM_UTIL
 
 
+# token budget per actor micro-batch, as a multiple of one full sequence (engine_len). larger
+# budgets pack more sequences per forward/backward: measured 2026-12-03 on identical GRPO jobs,
+# 4x cut step time 20% (Qwen3.5-9B, H100) and 48% (4B). the largest multiplier whose estimated
+# update peak fits RL_TOKEN_BUDGET_HEADROOM of the card is used; 1 is the old one-sequence floor.
+RL_TOKEN_BUDGET_MULTIPLIERS = (4, 2)
+RL_TOKEN_BUDGET_HEADROOM = 0.75
+
+
+def resolve_rl_token_budget_multiplier(
+    inp: dict, *, gpu_type: str, sleep_unsupported: bool, thinking: bool = False
+) -> int:
+    """How many full sequences one actor micro-batch may hold; 1 whenever unsure.
+
+    Only with the rollout engine asleep during the update (otherwise its KV pool shares the card),
+    a known card, and a resolvable model size. Never raises: sizing must not stop a launch.
+    """
+    if sleep_unsupported or not (gpu_type or "").strip():
+        return 1
+    try:
+        from flash.core.catalog import MODELS
+        from flash.engine.plan.vram import (
+            catalog_geometry_trusted,
+            grpo_update_peak_gb,
+            resolve_params_b,
+        )
+        from flash.providers.core.base import get_gpu_info
+
+        card_gb = float(get_gpu_info(gpu_type).vram_gb)
+        model_id = str(inp["model_id"])
+        revision = str(inp.get("model_revision") or "")
+        catalog_info = MODELS.get(model_id)
+        info = catalog_info if catalog_geometry_trusted(catalog_info, revision) else None
+        params_b = float(
+            (getattr(catalog_info, "params_b", 0.0) or 0.0)
+            if (catalog_info is not None and not revision)
+            else (resolve_params_b(model_id, revision=revision) or 0.0)
+        )
+        if card_gb <= 0 or params_b <= 0:
+            return 1
+        engine_len = int(inp["engine_len"])
+        for multiplier in RL_TOKEN_BUDGET_MULTIPLIERS:
+            peak = grpo_update_peak_gb(
+                params_b,
+                engine_len * multiplier,
+                lora_rank=int(inp["lora_rank"]),
+                group_size=int(inp["group_size"]),
+                vocab=int(getattr(catalog_info, "vocab_size", 0) or 0) or 248_320,
+                active_params_b=float(getattr(info, "active_params_b", 0.0) or 0.0) or None,
+                model_info=info,
+                thinking=thinking,
+            )
+            if peak <= RL_TOKEN_BUDGET_HEADROOM * card_gb:
+                return multiplier
+        return 1
+    except Exception as e:
+        print(f"[rl-verl] token budget sizing failed ({e}); using one sequence per micro-batch")
+        return 1
+
+
 def _build_verl_training_cfg(
     inp: dict,
     *,
@@ -645,8 +743,11 @@ def _build_verl_training_cfg(
         "max_model_len": engine_len,
         # one full-length sequence is the floor: a budget below engine_len cannot schedule the
         # longest sequence the engine will ever produce, and verl would fail to place it in any
-        # micro-batch. this is the same sequence_length-derived budget sft use.
-        "max_token_len_per_gpu": engine_len,
+        # micro-batch. a memory-checked multiple of it packs several sequences per forward.
+        "max_token_len_per_gpu": engine_len
+        * resolve_rl_token_budget_multiplier(
+            inp, gpu_type=gpu_type, sleep_unsupported=sleep_unsupported, thinking=thinking
+        ),
         "max_prompt_len": inp["max_prompt_len"],
         "max_completion": inp["max_completion"],
         "max_response_len": inp["max_response_len"],
@@ -724,6 +825,7 @@ def _build_verl_train_notes(
     grad_norm_evidence: list[dict] | None = None,
     multi_turn_accounting: dict | None = None,
     context: WorkerContext,
+    ppo_max_token_len_per_gpu: int | None = None,
 ) -> dict:
     return {
         "backend": "verl",
@@ -771,7 +873,7 @@ def _build_verl_train_notes(
         # there is no constant to report, and reporting a fabricated one would read as comparable.
         "per_device_train_batch_size": None,
         "gradient_accumulation_steps": None,
-        "ppo_max_token_len_per_gpu": inp["engine_len"],
+        "ppo_max_token_len_per_gpu": ppo_max_token_len_per_gpu or inp["engine_len"],
         "wandb_project": wandb_project,
         "wandb_run_name": wandb_run_name,
         # the sdk's link_wandb reads notes["wandb_url"]; an in-process trainer gets it from the parent's live

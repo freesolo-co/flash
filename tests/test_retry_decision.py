@@ -38,7 +38,7 @@ def _observe(failure: str, chosen=None, candidates=(), *, cache=False) -> Failur
     return FailureObservation(failure, chosen, candidates, cache)
 
 
-@pytest.mark.parametrize("failure", ["stalled", "poll_error", "no_capacity", "oom"])
+@pytest.mark.parametrize("failure", ["poll_error", "no_capacity", "oom"])
 def test_candidate_bound_failures_select_only_strictly_larger_candidates(failure):
     small = _candidate("modal", "A100 SXM", 80)
     equal = _candidate("modal", "H100", 80)
@@ -61,17 +61,78 @@ def test_candidate_bound_failures_select_only_strictly_larger_candidates(failure
     assert restored.select_candidate((equal, larger)) == ((larger,), larger)
 
 
+@pytest.mark.parametrize(
+    ("requeue", "provider"),
+    [("quota_exhausted", "modal"), ("no_capacity", "spot"), ("no_capacity", "lambda")],
+)
+def test_a_requeue_between_stalls_does_not_grant_a_second_stall_retry(requeue, provider):
+    """stalled -> quota/capacity requeue (nothing provisioned) -> stalled: the second stall stops,
+    and the requeue itself still retries."""
+    chosen = _candidate(provider, "H100", 80)
+    retry_state, plan = transition_failure(
+        RetryState(5, 2, 1), _observe("stalled", chosen, (chosen,)), attempt=0
+    )
+    assert plan.retry
+    for attempt in (1, 2):  # repeated refusals between the two paid attempts
+        retry_state, plan = transition_failure(
+            retry_state, _observe(requeue, chosen, (chosen,)), attempt=attempt
+        )
+        assert plan.retry
+        assert retry_state.infra_used == 1
+    retry_state, plan = transition_failure(
+        retry_state, _observe("stalled", chosen, (chosen,)), attempt=3
+    )
+    assert not plan.retry
+    assert "also stalled" in plan.action
+
+
+def test_a_requeue_without_a_prior_stall_is_recorded_as_itself():
+    chosen = _candidate("modal", "H100", 80)
+    retry_state, _ = transition_failure(
+        RetryState(5, 2, 1), _observe("quota_exhausted", chosen, (chosen,)), attempt=0
+    )
+    assert retry_state.last_decision.failure == "quota_exhausted"
+    retry_state, plan = transition_failure(
+        retry_state, _observe("stalled", chosen, (chosen,)), attempt=1
+    )
+    assert plan.retry
+
+
 def test_candidate_bound_failure_stops_when_only_equal_vram_remains():
     failed = _candidate("modal", "A100 SXM", 80)
     equal = _candidate("modal", "H100", 80)
     retry_state, plan = transition_failure(
         RetryState(2, 2, 1),
-        _observe("stalled", failed, (failed, equal)),
+        _observe("poll_error", failed, (failed, equal)),
         attempt=0,
     )
 
     assert not plan.retry
     assert retry_state.select_candidate((equal,))[1] is None
+
+
+def test_stall_retries_once_on_the_same_shape():
+    failed = _candidate("modal", "L40S", 48)
+    larger = _candidate("modal", "A100 SXM", 80)
+    retry_state, plan = transition_failure(
+        RetryState(2, 2, 1),
+        _observe("stalled", failed, (failed, larger)),
+        attempt=0,
+    )
+
+    assert plan.retry
+    assert "same L40S" in plan.action
+    assert retry_state.infra_used == 1
+    # the VRAM floor is not raised: the failed shape stays eligible and keeps allocator order.
+    assert retry_state.select_candidate((failed, larger)) == ((failed, larger), failed)
+
+    retry_state, plan = transition_failure(
+        retry_state,
+        _observe("stalled", failed, (failed, larger)),
+        attempt=1,
+    )
+    assert not plan.retry
+    assert "also stalled" in plan.action
 
 
 def test_retry_selection_preserves_allocator_order_among_larger_candidates():
@@ -483,3 +544,26 @@ def test_pre_gpu_requeue_requires_that_this_attempt_recorded_no_handle():
     # a GPU was provisioned for this attempt, then polling or teardown raised: not pre-GPU.
     assert not _gpu_never_assigned(True, {"attempt": 3}, 3)
     assert not _gpu_never_assigned(False, {}, 3)
+
+
+@pytest.mark.parametrize("budget", [0, 2])
+def test_modal_quota_refusal_requeues_same_shape_without_spending_budget(budget):
+    # Modal's workspace GPU quota refusing a create used to end the run as unreconciled_create.
+    chosen = _candidate("modal", "H100", 80)
+    larger = _candidate("modal", "H200", 141)
+    current = RetryState(budget, 2, 1)
+    for attempt in range(budget + 3):
+        current, plan = transition_failure(
+            current, _observe("quota_exhausted", chosen, (chosen, larger)), attempt=attempt
+        )
+        assert plan.retry
+        assert plan.infra_retry_ordinal is None
+        assert "GPU quota is full" in plan.action
+        assert current.infra_used == 0
+        assert current.select_candidate((chosen, larger))[1] == chosen
+
+
+def test_quota_exhausted_is_an_infra_failure():
+    from flash.runner.supervise.retry_decision import failure_class
+
+    assert failure_class("quota_exhausted") == "infra"

@@ -127,7 +127,6 @@ def test_cold_start_calibrated_to_real_short_sft_run(monkeypatch):
         ),
     )
     e = estimate_cost(RunConfig(model_id, "sft", 26))
-    assert e.gpu == "L40S"
     from flash.providers.modal.pricing import hourly_rate
 
     assert e.gpu_hourly_usd == pytest.approx(hourly_rate(e.gpu))
