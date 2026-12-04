@@ -935,6 +935,19 @@ def estimate_cost(
     setup = min(setup, cap_s)
     train = max(0.0, cap_s - setup) if wall_capped else raw_train
     wall = setup + train
+    total_usd = train / 3600.0 * hourly * billed_gpu_count
+
+    # the typical charge, display-only. never above the cap: the run stops at the same wall cap,
+    # and a figure above the authorized amount would contradict the number the balance is held on.
+    from flash.cost.expected import expected_hourly_usd, expected_train_seconds
+
+    expected_train = min(
+        train, expected_train_seconds(config, gpu, billed_gpu_count, quote_provider)
+    )
+    expected_hourly = expected_hourly_usd(
+        gpu, quote_provider, hourly, allocated=allocation is not None
+    )
+    expected_usd = min(total_usd, expected_train / 3600.0 * expected_hourly * billed_gpu_count)
 
     return CostEstimate(
         model_id=config.model_id,
@@ -954,6 +967,8 @@ def estimate_cost(
         # the width the run LAUNCHES on, which a small batch can bound below the billed count.
         # billing follows the rented cards; the vram a shape offers follows the ranks that join.
         executed_gpu_count=executed_gpu_count(config, billed_gpu_count),
-        total_usd=train / 3600.0 * hourly * billed_gpu_count,
+        total_usd=total_usd,
         notes=_notes(config, raw_train, wall_capped, cap_s),
+        expected_usd=expected_usd,
+        expected_train_seconds=expected_train,
     )

@@ -262,6 +262,13 @@ class CostEstimate:
     # same positional-constructor reason as RunConfig's trailing fields; 0 means "not stamped",
     # which falls back to gpu_count rather than claiming a width nobody computed.
     executed_gpu_count: int = 0
+    # the TYPICAL charge: the same model with its worst-case terms (every grpo completion at
+    # max_completion_tokens, a pessimistic first update, the costliest Spot class) replaced by
+    # measured ones. display-only and never above ``total_usd``, which stays the CAP that
+    # affordability authorizes and legacy/custom pricing scales. None when the estimator did not
+    # compute one (custom sessions, older pickled estimates). appended for the same reason.
+    expected_usd: float | None = None
+    expected_train_seconds: float | None = None
 
     @property
     def wall_clock_hours(self) -> float:
@@ -315,7 +322,14 @@ class CostEstimate:
             f"Wall clock : {self.wall_clock_hours:.2f} h",
             f"Billable   : {self.billable_hours:.2f} h (training only)",
         ]
+        if self.expected_usd is not None:
+            lines.append(
+                f"Expected   : {format_usd(self.expected_usd)} (typical charge; you are billed "
+                "metered training time)"
+            )
         lines.append(f"TOTAL      : {format_usd(self.total_usd)}")
+        if self.expected_usd is not None:
+            lines[-1] += " (upper bound; held against your balance)"
         if self.notes:
             lines.append("Notes      :")
             lines.extend(f"  - {n}" for n in self.notes)

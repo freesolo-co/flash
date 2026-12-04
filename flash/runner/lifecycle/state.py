@@ -122,6 +122,10 @@ class RunStatus:
     # Submit-time flash.cost quote. Successful runs copy this into cost_usd at completion so the
     # customer is charged exactly what was estimated before paid work started.
     estimated_cost_usd: float | None = None
+    # the submit-time TYPICAL charge (``CostEstimate.expected_usd``), never above
+    # ``estimated_cost_usd``. display-only: affordability, legacy quote-share and custom-session
+    # pricing all stay on ``estimated_cost_usd``, the cap. None for older records and custom runs.
+    expected_cost_usd: float | None = None
     error: str | None = None
     # why a failed run failed: "infra" (provider, machine, or a service the run depends on, after
     # the infrastructure retry budget) or "job" (the run's own code, config, or memory needs).

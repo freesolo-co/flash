@@ -39,7 +39,7 @@ charge = billable_train_seconds / 3600 × rate-card $/hr for the rented card × 
   GPU sits reserved while the client script prepares data or waits for rewards.
 
 The quote shown by `flash train --cost` is the **estimate** of that charge. It is no longer the
-amount billed.
+amount billed. It has two figures; see [Expected charge vs cap](#expected-charge-vs-cap).
 
 ## Why
 
@@ -138,6 +138,50 @@ Per-run charged vs. actual training cost before this change (live runs):
 | SFT 0.8B | $0.30 | $0.42 | 0.72× (under) |
 | GRPO 9B on 2× H100 | $3.34 | $3.97 | 0.84× (under) |
 | SFT 9B cancelled at step 150/1500 | $1.02 | $0.66 | 1.55× |
+
+## Expected charge vs cap
+
+A quote carries two numbers:
+
+| field | meaning | used for |
+|---|---|---|
+| `estimated_cost_usd` (`CostEstimate.total_usd`) | **cap**: the worst case (every GRPO completion at `max_completion_tokens`, pessimistic first update, the costliest Spot class) | affordability precheck, legacy quote-share and custom-session pricing. Unchanged |
+| `expected_cost_usd` (`CostEstimate.expected_usd`) | **expected**: the typical metered charge, never above the cap | display only (`flash train --cost`, live-run cost) |
+
+The expected figure (`flash/cost/expected.py`) is the same model with the worst-case terms replaced
+by values fitted to the 2026-12-03 perf A/B baseline arms (metered window, exact phase timings):
+
+| term | cap | expected | evidence |
+|---|---|---|---|
+| SFT first update (one-time) | 250 s + 5 s/B | 85 s | measured first update minus one step: 76–94 s, no size trend |
+| SFT per-step floor | 0.10 s | 1.0 s | 9B/4B steps ran 1.2–1.6 s above the FLOPs term |
+| MoE SFT compute | MFU 0.45 on total params | × 0.45 | 35B-A3B H200 ran 0.43× the cap's term |
+| GRPO token work per step | `max_completion_tokens` | × 0.62 | 4B/9B/27B at a 384-token cap |
+| Spot rate | costliest class | planned class's tariff | settlement bills the class rented |
+
+Measured runs (dollars; expected/cap on the rented shape):
+
+| run | rented | old quote = cap | expected | actual |
+|---|---|---|---|---|
+| SFT 9B 40 steps | H100 | $0.53 | $0.31 | $0.330–0.347 |
+| SFT 4B 40 steps | H100 | $0.41 | $0.22 | $0.264 |
+| SFT 35B-A3B 15 steps | H200 | $0.83 | $0.32 | $0.315 |
+| SFT 9B 40 steps | L40S | $0.32 | $0.20 | $0.366 |
+| SFT 4B 40 steps | L40S | $0.24 | $0.14 | $0.262 |
+| GRPO 9B 15 steps | H100 | $5.94 | $3.76 | $3.236–3.254 |
+| GRPO 4B 15 steps | H100 | $5.21 | $3.29 | $3.676 |
+| GRPO 27B 10 steps | B200 | $8.54 | $5.50 | $6.357 |
+| GRPO 9B 3 steps | H100 | $1.30 | $0.87 | $0.870–0.928 |
+| GRPO 9B 12 steps (prod) | RTX Pro 6000 | $4.37 recorded ($4.65 reconstructed) | $2.94 | $0.842 |
+
+Known limits:
+- **L40S SFT** runs ~2.7× slower than its throughput figure, so both numbers under-run it (the cap
+  by up to 13%) until that figure is corrected.
+- **Short-answer GRPO** (the prod 9B run above: 64 s steps where the A/B ran 169 s on a faster card)
+  still reads ~3.5× high. The fraction is fitted, not a sampled completion length: the control
+  plane cannot run the environment to measure one.
+- The SFT per-step floor is bounded by a single 800-step run (~2 s/step total); long runs clamp to
+  the cap.
 
 ## Re-running the calibration
 
