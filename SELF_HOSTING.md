@@ -35,7 +35,8 @@ plane:
   Optional `weight_cache_filesystem_id` (`computefilesystem-...`) gives a region a shared
   base-model weight cache, so a retry after a preemption doesn't download the base weights again
   on billed GPU time. Create a Nebius shared filesystem in that region's project (size it for the
-  catalog models you train: about 2 GB per billion parameters per model revision, e.g. 2 TiB) and
+  catalog models you train: about 2 GB per billion parameters per model revision; one revision of
+  every catalog model is ~177 GB, so 512 GiB holds a few revisions and can be grown later) and
   set its id here. Each Spot VM in the region attaches it with mount tag `flash-weights`. While
   the worker image pulls, the VM's launcher mounts the filesystem over virtiofs at
   `/mnt/flash-weights` and fills `flash-weights-v1/<model>/<commit>` once. It fills a private
