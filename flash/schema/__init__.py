@@ -508,8 +508,7 @@ def _validate_gpu_section(
     gpu_spec = GpuSpec(provider=provider, spot=spot, max_count=max_count)
 
     # the card count is never authored: every run auto-sizes to the smallest fitting geometry-safe
-    # shape, at most `max_count` cards when set. custom runs are bounded by their placement shapes
-    # (one Spot card, or up to two Modal cards).
+    # shape, at most `max_count` cards when set. custom runs always run on exactly one card.
     requested_gpu_count = max_count or None
     if algorithm == "custom":
         from flash.schema.custom import validate_custom_gpu_count
@@ -521,8 +520,8 @@ def _validate_gpu_section(
             else min(custom_count, requested_gpu_count)
         )
         if max_count and requested_gpu_count is not None:
-            # store the ceiling clipped to the custom placement shape (one Spot card, two Modal
-            # cards) so allocation's custom shape check never sees an unsupported exact width.
+            # store the ceiling clipped to the custom placement shape (one card) so allocation's
+            # custom shape check never sees an unsupported exact width.
             gpu_spec = replace(gpu_spec, max_count=requested_gpu_count)
     unresolved_warmstart_rank = bool(init_from_adapter) and "lora_rank" not in train_raw
     # the client cannot resolve a run id to the source adapter metadata, so rank 32 is only a

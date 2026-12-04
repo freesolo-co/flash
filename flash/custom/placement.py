@@ -1,8 +1,8 @@
-"""Memory admission for one-process custom training with GPU-resident layer sharding."""
+"""Memory admission for one-process, one-GPU custom training."""
 
 import math
 
-MAX_GPUS = 2
+MAX_GPUS = 1  # custom training is single-card; no layer sharding across GPUs
 
 
 def per_device_vram_gb(model_id, train, count, *, total_need=None):
@@ -22,7 +22,7 @@ def per_device_vram_gb(model_id, train, count, *, total_need=None):
     if count == 1:
         return need
     if count != MAX_GPUS:
-        raise ValueError("custom training supports one or two Modal GPUs")
+        raise ValueError("custom training runs on exactly one GPU")
     info = get_model(model_id)
     rank = _positive_int_or_default(_sizing_value(train, "lora_rank"), 16)
     resident = info.params_b * 2 + _lora_memory_gb(
@@ -35,12 +35,13 @@ def per_device_vram_gb(model_id, train, count, *, total_need=None):
 
 
 def fitting_candidates(candidates, model_id, train, *, total_need):
-    """Keep only allocations that fit the custom worker on every device."""
+    """Keep only one-card allocations that fit the custom worker."""
     return [
         candidate
         for candidate in candidates
-        if candidate.vram_gb
-        >= per_device_vram_gb(model_id, train, candidate.gpu_count, total_need=total_need)
+        if candidate.gpu_count == MAX_GPUS
+        and candidate.vram_gb
+        >= per_device_vram_gb(model_id, train, MAX_GPUS, total_need=total_need)
     ]
 
 
@@ -51,7 +52,7 @@ def preview_gpu(model_id, train, max_count, *, total_need):
 
     shapes = [
         (hourly_rate(gpu.name) * count, count, gpu.name)
-        for count in (1, 2)
+        for count in (MAX_GPUS,)
         if count <= max_count
         for gpu in GPU_INFO.values()
         if gpu.validated

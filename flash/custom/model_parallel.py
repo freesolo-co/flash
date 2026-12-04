@@ -1,4 +1,4 @@
-"""Keep a custom model's whole decoder layers on one or two local CUDA devices."""
+"""Load a custom model onto its one CUDA device (custom training is single-card)."""
 
 
 def load_placement(model_id, rank, context, gpu_count):
@@ -7,7 +7,7 @@ def load_placement(model_id, rank, context, gpu_count):
     from flash.custom.placement import MAX_GPUS, per_device_vram_gb
 
     if type(gpu_count) is not int or gpu_count not in (1, MAX_GPUS):
-        raise ValueError("custom training supports one or two GPUs")
+        raise ValueError("custom training runs on exactly one GPU")
     if torch.cuda.device_count() < gpu_count:
         raise ValueError(f"custom training requires {gpu_count} visible GPUs")
     if gpu_count == 1:
