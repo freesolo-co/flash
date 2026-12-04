@@ -1,6 +1,6 @@
 [project]
 name = "freesolo-flash"
-version = "1.5.19"
+version = "1.5.20"
 description ="Flash — managed LoRA post-training (SFT/GRPO) for Freesolo environments, driven by the `flash` CLI"
 # The training and serving stack is validated on Python 3.11 and 3.12.
 requires-python = ">=3.11,<3.13"
@@ -61,6 +61,9 @@ server = [
     # 0.136 floor keeps modal's serving+serve-runtime pair solvable under vllm's resolver-only <0.137
     # ceiling (omitted from its registry metadata); server alone still resolves fastapi 0.141.1.
     "fastapi>=0.136,<1",
+    # fastapi 0.165 calls opentelemetry._logs.get_logger with the pre-1.46 signature from its
+    # built-in telemetry, so opentelemetry-api 1.46.0 makes every request (health included) 500.
+    "opentelemetry-api>=1.44,<1.46",
     "uvicorn>=0.52,<1",
     # customer-owned modal lifecycle mutations execute in the control plane.
     "modal==1.6.4",
@@ -103,6 +106,9 @@ serving = [
     # modal installs this beside serve-runtime, whose vllm resolver-only ceiling is fastapi<0.137;
     # the shared 0.136 floor is required even though serving alone would resolve fastapi 0.141.1.
     "fastapi>=0.136,<1",
+    # fastapi 0.165 calls opentelemetry._logs.get_logger with the pre-1.46 signature from its
+    # built-in telemetry, so opentelemetry-api 1.46.0 makes every request (health included) 500.
+    "opentelemetry-api>=1.44,<1.46",
     # the same exact pin as `server`, deliberately. both extras drive the same modal lifecycle, and
     # this one is what the serving image installs ALONE -- so a range here lets the container
     # resolve a different modal than the control plane was validated against, on a rebuild that
@@ -158,6 +164,9 @@ dev = [
     "ruff>=0.6,<0.18",
     # mirror server's 0.136 floor so dev remains compatible with the deployed serving extra pair.
     "fastapi>=0.136,<1",
+    # fastapi 0.165 calls opentelemetry._logs.get_logger with the pre-1.46 signature from its
+    # built-in telemetry, so opentelemetry-api 1.46.0 makes every request (health included) 500.
+    "opentelemetry-api>=1.44,<1.46",
     "uvicorn>=0.52,<1",
     "httpx>=0.27",
     # Shared Hub error classification also recognizes requests transport errors.
@@ -210,7 +219,7 @@ artifacts = ["flash/py.typed"]
 # auto-published by .github/workflows/publish-dev.yml: a push to `dev` whose version isn't yet on
 # PyPI publishes it; pushes that don't change it find it already published and no-op. So cutting a
 # dev-channel release = bump this (and [project].version) and merge to `dev`.
-version = "1.5.19"
+version = "1.5.20"
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
