@@ -144,7 +144,7 @@ def test_hardware_choices_and_capacity_fail_closed():
 async def test_uncertain_leases_count_toward_per_release_replica_limit():
     api, ledger = API(), Ledger()
     fleet = Fleet(api, ledger, "dev", clock=lambda: 100)
-    for owner in ("a" * 32, "b" * 32):
+    for owner in ("a" * 32, "b" * 32, "f" * 32, "1" * 32):
         await ledger.put(
             owner,
             {
@@ -191,11 +191,11 @@ async def test_custom_model_maximum_is_enforced_independently(monkeypatch):
     with pytest.raises(RuntimeError, match="replica limit"):
         await fleet.launch("d" * 32, MODEL, "bootstrap", "e" * 40)
     assert api.launches == 3
-    for owner in ("f" * 32, "1" * 32):
+    for owner in ("f" * 32, "1" * 32, "2" * 32, "4" * 32):
         await fleet.launch(owner, "Qwen/Qwen3.5-4B", "bootstrap", "e" * 40)
     with pytest.raises(RuntimeError, match="replica limit"):
-        await fleet.launch("2" * 32, "Qwen/Qwen3.5-4B", "bootstrap", "e" * 40)
-    assert api.launches == 5
+        await fleet.launch("5" * 32, "Qwen/Qwen3.5-4B", "bootstrap", "e" * 40)
+    assert api.launches == 7
 
 
 @pytest.mark.anyio

@@ -301,9 +301,7 @@ def test_shipping_policy_covers_catalog_and_requested_placement():
         assert config.min_capacity == 0
         assert policy.minimum_for(model, "main") == 0
         if model in selected:
-            assert policy.capacity_for(model, "lambda") == (
-                (0, 4) if "9B-Base" in model else (0, 2)
-            )
+            assert policy.capacity_for(model, "lambda") == (0, 4)
             assert placements(model) == selected[model]
     with pytest.raises(ValueError, match="No serving"):
         policy.policy_for("typo")
@@ -325,7 +323,7 @@ def test_mixed_model_decorators_use_independent_capacity(monkeypatch, load_modal
         getattr(app, name).side_effect = passthrough
     mod = load_modal_app_under_stub(modal)
     # 0.8B, 0.8B Base, 4B, 9B, 9B Base, 27B, 35B (the stub environment is not main).
-    expected = [(0, 2), (0, 2), (0, 5), (0, 7), (0, 4), (0, 2), (0, 2)] * 2
+    expected = [(0, 4), (0, 4), (0, 5), (0, 7), (0, 4), (0, 4), (0, 4)] * 2
     assert [
         (c.kwargs["min_containers"], c.kwargs["max_containers"]) for c in app.cls.call_args_list
     ] == expected

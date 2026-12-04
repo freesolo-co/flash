@@ -35,23 +35,24 @@ class ModelPolicy:
 
 
 # Every model scales to zero when idle (2026-11-25): no idle GPU floor in main or dev.
+# Every model may scale to 4 GPUs (2026-12-04); DeepSeek keeps its 1-GPU development pool.
 # Minimums apply to main only; dev always scales to zero when idle.
 # Lambda is preferred; Modal is a scale-to-zero fallback sharing max_capacity.
 # The fleet controller transfers slots as Lambda workers become ready. Handoffs
 # allow one temporary extra GPU, then drain the replaced Modal replica before
 # starting another. lambda_gpus is an allowlist: use the cheapest available offer.
 MODEL_POLICIES = {
-    "Qwen/Qwen3.5-0.8B": ModelPolicy(min_capacity=0, max_capacity=2),
-    "Qwen/Qwen3.5-0.8B-Base": ModelPolicy(min_capacity=0, max_capacity=2),
-    "Qwen/Qwen3.5-4B": ModelPolicy(min_capacity=0, max_capacity=2),
-    "Qwen/Qwen3.5-9B": ModelPolicy(min_capacity=0, max_capacity=2),
+    "Qwen/Qwen3.5-0.8B": ModelPolicy(min_capacity=0, max_capacity=4),
+    "Qwen/Qwen3.5-0.8B-Base": ModelPolicy(min_capacity=0, max_capacity=4),
+    "Qwen/Qwen3.5-4B": ModelPolicy(min_capacity=0, max_capacity=4),
+    "Qwen/Qwen3.5-9B": ModelPolicy(min_capacity=0, max_capacity=4),
     "Qwen/Qwen3.5-9B-Base": ModelPolicy(
         min_capacity=0,
         max_capacity=4,
         lambda_gpus=["H100"],
     ),
-    "Qwen/Qwen3.8-27B": ModelPolicy(min_capacity=0, max_capacity=2),
-    "Qwen/Qwen3.6-35B-A3B": ModelPolicy(min_capacity=0, max_capacity=2),
+    "Qwen/Qwen3.8-27B": ModelPolicy(min_capacity=0, max_capacity=4),
+    "Qwen/Qwen3.6-35B-A3B": ModelPolicy(min_capacity=0, max_capacity=4),
     "deepseek-ai/DeepSeek-V4.1-Flash-1017": ModelPolicy(
         min_capacity=0,
         max_capacity=4,
