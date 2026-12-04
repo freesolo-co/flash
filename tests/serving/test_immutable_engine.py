@@ -458,6 +458,33 @@ def test_loaded_adapter_requests_skip_the_volume_readiness_scan(tmp_path: Path) 
     assert all(request is first for request in rest)
 
 
+def test_loaded_adapter_requests_do_not_take_the_adapter_lock(tmp_path: Path) -> None:
+    record = _revision("a" * 40)
+    engine = _hot_path_engine(tmp_path, [])
+    payload = internal_adapter_payload(record)
+
+    async def exercise():
+        first, _ = await engine._lora_request(record.model_id, payload)
+        lock = await engine._adapter_lock(record_key(record))
+        async with lock:  # e.g. a slow cold path holding it: loaded requests do not queue.
+            again, current = await asyncio.wait_for(
+                engine._lora_request(record.model_id, payload), timeout=1
+            )
+        assert again is first
+        assert current == engine.registry.get(*record_key(record))
+        # a different source for the same id must take the locked path (and wait for it).
+        other = internal_adapter_payload(_revision("c" * 40))
+        async with lock:
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(engine._lora_request(record.model_id, other), 0.05)
+        # after unregister the fast path never serves the removed adapter.
+        result = await engine._unregister(record.org_id, record.model_id, None)
+        assert result["removed"] == record.model_id
+        assert engine._loaded_lora_request_unlocked(record) is None
+
+    asyncio.run(exercise())
+
+
 def test_loaded_lora_fast_path_requires_loaded_current_source(tmp_path: Path) -> None:
     record = _revision("a" * 40)
     engine = _hot_path_engine(tmp_path, [])
