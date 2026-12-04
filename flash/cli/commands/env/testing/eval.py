@@ -110,15 +110,6 @@ def _environment_tools(environment) -> list[dict] | None:
     return list(tools) if tools else None
 
 
-def _has_image_blocks(messages: list[dict]) -> bool:
-    return any(
-        isinstance(block, dict) and block.get("type") in {"image", "image_url"}
-        for message in messages
-        if isinstance(message.get("content"), list)
-        for block in message["content"]
-    )
-
-
 def _served_tool_turn(payload: object, tools: list[dict]) -> str:
     """The raw turn text behind one served tool-enabled chat response.
 
@@ -158,11 +149,8 @@ def _generate_response(
     client, target: str, messages: list[dict], args, tools: list[dict] | None = None
 ) -> str:
     if tools:
-        if _has_image_blocks(messages):
-            raise ValueError(
-                "environment tool_schemas are not supported on image-bearing cases "
-                "(training refuses them too)"
-            )
+        # image cases go out with their tools too (data-uri image blocks, as training renders the
+        # processor prompt with tools=); the serving deployment must accept that combination.
         response = _served_tool_turn(
             client.chat(
                 target,
