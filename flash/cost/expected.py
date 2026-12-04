@@ -9,6 +9,7 @@ from __future__ import annotations
 from flash.cost.analytical import (
     GRPO_CARD_STEP_SCALE,
     MOE_STEP_OVERHEAD_S,
+    STEP_FLOOR_SHARDED_FRACTION,
     _is_moe,
     compile_seconds,
     method_card_speedup,
@@ -89,6 +90,22 @@ GRPO_EXPECTED_FIRST_UPDATE_S = 90.0
 GRPO_EXPECTED_FIRST_UPDATE_S_PER_ACTIVE_B = 1.5
 
 
+def _sharded_floor_seconds(
+    config: RunConfig, gpu: str, gpu_count: int, provider: str = ""
+) -> float:
+    """The per-completion floor exactly as ``sharded_step_seconds`` carries it into the cap.
+
+    The cap's step holds the card-scaled floor; only STEP_FLOOR_SHARDED_FRACTION of the unscaled
+    floor is divided by the card speedup, the rest stays whole. Subtracting the single-card floor
+    instead would remove decode/update work on a multi-card shape.
+    """
+    n = config.normalized()
+    floor = step_floor_seconds(gpu, max(0, int(n.batch_size or 0) * int(n.group_size or 0)))
+    unsharded = floor * (1.0 - STEP_FLOOR_SHARDED_FRACTION)
+    speedup = method_card_speedup(config, gpu_count, gpu, provider)
+    return (floor * GRPO_CARD_STEP_SCALE.get(gpu, 1.0) - unsharded) / speedup + unsharded
+
+
 def _expected_rollout_step_seconds(
     config: RunConfig, gpu: str, gpu_count: int, provider: str = ""
 ) -> float:
@@ -100,8 +117,7 @@ def _expected_rollout_step_seconds(
     capped = sharded_step_seconds(config, gpu, gpu_count, provider)
     n = config.normalized()
     completions = max(0, int(n.batch_size or 0) * int(n.group_size or 0))
-    floor = step_floor_seconds(gpu, completions) * GRPO_CARD_STEP_SCALE.get(gpu, 1.0)
-    token_work = max(0.0, capped - floor)
+    token_work = max(0.0, capped - _sharded_floor_seconds(config, gpu, gpu_count, provider))
     active_b = active_params_b(config.model_id, config.model_revision)
     step = (
         GRPO_EXPECTED_STEP_BASE_S

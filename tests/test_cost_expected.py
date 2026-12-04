@@ -399,6 +399,20 @@ def test_grpo_expected_step_drops_the_caps_per_completion_floor():
     assert E.GRPO_EXPECTED_COMPLETION_FRACTION * (capped - floor) < expected < capped
 
 
+def test_multi_card_grpo_expected_keeps_token_work():
+    # the cap shards part of the floor across cards; subtracting the whole single-card floor
+    # clamped token work to zero, so 64/128/384-token limits all quoted the same step.
+    steps = [
+        E._expected_rollout_step_seconds(
+            RunConfig(Q4, "grpo", 10, completion_len=length, seq_len=1024, batch_size=64),
+            "H100",
+            2,
+        )
+        for length in (64, 128, 384)
+    ]
+    assert steps[0] < steps[1] < steps[2]
+
+
 def test_grpo_expected_step_never_exceeds_the_capped_step():
     for completion_len in (8, 64, 384, 4096):
         config = RunConfig(Q27, "grpo", 10, completion_len=completion_len, seq_len=1024)
