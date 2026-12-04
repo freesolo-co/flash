@@ -20,6 +20,7 @@ import pytest
 from PIL import Image
 from pydantic import ValidationError
 
+import flash.serve.request.exact_json as exact_json_module
 import flash.serve.request.openai as openai_module
 import flash.serve.request.text_scan as text_scan
 import flash.serve.request.tool_calls as request_tool_calls_module
@@ -728,14 +729,14 @@ def test_an_ascii_declaration_is_settled_without_scanning_for_surrogates(
     slower, so without a spy the fast path could be dropped and every test would still pass.
     """
     searched: list[str] = []
-    real = request_tool_calls_module._SURROGATE_RANGE
+    real = exact_json_module._SURROGATE_RANGE
 
     class _CountingRange:
         def search(self, value: str) -> object:
             searched.append(value)
             return real.search(value)
 
-    monkeypatch.setattr(request_tool_calls_module, "_SURROGATE_RANGE", _CountingRange())
+    monkeypatch.setattr(exact_json_module, "_SURROGATE_RANGE", _CountingRange())
 
     assert normalize_tools(_unicode_declaration("function-description", "plain ascii only"))
     assert searched == []
