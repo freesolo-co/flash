@@ -1,6 +1,7 @@
 """Run a user's local Python entry point against a normal managed Flash run."""
 
 import asyncio
+import importlib.util
 import inspect
 import json
 import runpy
@@ -36,6 +37,23 @@ def _older_plane(error):
             "previous Flash CLI release without [environment]."
         )
     return None
+
+
+def _warn_without_torch():
+    """Say before a GPU is rented that a torch loss will fail on this controller.
+
+    A torch-free loss (forward_backward_custom(..., gradients=True)) still works, so this warns
+    rather than refusing; without it the run fails only after the model is loaded.
+    """
+    if importlib.util.find_spec("torch") is not None:
+        return
+    print(
+        "warning: torch is not installed in this controller's environment. A torch loss "
+        "(forward_backward_custom without gradients=True, or flash.custom.starter's losses) "
+        "will fail after the GPU is rented and the model is loaded; install it first with "
+        "pip install 'freesolo-flash[custom]'.",
+        file=sys.stderr,
+    )
 
 
 def submit_custom(api, payload, *, client_train_schema=None):
@@ -221,6 +239,7 @@ def run_custom(args, spec, authored_train_keys):
         if not callable(entry):
             raise ValueError("custom.file must define main(client) or async def main(client)")
         inspect.signature(entry).bind(None)
+        _warn_without_torch()
         status = submit_custom(
             api, spec_payload(spec, authored_train_keys), client_train_schema=schema
         )

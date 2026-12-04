@@ -32,8 +32,10 @@ def render(messages):
 
 
 def make_dpo_loss(reference, prompt_lengths, *, beta=0.1):
-    import torch
-    import torch.nn.functional as functional
+    from flash.custom.client import _require_torch
+
+    torch = _require_torch()
+    functional = torch.nn.functional
 
     # reference probabilities stay frozen at the initial adapter. chosen/rejected rows are paired.
     reference_scores = [
