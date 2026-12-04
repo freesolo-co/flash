@@ -57,15 +57,15 @@ runs decide, because historical "actual" values include unobservable queue time.
 
 | term | before | after |
 |---|---|---|
-| SFT effective MFU (vs `effective_train_tflops`) | 0.25 | 0.85 |
-| SFT attention term (× mean example tokens / 32768) | — | 2.0 |
-| SFT per-step floor | 0.8 s | 0.10 s |
-| SFT first update (one-time) | — | 250 s + 5 s × active params (B) |
+| SFT effective MFU (vs `effective_train_tflops`) | 0.25 | 0.85; **0.96 since 2026-12-03** |
+| SFT attention term (× mean example tokens / 32768) | — | 2.0; **1.77 since 2026-12-03** |
+| SFT per-step floor | 0.8 s | 0.10 s; **0.32 s since 2026-12-03** |
+| SFT first update (one-time) | — | 250 s + 5 s × active params (B); **78 s + 0.5 s/B since 2026-12-03** |
 | MoE SFT MFU (total params) | 0.10 | 0.45 |
 | Image SFT fixed image-batch work (multimodal profiles only) | — | 0.41 s/micro-batch |
 | GRPO step floor | 62.7 s + 0.805 s/completion | 3.5 s + 0.466 s/completion |
 | GRPO decode / update MFU | 0.12 / 0.35 | 0.25 / 0.72 |
-| GRPO first update (one-time) | — | 60 s + 6 s × active params (B) |
+| GRPO first update (one-time) | — | 60 s + 6 s × active params (B); **105 s + 6 s/B since 2026-12-03** |
 
 ### Historical runs (1,469 completed, on-demand, single attempt)
 
@@ -220,6 +220,55 @@ Not covered: L40S SFT (the planner no longer picks it for SFT); GRPO on 0.8B-Bas
 (those runs failed with ZeroLearningSignal); 35B-A3B GRPO on Spot (needs 183 GB); 35B custom on
 Modal (cancelled). The custom figure assumes a light controller with one `forward_backward` +
 `optim_step` per step; a heavier local script bills its own wait time.
+
+## Refit 2026-12-03 (Spot and Modal)
+
+Data: every completed, single-attempt, metered SFT/GRPO production run from 2026-11-14 to
+2026-12-03 (4,298 runs; 139 multi-attempt runs excluded). Each run was re-estimated on the shape it
+actually rented (`estimate_cost(cfg, allocation=<rented provider/class/count>)`) and compared with
+its metered `billable_by_attempt` seconds. Spot is Mithril before 2026-12-02 and Nebius after.
+Modal had only 3 metered runs in the window (research traffic is Spot-only).
+
+The one-time first update was the stale term. The meter starts at the first optimizer update, so it
+is billed, and the quote priced it at 250 s + 5 s/B (≈299 s for 9B). Measured: SFT 9B median 82 s
+(n=3,257), 0.8B 89 s (n=121), flat since mid-November, and 56–61 s on Modal L40S. GRPO 9B median
+160 s (n=886).
+
+Lowering the first update alone exposed the SFT per-step floor: two live 450-step runs on a tiny
+dataset (61k tokens) then quoted 0.47-0.55x, because each step really costs ~0.4 s beyond its
+token FLOPs. A joint fit of steady seconds = floor x steps + scale x (token FLOPs + attention) on
+the production runs (environment holdout) gives floor 0.32 s/step and scale 0.887, applied as SFT
+MFU 0.85 -> 0.96 and attention coefficient 2.0 -> 1.77 (holdout MAPE 21% -> 17%).
+
+| estimate ÷ metered | n | before median | before MAPE / ±20% | after median | after MAPE / ±20% |
+|---|---|---|---|---|---|
+| Spot SFT (all) | 3,409 | 1.21 | 36% / 43% | 1.02 | 14% / 80% |
+| Spot SFT H100 | 2,731 | 1.22 | 36% / 42% | 1.03 | 12% / 83% |
+| Spot SFT H200 | 671 | 1.11 | 33% / 49% | 0.97 | 18% / 68% |
+| Nebius SFT | 30 | 1.42 | — | 1.11 | 19% / 67% |
+| Spot GRPO (all) | 886 | 0.64 | 65% / 17% | 0.67 | 65% / 17% |
+
+Live arms (9B-Base, `testv10/manual/unit-conversion`, class picked by Flash):
+
+| run | provider / card | metered s | before | after |
+|---|---|---|---|---|
+| SFT 450 steps | Spot H200 | 246 | 1.43 | 0.95 |
+| SFT 450 steps | Modal L40S | 297 | 1.20 | 0.80 |
+| GRPO 30 steps, 64 completions × 384 | Modal RTX Pro 6000 | 397 | 4.20 | 4.31 |
+| GRPO 30 steps, 64 completions × 384 | Spot RTX Pro 6000 | 456 | 3.65 | 3.75 |
+
+Both GRPO arms (and 10 Nebius RTX Pro 6000 production runs at 2.3×) over-quote: the environment's
+completions stop far below the 384-token cap. Spot and Modal agree with each other on the same card.
+
+GRPO was **not** refit. A four-term production fit (floor, per-completion, per-token decode latency,
+batched FLOPs) did not beat the current model on an environment holdout (MAPE 76% → 88%). Metered
+GRPO time is dominated by each environment's reward latency and realized completion length, neither
+of which a quote can see: H200 GRPO runs are mostly long agentic research environments (median
+0.51), and one people-search environment on Nebius runs 2–3× faster than quoted because its
+completions stop far below `max_completion_tokens`.
+
+Setup is never billed on either provider: the quote's `total_usd` is training seconds only, and the
+metered charge starts at the first optimizer update.
 
 ## Re-running the calibration
 
