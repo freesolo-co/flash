@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 import types
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from flash.serve.runtime import (
     PromptError,
     RuntimeConfigurationError,
     RuntimeNotReadyError,
+    ServingRuntimeError,
     StaleIncarnationError,
     StreamChoiceFinished,
     StreamDelta,
@@ -1446,3 +1448,128 @@ def test_gdn_prefill_backend_invalid_engine_arg_is_rejected() -> None:
         EngineConfig(
             model="model", engine_args={"additional_config": {"gdn_prefill_backend": "fast"}}
         )
+
+
+FORCED_TOOLS = [
+    TOOLS[0],
+    {
+        "type": "function",
+        "function": {
+            "name": "search-web",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
+        },
+    },
+]
+FORCED_CALL = (
+    "<tool_call>\n<function=weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n"
+    "</tool_call>"
+)
+NAMED_WEATHER = {"type": "function", "function": {"name": "weather"}}
+
+
+def _tool_run(text: str, streaming: bool = False, config: dict | None = None, **controls):
+    """one tool request through a fresh runtime; returns (result, engine call, runtime)."""
+    runtime = VllmLoraRuntime(
+        EngineConfig(model="model", tool_parser="qwen3_coder", **(config or {}))
+    )
+    asyncio.run(runtime.start())
+    engine = _Engine.latest
+    assert engine is not None
+    engine.responses.append([_output(text, [1, 2])])
+    request = GenerationRequest(
+        messages=[{"role": "user", "content": "weather in paris?"}],
+        tools=FORCED_TOOLS,
+        parallel_tool_calls=True,
+        **controls,
+    )
+    try:
+        if not streaming:
+            return asyncio.run(runtime.generate(request)), engine.generate_calls, runtime
+
+        async def collect():
+            return [event async for event in runtime.stream(request)]
+
+        final = asyncio.run(collect())[-1]
+        assert isinstance(final, StreamFinished)
+        return final, engine.generate_calls, runtime
+    finally:
+        asyncio.run(runtime.close())
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["buffered", "streaming"])
+@pytest.mark.parametrize("choice", ["required", NAMED_WEATHER], ids=["required", "named"])
+@pytest.mark.parametrize("thinking", [False, True], ids=["plain", "thinking"])
+def test_forced_tool_choice_constrains_generation_and_returns_the_call(
+    streaming, choice, thinking
+) -> None:
+    text = ("let me look.</think>\n\n" if thinking else "") + FORCED_CALL
+    config = {"reasoning_parser": "qwen3"} if thinking else None
+    result, calls, runtime = _tool_run(
+        text, streaming, config, tool_choice=choice, thinking=thinking
+    )
+    regex = calls[0]["sampling"].kwargs["structured_outputs"].kwargs["regex"]
+    assert re.fullmatch(regex, FORCED_CALL)
+    # with thinking on, vllm's reasoning parser starts enforcing the grammar after `</think>`.
+    assert calls[0]["reasoning_ended"] is (not thinking)
+    # the model still sees every declared tool.
+    assert len(runtime._tokenizer.template_calls[0]["tools"]) == 2
+    assert result.choices[0].finish_reason == "tool_calls"
+    assert [(c.name, c.arguments) for c in result.choices[0].tool_calls] == [
+        ("weather", '{"city":"Paris"}')
+    ]
+
+
+STRAY = "<tool_call>\n<function=search-web>\n<parameter=query>\nq\n</parameter>\n</function>\n</tool_call>"
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["buffered", "streaming"])
+@pytest.mark.parametrize(
+    ("choice", "text"),
+    [
+        # another tool's call under a named choice: the parser only knows the chosen tool.
+        (NAMED_WEATHER, FORCED_CALL + "\n" + STRAY),
+        # a complete call missing its required argument: the parser rejects it as text.
+        ("required", "<tool_call>\n<function=weather>\n</function>\n</tool_call>"),
+    ],
+    ids=["named-stray-call", "required-missing-argument"],
+)
+def test_forced_tool_choice_without_a_valid_call_fails(streaming, choice, text) -> None:
+    with pytest.raises(ServingRuntimeError, match="without a valid tool call"):
+        _tool_run(text, streaming, tool_choice=choice)
+
+
+def test_required_tool_choice_returns_parallel_calls_to_different_tools() -> None:
+    result, _, _ = _tool_run(FORCED_CALL + "\n" + STRAY, tool_choice="required")
+    assert [call.name for call in result.choices[0].tool_calls] == ["weather", "search-web"]
+
+
+def test_forced_tool_choice_rejects_unsupported_grammar_states(adapter_dir) -> None:
+    with pytest.raises(PromptError, match="tool_choice with thinking requires a configured"):
+        _tool_run(FORCED_CALL, tool_choice=NAMED_WEATHER, thinking=True)
+    runtime = VllmLoraRuntime(EngineConfig(model="model", tool_parser="qwen3_coder"))
+    asyncio.run(runtime.start())
+    spec = AdapterSpec(
+        adapter_id="adapter",
+        path=str(adapter_dir),
+        incarnation="incarnation-1",
+        structured_outputs=SCHEMA,
+    )
+    asyncio.run(runtime.register_adapter(spec))
+    request = GenerationRequest(
+        adapter_id="adapter",
+        expected_incarnation="incarnation-1",
+        messages=[{"role": "user", "content": "weather in paris?"}],
+        tools=FORCED_TOOLS,
+        tool_choice="required",
+        parallel_tool_calls=True,
+    )
+    with pytest.raises(PromptError, match="tools cannot be combined"):
+        asyncio.run(runtime.generate(request))
+    asyncio.run(runtime.close())
+
+
+@pytest.mark.parametrize("choice", ["auto", "none"])
+def test_auto_and_none_tool_choice_add_no_constraint(choice) -> None:
+    _, calls, runtime = _tool_run("plain text", tool_choice=choice)
+    assert calls[0]["sampling"].kwargs["structured_outputs"] is None
+    assert ("tools" in runtime._tokenizer.template_calls[0]) is (choice == "auto")

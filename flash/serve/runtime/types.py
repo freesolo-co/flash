@@ -18,10 +18,10 @@ from flash.serve.request.tool_calls import (
     validate_tool_history_replay,
     validate_tool_stop_sequences,
 )
+from flash.serve.request.tool_choice import ToolChoice, normalize_tool_choice, tool_names
 from flash.serve.request.validation import (
     MAX_SOURCE_CHARS,
     detached_messages,
-    has_image_blocks,
     normalize_messages,
 )
 
@@ -419,7 +419,7 @@ class GenerationRequest:
     chat_template_kwargs: Mapping[str, Any] = field(default_factory=dict)
     structured_outputs: Any = None
     tools: Any = None
-    tool_choice: str | None = None
+    tool_choice: ToolChoice | None = None
     parallel_tool_calls: bool | None = None
     stop: Any = None
     # exact candidate ids (normalized to a tuple) returned at each position instead of top-k.
@@ -528,21 +528,21 @@ class GenerationRequest:
                 raw_tools = tools_wire(tuple(raw_tools))
             normalized_tools = normalize_tools(raw_tools, error_type=RuntimeConfigurationError)
             object.__setattr__(self, "tools", normalized_tools)
-            replay_tools = (
-                normalized_tools if tools_active(normalized_tools, self.tool_choice) else None
+            choice = normalize_tool_choice(
+                self.tool_choice,
+                tool_names(normalized_tools),
+                error_type=RuntimeConfigurationError,
             )
+            object.__setattr__(self, "tool_choice", choice)
+            replay_tools = normalized_tools if tools_active(normalized_tools, choice) else None
             validate_tool_history_replay(
                 self.messages or (), replay_tools, error_type=RuntimeConfigurationError
             )
-            if self.tool_choice not in {"auto", "none"}:
-                raise RuntimeConfigurationError("tool_choice must be auto or none")
             if self.parallel_tool_calls is not True:
                 raise RuntimeConfigurationError("parallel_tool_calls must be true")
-            if tools_active(normalized_tools, self.tool_choice):
+            if tools_active(normalized_tools, choice):
                 if self.prompt is not None:
                     raise RuntimeConfigurationError("tools require chat messages")
-                if has_image_blocks(self.messages, sequence_types=tuple):
-                    raise RuntimeConfigurationError("tools cannot be combined with image messages")
                 if self.logprobs or self.structured_outputs:
                     raise RuntimeConfigurationError(
                         "tools cannot be combined with logprobs or structured outputs"

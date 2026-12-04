@@ -650,7 +650,7 @@ def test_hosted_raw_json_rejects_numeric_enum_1_0() -> None:
 
 @pytest.mark.parametrize("stop", ["</tool_call>", " "])
 def test_hosted_private_tool_envelope_rejects_active_stop_grammar_collision(stop) -> None:
-    with pytest.raises(ValueError, match=r"grammar markers.*tool_choice='auto'"):
+    with pytest.raises(ValueError, match=r"grammar markers.*while tools are active"):
         OpenAIGenerateRequest.model_validate(
             {
                 "model_id": "adapter",
@@ -698,12 +698,12 @@ def test_hosted_generation_rejects_active_stop_marker_collision_before_dispatch(
         else:
             await engine._generate(payload, record)
 
-    with pytest.raises(ValueError, match=r"grammar markers.*tool_choice='auto'"):
+    with pytest.raises(ValueError, match=r"grammar markers.*while tools are active"):
         asyncio.run(exercise())
     assert vllm_engine.sampling_params is None
 
 
-def test_hosted_private_tool_envelope_requires_text_chat_messages() -> None:
+def test_hosted_private_tool_envelope_requires_chat_messages_and_accepts_images() -> None:
     controls = {
         "model_id": "adapter",
         "tools": _tool_payload(),
@@ -712,18 +712,18 @@ def test_hosted_private_tool_envelope_requires_text_chat_messages() -> None:
     }
     with pytest.raises(ValueError, match="tools require chat messages"):
         OpenAIGenerateRequest.model_validate({**controls, "prompt": "weather"})
-    with pytest.raises(ValueError, match="image messages"):
-        OpenAIGenerateRequest.model_validate(
-            {
-                **controls,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [{"type": "image", "image": "data:image/png;base64,AA=="}],
-                    }
-                ],
-            }
-        )
+    image_request = OpenAIGenerateRequest.model_validate(
+        {
+            **controls,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [{"type": "image", "image": "data:image/png;base64,AA=="}],
+                }
+            ],
+        }
+    )
+    assert image_request.tool_choice == "auto"
 
 
 def test_raw_generate_schema_forbids_openai_sampling_fields() -> None:
@@ -1033,3 +1033,109 @@ def test_hosted_sse_treats_final_as_terminal_and_closes_a_stalled_source() -> No
     usage = json.loads(chunks[-2][6:-2])
     assert usage["choices"] == []
     assert usage["usage"]["completion_tokens"] == 1
+
+
+class _RecordingToolEngine:
+    """records the request, then answers with ``text`` or, by default, the weather call."""
+
+    def __init__(self, text: str | None = None) -> None:
+        self.sampling_params: Any = None
+        self.text = text
+
+    async def generate(self, prompt: Any, sampling: Any, request_id: str, **kwargs: Any):
+        from vllm.sampling_params import RequestOutputKind
+
+        self.sampling_params, self.kwargs = sampling, kwargs
+        if self.text is not None:
+            out = SimpleNamespace(
+                index=0, text=self.text, finish_reason="stop", token_ids=[10], logprobs=None
+            )
+            yield SimpleNamespace(outputs=[out], prompt_token_ids=[1, 2], num_cached_tokens=0)
+            return
+        final = sampling.output_kind == RequestOutputKind.FINAL_ONLY
+        source = _ToolChoiceEngine() if final else _StreamingToolChoiceEngine()
+        async for output in source.generate(prompt, sampling, request_id):
+            yield output
+
+
+NAMED_WEATHER = {"type": "function", "function": {"name": "weather"}}
+SEARCH = {"type": "object", "properties": {"query": {"type": "string"}}}
+
+
+def _hosted_tool_result(vllm_engine, tool_choice, streaming=False, reasoning_parser="keep", **kw):
+    engine = _engine(vllm_engine, **kw)
+    engine.tokenizer.convert_tokens_to_ids = {"<think>": 151667, "</think>": 151668}.get
+    if reasoning_parser is None:
+        engine.reasoning_parser = None
+    payload = {
+        "model_id": "adapter",
+        "messages": [{"role": "user", "content": "weather in paris?"}],
+        "tools": [
+            *_tool_payload(),
+            {"type": "function", "function": {"name": "search-web", "parameters": SEARCH}},
+        ],
+        "tool_choice": tool_choice,
+        "parallel_tool_calls": True,
+    }
+    record = _forwarded_base_record(engine)
+
+    async def run() -> dict[str, Any]:
+        if not streaming:
+            return (await engine._generate(payload, record))["choices"][0]
+        return [event async for event in engine._stream_generate(payload, record)][-1]["choices"][0]
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["buffered", "streaming"])
+@pytest.mark.parametrize("tool_choice", ["auto", "required", NAMED_WEATHER])
+@pytest.mark.parametrize("thinking", [False, True], ids=["plain", "thinking"])
+def test_hosted_tool_choice_constrains_only_forced_answers(
+    streaming, tool_choice, thinking
+) -> None:
+    vllm_engine = _RecordingToolEngine()
+    choice = _hosted_tool_result(vllm_engine, tool_choice, streaming, thinking=thinking)
+    structured = vllm_engine.sampling_params.structured_outputs
+    if tool_choice == "auto":
+        assert structured is None
+    else:
+        names = "weather" if tool_choice == NAMED_WEATHER else "weather|search-web"
+        assert f"<function=({names})>" in structured.regex
+        # with thinking on, the grammar waits for vllm's reasoning parser to see `</think>`.
+        assert vllm_engine.kwargs["reasoning_ended"] is (not thinking)
+    assert choice["tool_calls"][0]["function"] == {
+        "name": "weather",
+        "arguments": '{"city":"Paris"}',
+    }
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["buffered", "streaming"])
+@pytest.mark.parametrize(
+    ("tool_choice", "text", "kw", "error"),
+    [
+        (
+            NAMED_WEATHER,
+            "<tool_call>\n<function=search-web>\n</function>\n</tool_call>",
+            {},
+            RuntimeError,
+        ),
+        (
+            "required",
+            "<tool_call>\n<function=weather>\n</function>\n</tool_call>",
+            {},
+            RuntimeError,
+        ),
+        ("required", None, {"structured_outputs": {"choice": ["a"]}}, ValueError),
+        ("required", None, {"thinking": True, "reasoning_parser": None}, ValueError),
+    ],
+    ids=["named-other-tool", "required-missing-argument", "adapter-grammar", "no-reasoning-parser"],
+)
+def test_hosted_forced_tool_choice_failures(streaming, tool_choice, text, kw, error) -> None:
+    vllm_engine = _RecordingToolEngine(text)
+    match = (
+        "without a valid tool call" if error is RuntimeError else "tools cannot|reasoning|parser"
+    )
+    with pytest.raises(error, match=match):
+        _hosted_tool_result(vllm_engine, tool_choice, streaming, **kw)
+    if error is ValueError:
+        assert vllm_engine.sampling_params is None

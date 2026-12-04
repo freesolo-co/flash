@@ -1705,3 +1705,58 @@ def test_a_reload_that_snapshotted_first_cannot_answer_a_later_miss():
     assert router.resolve("committed-late/final", org_id="org-1") == expected, (
         "storage was re-read but did not resolve to the exact records it returned"
     )
+
+
+class _PayloadPool(FakePool):
+    def __init__(self) -> None:
+        super().__init__()
+        self.payloads: list = []
+
+    async def generate(self, base_model, payload, record, *, expected_checkpoint=None):
+        self.payloads.append(payload)
+        return await super().generate(
+            base_model, payload, record, expected_checkpoint=expected_checkpoint
+        )
+
+
+@pytest.mark.parametrize(
+    ("tool_choice", "status"),
+    [
+        ("required", 200),
+        ({"type": "function", "function": {"name": "weather"}}, 200),
+        ({"type": "function", "function": {"name": "lookup"}}, 422),
+    ],
+    ids=["required", "named", "undeclared"],
+)
+def test_chat_route_forwards_forced_tool_choice_with_images_and_store(tool_choice, status) -> None:
+    import base64
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (2, 2), (1, 2, 3)).save(buffer, format="PNG")
+    uri = f"data:image/png;base64,{base64.b64encode(buffer.getvalue()).decode()}"
+    weather = {"type": "object", "properties": {"city": {"type": "string"}}}
+    pool = _PayloadPool()
+    response = _serve(pool, _router_for("qa", QWEN)).post(
+        "/v1/chat/completions",
+        json={
+            "model": _revision_id("qa"),
+            "messages": [
+                {"role": "user", "content": [{"type": "image_url", "image_url": {"url": uri}}]}
+            ],
+            "tools": [{"type": "function", "function": {"name": "weather", "parameters": weather}}],
+            "tool_choice": tool_choice,
+            "store": True,
+            "metadata": {"source": "sdk"},
+        },
+    )
+
+    assert response.status_code == status, response.text
+    if status != 200:
+        assert "'lookup', which is not a declared tool" in response.json()["detail"]
+        assert pool.payloads == []
+        return
+    assert pool.payloads[-1].tool_choice == tool_choice
+    assert "store" not in pool.payloads[-1].model_dump()
