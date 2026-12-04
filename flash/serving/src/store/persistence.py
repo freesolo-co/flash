@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -94,23 +96,97 @@ def _list_adapters(
             offset += len(rows)
 
 
+# One keep-alive client shared by every request-path lookup. httpx.Client is thread-safe, and the
+# request path calls get_adapter from worker threads (asyncio.to_thread), so a per-call client
+# paid a fresh TCP+TLS handshake to Supabase on every checkpoint request.
+_SHARED_CLIENT: httpx.Client | None = None
+_SHARED_CLIENT_LOCK = threading.Lock()
+
+# Short positive cache for the request-path checkpoint read. Only ready rows are cached, so a
+# deploy/redeploy is never hidden; an undeploy committed by another container is visible after at
+# most READY_CACHE_SECONDS, and one committed through this process invalidates immediately.
+READY_CACHE_SECONDS = 2.0
+_ready_cache: dict[tuple[str, str], tuple[float, AdapterRecord]] = {}
+_ready_cache_generation = 0
+_ready_cache_lock = threading.Lock()
+
+
+def _shared_client() -> httpx.Client:
+    global _SHARED_CLIENT
+    client = _SHARED_CLIENT
+    if client is None:
+        with _SHARED_CLIENT_LOCK:
+            client = _SHARED_CLIENT
+            if client is None:
+                client = httpx.Client(
+                    timeout=30.0,
+                    limits=httpx.Limits(
+                        max_connections=64, max_keepalive_connections=32, keepalive_expiry=60.0
+                    ),
+                )
+                _SHARED_CLIENT = client
+    return client
+
+
+def reset_shared_client() -> None:
+    """Drop the shared client and the ready cache (tests and settings changes)."""
+    global _SHARED_CLIENT
+    with _SHARED_CLIENT_LOCK:
+        client, _SHARED_CLIENT = _SHARED_CLIENT, None
+    if client is not None and hasattr(client, "close"):
+        client.close()
+    invalidate_ready_cache()
+
+
+def invalidate_ready_cache(org_id: str | None = None, checkpoint_id: str | None = None) -> None:
+    """Forget cached ready rows; any lookup already in flight will not repopulate the cache."""
+    global _ready_cache_generation
+    with _ready_cache_lock:
+        _ready_cache_generation += 1
+        if org_id is None or checkpoint_id is None:
+            _ready_cache.clear()
+        else:
+            _ready_cache.pop((org_id, checkpoint_id), None)
+
+
 def get_adapter(org_id: str, checkpoint_id: str, settings: Settings) -> AdapterRecord | None:
+    """Authoritative uncached read of one checkpoint row (control-plane paths)."""
     if not settings.has_supabase:
         return None
-    with httpx.Client(timeout=30.0) as client:
-        response = client.get(
-            supabase_table_url(settings, ADAPTER_TABLE),
-            params={
-                "select": PERSISTED_COLUMNS,
-                "org_id": f"eq.{org_id}",
-                "checkpoint_id": f"eq.{checkpoint_id}",
-                "limit": "1",
-            },
-            headers=supabase_headers(settings, "flash"),
-        )
+    response = _shared_client().get(
+        supabase_table_url(settings, ADAPTER_TABLE),
+        params={
+            "select": PERSISTED_COLUMNS,
+            "org_id": f"eq.{org_id}",
+            "checkpoint_id": f"eq.{checkpoint_id}",
+            "limit": "1",
+        },
+        headers=supabase_headers(settings, "flash"),
+    )
     raise_for_supabase(response, "read hosted checkpoint")
     records = _records_from_response(response, "read hosted checkpoint")
     return records[0] if records else None
+
+
+def get_adapter_for_request(
+    org_id: str, checkpoint_id: str, settings: Settings
+) -> AdapterRecord | None:
+    """Request-path read: get_adapter behind a READY_CACHE_SECONDS positive cache of ready rows."""
+    key = (org_id, checkpoint_id)
+    now = time.monotonic()
+    with _ready_cache_lock:
+        hit = _ready_cache.get(key)
+        if hit is not None and hit[0] > now:
+            return hit[1]
+        generation = _ready_cache_generation
+    record = get_adapter(org_id, checkpoint_id, settings)
+    with _ready_cache_lock:
+        if record is not None and record.status == "ready":
+            if generation == _ready_cache_generation:
+                _ready_cache[key] = (now + READY_CACHE_SECONDS, record)
+        else:
+            _ready_cache.pop(key, None)
+    return record
 
 
 def insert_adapter(record: AdapterRecord, settings: Settings) -> AdapterRecord:
@@ -132,6 +208,7 @@ def insert_adapter(record: AdapterRecord, settings: Settings) -> AdapterRecord:
             }
         )
     payload = _bind_payload(record)
+    invalidate_ready_cache(record.org_id, record.model_id)
     url = f"{str(settings.supabase_url).rstrip('/')}/rest/v1/rpc/bind_hosted_checkpoint"
     with httpx.Client(timeout=30.0) as client:
         response = client.post(
@@ -175,6 +252,8 @@ def replace_adapter_cas(
                 "lora_rank": record.lora_rank,
             }
         )
+    # Invalidate before and after the write: a lookup racing the CAS must not keep a ready row.
+    invalidate_ready_cache(record.org_id, record.model_id)
     with httpx.Client(timeout=30.0) as client:
         response = client.patch(
             supabase_table_url(settings, ADAPTER_TABLE),
@@ -191,6 +270,7 @@ def replace_adapter_cas(
                 "deployment_generation": record.deployment_generation,
             },
         )
+    invalidate_ready_cache(record.org_id, record.model_id)
     raise_for_supabase(response, "conditionally update hosted checkpoint lifecycle")
     records = _records_from_response(response, "conditionally update hosted checkpoint lifecycle")
     if len(records) > 1:
