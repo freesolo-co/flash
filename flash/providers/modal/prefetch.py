@@ -36,8 +36,10 @@ def prepare(spec, *, attempt, payload, deadline_at):
     """Return separately attributed CPU cost; never include private adapters or environment code."""
     from flash.core.catalog import MODELS
 
+    # grpo reads the same weight cache as sft: staging on cpu first took a cold 9B grpo download
+    # off the billed gpu (76 s -> 0.3 s, 2026-12-03). custom runs bring their own weights.
     if (
-        spec.algorithm != "sft"
+        spec.algorithm not in ("sft", "grpo")
         or not payload["env"].get("FLASH_WEIGHT_CACHE_DIR")
         or spec.model not in MODELS
         or not re.fullmatch(r"[0-9a-f]{40}", spec.model_revision)
