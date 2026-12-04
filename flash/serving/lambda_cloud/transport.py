@@ -13,17 +13,21 @@ from flash.serving.app.timeouts import REQUEST_TIMEOUT_SECONDS
 from flash.serving.src.stream_channel.protocol import HEARTBEAT_INTERVAL_SECONDS, LEASE_SECONDS
 
 from . import http_pool
-from .config import PORT, SERVER_NAME
+from .config import PORT, SERVER_NAME, WORKER_KEEPALIVE_SECONDS
 
 logger = logging.getLogger(__name__)
 
-# The next renewal starts one heartbeat after the last success; splitting the rest of the lease
-# in two leaves a full retry before it lapses when that first attempt stalls.
-LEASE_RENEW_TIMEOUT_SECONDS = (LEASE_SECONDS - HEARTBEAT_INTERVAL_SECONDS) / 2
-# The worker's uvicorn closes an idle keep-alive connection after 5 s (its default). Retiring ours
-# sooner means a pooled connection is never reused just as the worker closes it, and one the worker
-# did close is dropped instead of waiting in CLOSE_WAIT for the next request.
-KEEPALIVE_EXPIRY_SECONDS = 2.0
+# A generation's lease is renewed this often while it runs (the worker's lease is LEASE_SECONDS).
+LEASE_RENEW_INTERVAL_SECONDS = 1.5 * HEARTBEAT_INTERVAL_SECONDS
+# The next renewal starts one interval after the last successful one, and at once after a failed
+# one; splitting the rest of the lease in two leaves a full retry before it lapses when that first
+# attempt stalls.
+LEASE_RENEW_TIMEOUT_SECONDS = (LEASE_SECONDS - LEASE_RENEW_INTERVAL_SECONDS) / 2
+# The worker's uvicorn closes an idle keep-alive connection after WORKER_KEEPALIVE_SECONDS.
+# Retiring ours well before means a pooled connection is never reused just as the worker closes
+# it, while connections stay warm between requests (no TLS handshake per /lease or /generate).
+KEEPALIVE_EXPIRY_SECONDS = 60.0
+assert KEEPALIVE_EXPIRY_SECONDS < WORKER_KEEPALIVE_SECONDS
 # One proxy admits at most 64 inputs (modal_app MAX_INPUTS), each holding at most one generation
 # connection plus a renewal on the lease pool; the rest is headroom for health and abort.
 MAX_CONNECTIONS = 128
@@ -166,13 +170,17 @@ class WorkerTransport:
     async def _renew_lease(self, generation_id):
         loop = asyncio.get_running_loop()
         started = loop.time()
+        renewed = True
         while True:
-            # Attempts start a heartbeat apart, or at once when the previous one overran.
-            await asyncio.sleep(max(0.0, started + HEARTBEAT_INTERVAL_SECONDS - loop.time()))
+            # Attempts start an interval apart, or at once when the previous one failed or overran.
+            if renewed:
+                await asyncio.sleep(max(0.0, started + LEASE_RENEW_INTERVAL_SECONDS - loop.time()))
             started = loop.time()
+            renewed = False
             with contextlib.suppress(WorkerError, TimeoutError):
                 async with asyncio.timeout(LEASE_RENEW_TIMEOUT_SECONDS):
                     await self.call("/lease", {"generation_id": generation_id})
+                renewed = True
 
     async def stream(self, body):
         response = lines = None
