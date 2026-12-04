@@ -684,6 +684,22 @@ def test_inflight_default_is_48_per_reserved_9b_base_worker():
             False,
         ),
         (_req(1, tools=[{"type": "function", "function": {"name": "f"}}]), True),
+        # a tiny encoded image can decode to millions of pixels, so any image makes a request long
+        (
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "q"},
+                            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}},
+                        ],
+                    }
+                ],
+                "max_tokens": 1,
+            },
+            False,
+        ),
         (
             _req(1, response_format={"type": "json_schema", "json_schema": {"x": "s" * 40_000}}),
             False,

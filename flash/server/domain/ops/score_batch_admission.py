@@ -13,9 +13,11 @@ import json
 import threading
 import time
 
+from flash.serve.request.validation import has_image_blocks
+
 # A request is "short" when it asks for at most this many tokens per choice (max_tokens or
-# max_completion_tokens, times n) and the whole request (messages, tools, schemas) is under
-# SHORT_MAX_PROMPT_CHARS when serialized, so its prefill is small too. A request without a token limit is long.
+# max_completion_tokens, times n), it carries no image, and the whole request (messages, tools,
+# schemas) is under SHORT_MAX_PROMPT_CHARS when serialized, so its prefill is small too. A request without a token limit is long.
 SHORT_MAX_TOKENS = 16
 SHORT_MAX_PROMPT_CHARS = 32_000
 # Short requests that share one slot, both in the plane-wide budget and in a batch's
@@ -102,6 +104,10 @@ def is_short_request(request: dict) -> bool:
     n = request.get("n")
     choices = n if type(n) is int and n > 0 else 1
     if limit * choices > SHORT_MAX_TOKENS:
+        return False
+    # Image bytes are decoded and run through the vision encoder, so their cost does not follow
+    # their serialized size (a solid 2500x2500 PNG is ~8k characters): any image makes it long.
+    if has_image_blocks(request.get("messages"), sequence_types=(list, tuple)):
         return False
     # The whole request, not only `messages`: the chat template renders active tool declarations
     # (and legacy `functions`) into the prompt, and a response_format schema or template kwargs
