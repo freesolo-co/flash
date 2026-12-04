@@ -14,7 +14,7 @@ from flash.serving.app.timeouts import REQUEST_TIMEOUT_SECONDS
 from flash.serving.src.engine.lora_engine import _LoraEngineImpl
 from flash.serving.src.engine.model_config import engine_overrides_for
 
-from .config import PORT, validate_gpu
+from .config import PORT, WORKER_KEEPALIVE_SECONDS, validate_gpu
 from .leases import GenerationLeases
 from .profiles import engine_profile
 
@@ -247,6 +247,7 @@ def main():
         ssl_keyfile="/run/flash/key.pem",
         ssl_certfile="/run/flash/cert.pem",
         access_log=False,
+        timeout_keep_alive=WORKER_KEEPALIVE_SECONDS,
         timeout_graceful_shutdown=REQUEST_TIMEOUT_SECONDS,
     )
 

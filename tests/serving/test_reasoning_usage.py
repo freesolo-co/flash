@@ -96,6 +96,11 @@ def test_buffered_and_streamed_native_counts_agree_for_multiple_choices(modal_ap
         return [event async for event in eng._stream_generate(payload, record)]
 
     events = asyncio.run(collect())
+    # buffered results ship counts, not internal prompt/completion id histories
+    assert "prompt_token_ids" not in buffered
+    assert "completion_token_ids" not in buffered
+    assert buffered["prompt_tokens"] == usage_facts(buffered).prompt_tokens == 2
+    assert usage_facts(buffered).completion_tokens == 7
     assert events[0]["type"] == "ready"
     assert events[-1]["type"] == "final"
     assert events[0]["completion_tokens"] == 5

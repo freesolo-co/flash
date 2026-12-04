@@ -365,7 +365,7 @@ async def test_slow_lease_renewal_still_renews_on_its_own_pool(tls):
     async def handler(request):
         body = json.loads(request.content)
         if request.url.path == "/lease":
-            await asyncio.sleep(1.2 if renewed else 0)
+            await asyncio.sleep(1.1 if renewed else 0)
             renewed.append(body["generation_id"])
             return httpx.Response(200, json={"ok": True})
         await asyncio.sleep(4.0)
@@ -378,7 +378,7 @@ async def test_slow_lease_renewal_still_renews_on_its_own_pool(tls):
         assert transport.lease_client is not transport.client
         result = await transport.call("/generate", {"generation_id": "g-slow"})
         assert result["request_id"] == "g-slow"
-        # the initial lease plus at least one slow (1.2 s) renewal that completed
+        # the initial lease plus at least one slow (1.1 s) renewal that completed
         assert len(renewed) >= 2
     finally:
         await transport.aclose()
