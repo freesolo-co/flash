@@ -137,3 +137,35 @@ def test_thinking_raises_the_grpo_update_estimate_like_the_planner():
 
     plain = grpo_update_peak_gb(9.0, 8192)
     assert grpo_update_peak_gb(9.0, 8192, thinking=True) > plain
+
+
+def _moe_multiplier(**kw):
+    from types import SimpleNamespace
+
+    from flash.core.catalog import MODELS
+    from flash.engine.worker.train.entry.sft_token_budget import sft_token_budget_multiplier
+
+    model = "Qwen/Qwen3.6-35B-A3B"
+    args = {
+        "seq_len": 11_000,
+        "micro_batch": 4,
+        "gradient_checkpointing": True,
+        "card_vram_gb": 141,
+        "active_params_b": MODELS[model].active_params_b,
+        "lora_rank": 32,
+        "vocab": 248_320,
+        "fused_ce": True,
+        **kw,
+    }
+    return sft_token_budget_multiplier(SimpleNamespace(model_id=model), **args)
+
+
+def test_moe_sft_budget_counts_every_expert_adapter():
+    """Without catalog geometry the 35B-A3B estimate dropped ~30 GB of expert adapters and chose
+    4x at 112.6 GB on a 141 GB H200; counted, 4x is 142.3 GB and no larger budget fits."""
+    assert _moe_multiplier() == 1
+
+
+def test_moe_sft_budget_stays_planned_on_an_unverified_revision():
+    assert _moe_multiplier(seq_len=1024, model_revision="f" * 40) == 1
+    assert _moe_multiplier(seq_len=1024) == 4

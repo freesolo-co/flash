@@ -23,18 +23,28 @@ def sft_token_budget_multiplier(
     lora_rank: int,
     vocab: int,
     fused_ce: bool,
+    model_revision: str = "",
 ) -> int:
     """How many planned micro-batches one forward may pack; 1 whenever unsure. Never raises."""
     if not gradient_checkpointing or card_vram_gb <= 0:
         return 1
     try:
         from flash.core.catalog import MODELS
-        from flash.engine.plan.vram import sft_gc_on_peak_gb
+        from flash.engine.plan.vram import catalog_geometry_trusted, sft_gc_on_peak_gb
 
         # the catalog size, never a hub lookup: this runs on the billed gpu, and a guard estimate
         # does not need revision-exact parameter counts. non-catalog models keep one micro-batch.
-        params_b = float(getattr(MODELS.get(options.model_id), "params_b", 0.0) or 0.0)
+        catalog_info = MODELS.get(options.model_id)
+        params_b = float(getattr(catalog_info, "params_b", 0.0) or 0.0)
         if params_b <= 0:
+            return 1
+        # the catalog's adapter geometry counts every LoRA target (a fused-expert MoE adapts all
+        # experts, ~30 GB more than its active-parameter fallback at rank 32). when the run loads
+        # other weights than the catalog row describes, a MoE's adapter size is unknown: stay at 1.
+        model_info = (
+            catalog_info if catalog_geometry_trusted(catalog_info, model_revision) else None
+        )
+        if model_info is None and active_params_b:
             return 1
         for multiplier in SFT_TOKEN_BUDGET_MULTIPLIERS:
             peak = sft_gc_on_peak_gb(
@@ -45,6 +55,7 @@ def sft_token_budget_multiplier(
                 vocab=vocab,
                 fused=fused_ce,
                 active_params_b=active_params_b,
+                model_info=model_info,
             )
             if peak <= SFT_TOKEN_BUDGET_HEADROOM * card_vram_gb:
                 print(

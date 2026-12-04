@@ -451,6 +451,7 @@ def _prepare_sft_model(
         lora_rank=lora_rank,
         vocab=vocab_size,
         fused_ce=fused_ce,
+        model_revision=getattr(options, "model_revision", "") or "",
     )
     return _SftModelSetup(
         download_seconds=download_seconds,

@@ -264,8 +264,8 @@ class CostEstimate:
     executed_gpu_count: int = 0
     # the TYPICAL charge: the same model with its worst-case terms (every grpo completion at
     # max_completion_tokens, a pessimistic first update, the costliest Spot class) replaced by
-    # measured ones. display-only and never above ``total_usd``, which stays the CAP that
-    # affordability authorizes and legacy/custom pricing scales. None when the estimator did not
+    # measured ones. display-only and never above ``total_usd``, which stays the estimate that
+    # affordability checks and legacy/custom pricing scales (neither caps the metered charge). None when the estimator did not
     # compute one (custom sessions, older pickled estimates). appended for the same reason.
     expected_usd: float | None = None
     expected_train_seconds: float | None = None
@@ -329,7 +329,7 @@ class CostEstimate:
             )
         lines.append(f"TOTAL      : {format_usd(self.total_usd)}")
         if self.expected_usd is not None:
-            lines[-1] += " (upper bound; held against your balance)"
+            lines[-1] += " (estimate your balance is checked against; final charge is metered)"
         if self.notes:
             lines.append("Notes      :")
             lines.extend(f"  - {n}" for n in self.notes)

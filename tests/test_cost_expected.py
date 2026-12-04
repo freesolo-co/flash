@@ -168,7 +168,7 @@ def test_breakdown_shows_expected_beside_the_cap():
     text = estimate_cost(RunConfig(Q9, "grpo", 15, completion_len=384)).breakdown()
     assert "Expected   : $" in text
     assert "TOTAL      : $" in text
-    assert "upper bound" in text
+    assert "final charge is metered" in text
 
 
 def test_status_record_carries_expected_and_tolerates_its_absence():
@@ -203,12 +203,12 @@ def test_cli_shows_expected_beside_the_held_total(monkeypatch, capsys):
         assert "$3.76" in out
         assert "TOTAL" in out
         assert "$5.94" in out
-        assert "upper bound" in out
+        assert "final charge is metered" in out
         # an older server reports only the cap, rendered exactly as before.
         train._print_server_cost({"estimated_cost_usd": 5.94}, spec)
         out = capsys.readouterr().out
         assert "EXPECTED" not in out
-        assert "upper bound" not in out
+        assert "final charge is metered" not in out
         assert "$5.94" in out
 
 

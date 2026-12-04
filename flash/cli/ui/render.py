@@ -635,8 +635,8 @@ def server_cost_panel(
 ) -> str:
     """Server-prepared quote with no invented local hardware or timing details.
 
-    ``expected_usd`` is the typical charge; when present the total is labelled as the upper bound
-    the balance is held against, so the two numbers cannot be read as alternatives.
+    ``expected_usd`` is the typical charge; when present the total is labelled as the estimate the
+    balance is checked against. neither is a limit: the final charge is metered training time.
     """
     panel = _format_key_value_pairs(
         [(key, _paint(value, _ACCENT2) if key == "run" else value) for key, value in rows]
@@ -652,7 +652,11 @@ def server_cost_panel(
     lines.append(
         f"  {_paint('TOTAL'.ljust(8), _GRAY, '1')} {sep} "
         f"{_paint(format_usd(total_usd), _TEAL, '1')}"
-        + (f" {_dim('upper bound held against your balance')}" if expected_usd is not None else "")
+        + (
+            f" {_dim('estimate your balance is checked against; final charge is metered')}"
+            if expected_usd is not None
+            else ""
+        )
     )
     total = "\n".join(lines)
     return _stdout_encodable_text(f"{header('train', description)}\n{panel}\n{_rule()}\n{total}")

@@ -347,6 +347,35 @@ def test_miss_fills_a_cache_huggingface_hub_reads_offline(tmp_path, quick):
     assert os.listdir(tmp_path / host.LAYOUT / ".locks") == []
 
 
+def test_a_hit_under_another_name_resolves_this_runs_revision_offline(tmp_path, quick):
+    """Filled by commit, then requested as `main` and as a tag: the worker sees the entry
+    read-only and resolves a branch or tag only through refs/, so the host writes each one."""
+    from huggingface_hub import snapshot_download
+
+    fill(tmp_path, FakeHub(), COMMIT)
+    entry = host.entry_dir(str(tmp_path), MODEL, COMMIT)
+    refs = os.path.join(entry, "hf-cache", "hub", host.repo_folder(MODEL), "refs")
+    assert not os.path.exists(os.path.join(refs, "main"))
+    for revision, ref_name in (("", "main"), ("v1.0", "v1.0")):
+        assert fill(tmp_path, FakeHub(), revision) == entry
+        with open(os.path.join(refs, ref_name)) as handle:
+            assert handle.read() == COMMIT
+        snapshot = snapshot_download(
+            MODEL,
+            revision=ref_name,
+            cache_dir=os.path.join(entry, "hf-cache", "hub"),
+            local_files_only=True,
+        )
+        assert snapshot == host.snapshot_dir(entry, MODEL, COMMIT)
+
+
+@pytest.mark.parametrize("revision", ["../../escape", "/abs", "a//b", "a/./b"])
+def test_a_revision_that_would_leave_refs_skips_the_cache(tmp_path, quick, revision):
+    fill(tmp_path, FakeHub())
+    assert fill(tmp_path, FakeHub(), revision) is None
+    assert not os.path.exists(tmp_path / "escape")
+
+
 def test_a_pinned_hit_needs_no_hub_call(tmp_path, quick):
     fill(tmp_path, FakeHub())
     hub = FakeHub()

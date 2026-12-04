@@ -319,7 +319,7 @@ def _server_quote_total(status: object, algorithm: str) -> float:
 def _server_quote_expected(status: object, total: float) -> float | None:
     """The server's typical-charge figure, or None from a server that predates it.
 
-    Never shown above the total: the total is the amount the balance is held against.
+    Never shown above the total: the total is the estimate the balance is checked against.
     """
     expected = status.get("expected_cost_usd") if isinstance(status, dict) else None
     if not isinstance(expected, (int, float)) or isinstance(expected, bool) or expected < 0:
@@ -333,7 +333,10 @@ def _print_plain_totals(total: float, expected: float | None) -> None:
             f"{'EXPECTED'.ljust(8)}: {format_usd(expected)} "
             "(typical charge; billed on metered training time)"
         )
-        print(f"{'TOTAL'.ljust(8)}: {format_usd(total)} (upper bound held against your balance)")
+        print(
+            f"{'TOTAL'.ljust(8)}: {format_usd(total)} "
+            "(estimate your balance is checked against; final charge is metered)"
+        )
     else:
         print(f"{'TOTAL'.ljust(8)}: {format_usd(total)}")
 

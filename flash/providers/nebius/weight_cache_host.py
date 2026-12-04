@@ -265,6 +265,37 @@ class Filler:
         except Exception:
             return None
 
+    def _with_ref(self, entry, commit):
+        """``entry`` once it resolves the requested revision offline, else None (no cache).
+
+        The worker sees the entry read-only and resolves a branch or tag through ``refs/``, so an
+        entry first filled under another name (or by commit) gets this run's ref written here, by
+        the host. A name that would leave ``refs/`` is never written.
+        """
+        name = self.revision or "main"
+        if not entry or name == commit:
+            return entry
+        if name.startswith("/") or any(part in ("", ".", "..") for part in name.split("/")):
+            return None
+        refs = os.path.join(entry, "hf-cache", "hub", repo_folder(self.model), "refs")
+        ref = os.path.join(refs, name)
+        try:
+            with open(ref) as handle:
+                if handle.read().strip() == commit:
+                    return entry
+        except OSError:
+            pass
+        try:
+            os.makedirs(os.path.dirname(ref), exist_ok=True)
+            tmp = f"{ref}.{uuid.uuid4().hex}.tmp"
+            with open(tmp, "w") as handle:
+                handle.write(commit)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, ref)
+        except OSError:
+            return None
+        return entry
+
     def _run(self):
         if self.commit is not None:
             entry = published(self.root, self.model, self.commit)
@@ -281,10 +312,10 @@ class Filler:
         while not self.stop.is_set():
             entry = published(self.root, self.model, commit)
             if entry:
-                return entry
+                return self._with_ref(entry, commit)
             if lease.acquire():
                 try:
-                    return self._fill(commit, files)
+                    return self._with_ref(self._fill(commit, files), commit)
                 finally:
                     lease.release()
             # another VM is filling this model: wait for its entry (or its lease to go stale).
@@ -325,11 +356,6 @@ class Filler:
                 os.symlink(os.path.relpath(os.path.join(blobs, blob), os.path.dirname(link)), link)
             if not snapshot_has_weights(snapshot):
                 raise RuntimeError("filled snapshot has no complete weights")
-            if self.revision != commit:
-                ref = os.path.join(repo, "refs", self.revision or "main")
-                os.makedirs(os.path.dirname(ref), exist_ok=True)
-                with open(ref, "w") as handle:
-                    handle.write(commit)
             for folder, _dirs, names in os.walk(stage):
                 os.chmod(folder, 0o755)
                 for name in names:
