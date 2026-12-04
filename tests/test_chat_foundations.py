@@ -423,7 +423,7 @@ def test_an_enum_too_complex_to_enforce_is_shown_but_not_enforced() -> None:
     parser, which cannot fingerprint a member that deep, accepts any value of the type."""
 
     tools = _function_tools()
-    deep = json.loads("[" * 600 + "0" + "]" * 600)
+    deep = json.loads("[" * 20 + "0" + "]" * 20)
     tools[0]["function"]["parameters"]["properties"]["days"]["enum"] = [deep]
 
     request = parse_chat_request(

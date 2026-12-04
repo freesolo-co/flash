@@ -425,3 +425,58 @@ def test_training_refuses_custom_tools_rather_than_render_a_prompt_serving_never
     assert sft_row_tools({"tools": [SUBMIT]}) == tools_wire(normalize_tools([SUBMIT]))
     with pytest.raises(ValueError, match="environment tool_schemas: custom tools"):
         _declared_tool_schemas(SimpleNamespace(tool_schemas=[PATCH]))
+
+
+@pytest.mark.parametrize("effort", [[], {}, 1, None])
+def test_non_string_reasoning_effort_is_a_request_error(effort: object) -> None:
+    if effort is None:
+        assert "enable_thinking" not in _parse(reasoning_effort=None).chat_template_kwargs
+        return
+    with pytest.raises(OpenAIRequestError, match="reasoning_effort must be one of"):
+        _parse(reasoning_effort=effort)
+
+
+def test_a_root_ref_keeps_the_referenced_fields() -> None:
+    tools = normalize_tools(
+        [
+            {
+                "type": "function",
+                "function": {
+                    "name": "find",
+                    "parameters": {
+                        "type": "object",
+                        "$ref": "#/$defs/Args",
+                        "$defs": {
+                            "Args": {
+                                "type": "object",
+                                "properties": {"query": {"type": "string"}},
+                                "required": ["query"],
+                                "additionalProperties": False,
+                            }
+                        },
+                    },
+                },
+            }
+        ]
+    )
+    assert tools[0].parameters["required"] == ["query"]
+    (call,) = parse_qwen3_coder_output(_call("find", query="QAOA"), tools).calls
+    assert json.loads(call.arguments) == {"query": "QAOA"}
+
+
+def test_a_declaration_nested_past_the_bound_is_a_request_error() -> None:
+    deep: dict[str, Any] = {"type": "string"}
+    for _ in range(70):
+        deep = {"type": "array", "items": deep}
+    with pytest.raises(OpenAIRequestError, match="nests deeper than 64 levels"):
+        _parse(
+            tools=[
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "deep",
+                        "parameters": {"type": "object", "properties": {"x": deep}},
+                    },
+                }
+            ]
+        )

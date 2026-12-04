@@ -29,6 +29,7 @@ from flash.serve.request.exact_json import (
     _as_decimal,
     _is_json_number,
     _json_copy,
+    _require_bounded_depth,
     _validate_json_value_complexity,
 )
 from flash.serve.request.exact_json import (
@@ -244,6 +245,7 @@ def normalize_tools(
         if raw_parameters is None:
             raw_parameters = _EMPTY_PARAMETERS
         path = f"tools[{index}].function.parameters"
+        _require_bounded_depth(raw_parameters, path, error_type)
         declared = _json_copy(raw_parameters, path, error_type)
         if type(declared) is not dict:
             raise error_type(f"{path} must be a JSON Schema object")
@@ -300,7 +302,9 @@ def _canonical_schema(raw: Any) -> Any:
     for key in ("type", "description", "enum"):
         if key in raw:
             out[key] = raw[key]
-    is_object = raw.get("type") == "object"
+    # a `$ref` brings its own fields; synthetic defaults here would override the referenced
+    # `properties`/`required` when the reference is merged during normalization.
+    is_object = raw.get("type") == "object" and "$ref" not in raw
     properties = raw.get("properties")
     if type(properties) is dict:
         out["properties"] = {name: _canonical_schema(child) for name, child in properties.items()}

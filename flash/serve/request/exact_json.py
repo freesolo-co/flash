@@ -306,6 +306,26 @@ def _validate_json_value_complexity(
             stack.extend((item, depth + 1) for item in nested.values())
 
 
+# how deeply a declared tool schema may nest. the declaration is copied and rendered recursively,
+# so an unbounded one would exhaust the interpreter stack (a server error) rather than be refused.
+# openai's own strict mode allows 10 levels; this leaves generous room above that.
+MAX_DECLARATION_DEPTH = 64
+
+
+def _require_bounded_depth(value: Any, path: str, error_type: type[Exception]) -> None:
+    """refuse a json value nested past ``MAX_DECLARATION_DEPTH``, checked without recursion."""
+
+    stack = [(value, 0)]
+    while stack:
+        nested, depth = stack.pop()
+        if depth > MAX_DECLARATION_DEPTH:
+            raise error_type(f"{path} nests deeper than {MAX_DECLARATION_DEPTH} levels")
+        if type(nested) is list:
+            stack.extend((item, depth + 1) for item in nested)
+        elif type(nested) is dict:
+            stack.extend((item, depth + 1) for item in nested.values())
+
+
 def _json_copy(value: Any, path: str, error_type: type[Exception]) -> Any:
     if type(value) is list:
         return [_json_copy(item, path, error_type) for item in value]

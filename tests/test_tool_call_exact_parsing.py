@@ -930,10 +930,14 @@ def test_enum_member_depth_is_bounded_before_fingerprinting(monkeypatch) -> None
         "_json_value_fingerprint",
         lambda *_args: pytest.fail("an enum past the complexity bound must not be fingerprinted"),
     )
-    enum_value = json.loads("[" * 600 + "0" + "]" * 600)
+    enum_value = json.loads("[" * 20 + "0" + "]" * 20)
 
     (tool,) = normalize_tools(_enum_tool([enum_value]))
     assert "enum" not in tool.parameters["properties"]["value"]
+
+    # nesting past the declaration bound is refused before anything recurses over it.
+    with pytest.raises(ValueError, match="nests deeper than 64 levels"):
+        normalize_tools(_enum_tool([json.loads("[" * 600 + "0" + "]" * 600)]))
 
 
 def test_enum_aggregate_nodes_are_bounded_before_fingerprinting(monkeypatch) -> None:

@@ -497,7 +497,7 @@ def _openai_aliases(payload: dict[str, Any]) -> dict[str, Any]:
         rewritten["max_tokens"] = value
     if "reasoning_effort" in rewritten:
         effort = rewritten.pop("reasoning_effort")
-        if effort not in _REASONING_EFFORTS:
+        if type(effort) is not str or effort not in _REASONING_EFFORTS:
             raise OpenAIRequestError(
                 f"reasoning_effort must be one of {', '.join(_REASONING_EFFORTS)}"
             )
