@@ -613,7 +613,7 @@ def test_cache_drop_does_not_advance_gpu_walk(monkeypatch):
 
 def test_cache_drop_then_walks_on_next_failure(monkeypatch):
     # After the cache is dropped, a SUBSEQUENT failure still walks to the next-cheapest GPU.
-    seen = _supervised_walk(monkeypatch, {0: "no_capacity", 1: "stalled"})
+    seen = _supervised_walk(monkeypatch, {0: "no_capacity", 1: "poll_error"})
     assert seen[0][0] == "flash-weights"
     assert seen[1][0] is None
     assert seen[2][0] is None
@@ -623,11 +623,11 @@ def test_cache_drop_then_walks_on_next_failure(monkeypatch):
 
 def test_non_capacity_failure_keeps_weight_cache(monkeypatch):
     # An ordinary infra flake (stall) on a volume attempt must NOT drop the cache — the warm-weights
-    # benefit should survive ordinary retries, and the GPU walk advances as usual.
+    # benefit should survive ordinary retries.
     seen = _supervised_walk(monkeypatch, {0: "stalled"})
     assert seen[0][0] == "flash-weights"
     assert seen[1][0] == "flash-weights"
-    assert seen[1][1] != seen[0][1]  # stall walks to the next GPU (cache retained)
+    assert seen[1][1] == seen[0][1]  # a stall retries the same GPU (cache retained)
 
 
 def test_catalog_model_ids_are_the_cache_fitting_catalog():
