@@ -76,6 +76,7 @@ def _write_terminal_metadata(
     reward_runtime,
     gdn_hybrid,
     context: WorkerContext,
+    token_budget: int | None = None,
 ):
     metrics_last = state.metrics_last
     _worker_heartbeat.heartbeat(
@@ -128,6 +129,7 @@ def _write_terminal_metadata(
             advantage_spread_history=state.adv_spread_history,
             advantage_bounds=state.advantage_bounds_evidence,
             grad_norm_evidence=state.grad_norm_evidence,
+            ppo_max_token_len_per_gpu=token_budget,
             multi_turn_accounting=(
                 reward_runtime.multi_turn_bridge.turn_accounting()
                 if reward_runtime.multi_turn_bridge is not None
@@ -214,6 +216,7 @@ def _configure_rl_child(
         "fp8_kv": fp8_kv,
         "overrides": build_verl_overrides(cfg),
         "setup_seconds": setup_seconds,
+        "token_budget": cfg["max_token_len_per_gpu"],
         "t_train": t_train,
     }
 
@@ -438,4 +441,5 @@ def run_rl_train(*, context: WorkerContext):
         reward_runtime=reward_runtime,
         gdn_hybrid=gdn_hybrid,
         context=context,
+        token_budget=configured.get("token_budget"),
     )

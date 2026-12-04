@@ -326,6 +326,58 @@ def estimate_vram_gb(
     return base + activations + logits
 
 
+def grpo_update_peak_gb(
+    params_b: float,
+    tokens_per_micro_batch: int,
+    *,
+    lora_rank: int = 32,
+    group_size: int = 8,
+    vocab: int = _VOCAB_DEFAULT,
+    active_params_b: float | None = None,
+    model_info=None,
+) -> float:
+    """Estimated peak VRAM (GB) of the GRPO actor UPDATE with the rollout engine asleep.
+
+    The same terms as ``estimate_vram_gb``'s grpo train branch, but sized for a micro-batch of
+    ``tokens_per_micro_batch`` tokens (a token budget larger than one sequence packs several) and
+    with UNCAPPED logits, so a larger budget is only ever chosen when its full projection fits.
+    """
+    weights = params_b * _BYTES_PER_PARAM["bf16"]
+    eff_b = float(active_params_b) if active_params_b else params_b
+    width = math.sqrt(max(eff_b, 0.1))
+    base = weights + _BASE_OVERHEAD_GB + _lora_memory_gb(lora_rank, eff_b, "grpo", model_info)
+    group_factor = max(1.0, (max(1, group_size) / 4.0) ** 0.5)
+    activations = _TRAIN_COEF * (tokens_per_micro_batch / 1024.0) * width * group_factor
+    logits = tokens_per_micro_batch * vocab * 4 / 1e9
+    return base + activations + logits
+
+
+def sft_gc_on_peak_gb(
+    params_b: float,
+    seq_len: int,
+    sequences: int,
+    *,
+    lora_rank: int = 32,
+    vocab: int = _VOCAB_DEFAULT,
+    fused: bool = True,
+    active_params_b: float | None = None,
+    model_info=None,
+) -> float:
+    """Estimated peak VRAM (GB) of a gradient-checkpointed SFT micro-batch of ``sequences``.
+
+    ``estimate_vram_gb``'s sft terms without its per-device sequence cap, so a token budget larger
+    than the planned micro-batch is checked at the size it actually packs.
+    """
+    weights = params_b * _BYTES_PER_PARAM["bf16"]
+    eff_b = float(active_params_b) if active_params_b else params_b
+    width = math.sqrt(max(eff_b, 0.1))
+    base = weights + _BASE_OVERHEAD_GB + _lora_memory_gb(lora_rank, eff_b, "sft", model_info)
+    activations = _ACT_COEF * sequences * (seq_len / 1024.0) * width
+    tokens = sequences * seq_len
+    projected = min(tokens, _SFT_CHUNKED_NLL_TOKENS) if fused else tokens
+    return base + activations + projected * vocab * _SFT_LOGITS_BYTES_PER_ELEM / 1e9
+
+
 # gc-off activation factors are empirical and geometry-specific; the estimate scales with
 # layers*batch*seq*hidden. dense 65.0 is a live RTX 5090 fit against successful peaks. remeasure
 # when changing the activation estimate or its safety margin.

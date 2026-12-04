@@ -1,0 +1,110 @@
+"""Memory-checked token budgets and the single-epoch old_log_prob bypass (perf A/B 2026-12-03)."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from flash.engine.plan.vram import grpo_update_peak_gb, sft_gc_on_peak_gb
+from flash.engine.worker.train.entry import sft_train  # noqa: F401  (runner imports it back)
+from flash.engine.worker.train.entry import sft_train_runner as runner
+from flash.engine.worker.train.rl.launch import verl_config
+
+
+def _rl_inp(model="Qwen/Qwen3.5-9B", engine_len=1024):
+    return {"model_id": model, "engine_len": engine_len, "lora_rank": 32, "group_size": 8}
+
+
+@pytest.mark.parametrize(
+    ("model", "gpu", "engine_len", "expected"),
+    [
+        ("Qwen/Qwen3.5-9B", "H100", 1024, 4),  # the measured A/B shape: -20% step time
+        ("Qwen/Qwen3.5-4B", "H100", 1024, 4),  # measured: -48%
+        ("Qwen/Qwen3.8-27B", "B200", 1024, 4),
+        ("Qwen/Qwen3.5-4B", "H100", 8192, 2),
+        ("Qwen/Qwen3.5-9B", "H100", 32768, 1),  # long context keeps one sequence per micro-batch
+    ],
+)
+def test_rl_token_budget_scales_only_where_the_update_fits(model, gpu, engine_len, expected):
+    got = verl_config.resolve_rl_token_budget_multiplier(
+        _rl_inp(model, engine_len), gpu_type=gpu, sleep_unsupported=False
+    )
+    assert got == expected
+
+
+@pytest.mark.parametrize(
+    ("gpu", "sleep_unsupported"), [("", False), ("H100", True), ("not-a-gpu", False)]
+)
+def test_rl_token_budget_falls_back_to_one_sequence(gpu, sleep_unsupported):
+    assert (
+        verl_config.resolve_rl_token_budget_multiplier(
+            _rl_inp(), gpu_type=gpu, sleep_unsupported=sleep_unsupported
+        )
+        == 1
+    )
+
+
+def test_update_peak_grows_with_the_token_budget():
+    one, four = (grpo_update_peak_gb(9.0, 1024 * k) for k in (1, 4))
+    assert four > one
+    # uncapped logits: a long budget is priced at its full vocabulary projection.
+    assert grpo_update_peak_gb(9.0, 4 * 32768) > 80
+
+
+def _sft_options(model="Qwen/Qwen3.5-9B"):
+    return SimpleNamespace(model_id=model, model_revision="a" * 40)
+
+
+@pytest.mark.parametrize(
+    ("model", "seq_len", "card", "expected"),
+    [
+        ("Qwen/Qwen3.5-9B", 1024, 80.0, 4),
+        ("Qwen/Qwen3.6-35B-A3B", 1024, 141.0, 4),
+        ("Qwen/Qwen3.5-9B", 8192, 80.0, 2),
+        ("Qwen/Qwen3.5-9B", 32768, 80.0, 1),
+    ],
+)
+def test_sft_token_budget_multiplier(model, seq_len, card, expected):
+    from flash.core.catalog import MODELS
+
+    info = MODELS[model]
+    got = runner._sft_token_budget_multiplier(
+        _sft_options(model),
+        seq_len=seq_len,
+        micro_batch=4,
+        gradient_checkpointing=True,
+        card_vram_gb=card,
+        active_params_b=getattr(info, "active_params_b", None),
+        lora_rank=32,
+        vocab=info.vocab_size,
+        fused_ce=True,
+    )
+    assert got == expected
+
+
+@pytest.mark.parametrize(
+    ("model", "checkpointing", "card"),
+    [("Qwen/Qwen3.5-9B", False, 80.0), ("Qwen/Qwen3.5-9B", True, 0.0), ("org/private", True, 80)],
+)
+def test_sft_token_budget_needs_checkpointing_a_card_and_a_catalog_size(model, checkpointing, card):
+    got = runner._sft_token_budget_multiplier(
+        _sft_options(model),
+        seq_len=1024,
+        micro_batch=4,
+        gradient_checkpointing=checkpointing,
+        card_vram_gb=card,
+        active_params_b=None,
+        lora_rank=32,
+        vocab=248_320,
+        fused_ce=True,
+    )
+    assert got == 1
+
+
+def test_sft_gc_on_peak_counts_every_packed_sequence():
+    assert sft_gc_on_peak_gb(9.0, 1024, 16) > sft_gc_on_peak_gb(9.0, 1024, 4)
+
+
+@pytest.mark.parametrize(("epochs", "bypass"), [(1, True), (2, False)])
+def test_old_log_prob_bypass_only_with_one_update_per_rollout(epochs, bypass):
+    overrides = verl_config._bypass_old_log_prob_overrides({"ppo_epochs": epochs})
+    assert ("algorithm.rollout_correction.bypass_mode=True" in overrides) is bypass

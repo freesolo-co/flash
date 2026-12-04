@@ -98,6 +98,9 @@ class _SftModelSetup:
     save_freq: int
     gradient_checkpointing: bool
     reentrant_gradient_checkpointing: bool
+    # planned micro-batches one forward may pack (scales verl's max_token_len_per_gpu); memory-checked
+    # at the planned micro-batch, which bounds the per-rank one.
+    token_budget_multiplier: int = 1
 
 
 @dataclass(frozen=True)
@@ -437,6 +440,17 @@ def _prepare_sft_model(
         gradient_checkpointing
         and _sft_train._resolve_sft_reentrant_gradient_checkpointing(options.model_id)
     )
+    token_budget_multiplier = _sft_token_budget_multiplier(
+        options,
+        seq_len=data.realized_max_length,
+        micro_batch=micro_batch,
+        gradient_checkpointing=gradient_checkpointing,
+        card_vram_gb=card_vram_gb,
+        active_params_b=active_params_b,
+        lora_rank=lora_rank,
+        vocab=vocab_size,
+        fused_ce=fused_ce,
+    )
     return _SftModelSetup(
         download_seconds=download_seconds,
         setup_seconds=setup_seconds,
@@ -453,7 +467,60 @@ def _prepare_sft_model(
         save_freq=save_freq,
         gradient_checkpointing=gradient_checkpointing,
         reentrant_gradient_checkpointing=reentrant_gradient_checkpointing,
+        token_budget_multiplier=token_budget_multiplier,
     )
+
+
+# with gradient checkpointing on, activations per token are small, so verl's per-forward token
+# budget can pack several planned micro-batches at once. measured 2026-12-03 on identical LoRA SFT
+# jobs: 4x cut step time 20-24% on Qwen3.5-9B (H100) and 51% on Qwen3.6-35B-A3B (H200, whose
+# per-forward expert-LoRA cost amortizes), with identical loss. the largest multiplier whose
+# estimated peak fits SFT_TOKEN_BUDGET_HEADROOM of the card is used (the estimate ran ~9% low on
+# the 35B MoE, 80.2 vs 88.1 GB measured, so the headroom leaves room for that error).
+SFT_TOKEN_BUDGET_MULTIPLIERS = (4, 2)
+SFT_TOKEN_BUDGET_HEADROOM = 0.8
+
+
+def _sft_token_budget_multiplier(
+    options,
+    *,
+    seq_len: int,
+    micro_batch: int,
+    gradient_checkpointing: bool,
+    card_vram_gb: float,
+    active_params_b: float | None,
+    lora_rank: int,
+    vocab: int,
+    fused_ce: bool,
+) -> int:
+    """How many planned micro-batches one forward may pack; 1 whenever unsure. Never raises."""
+    if not gradient_checkpointing or card_vram_gb <= 0:
+        return 1
+    try:
+        from flash.core.catalog import MODELS
+        from flash.engine.plan.vram import sft_gc_on_peak_gb
+
+        # the catalog size, never a hub lookup: this runs on the billed gpu, and a guard estimate
+        # does not need revision-exact parameter counts. non-catalog models keep one micro-batch.
+        params_b = float(getattr(MODELS.get(options.model_id), "params_b", 0.0) or 0.0)
+        if params_b <= 0:
+            return 1
+        for multiplier in SFT_TOKEN_BUDGET_MULTIPLIERS:
+            peak = sft_gc_on_peak_gb(
+                params_b,
+                seq_len,
+                micro_batch * multiplier,
+                lora_rank=lora_rank,
+                vocab=vocab,
+                fused=fused_ce,
+                active_params_b=active_params_b,
+            )
+            if peak <= SFT_TOKEN_BUDGET_HEADROOM * card_vram_gb:
+                return multiplier
+        return 1
+    except Exception as e:
+        print(f"[sft] token budget sizing failed ({e}); using the planned micro-batch", flush=True)
+        return 1
 
 
 def _idle_card_warning(
@@ -618,7 +685,9 @@ def _prepare_sft_child(
         "train_batch_size": model.train_batch_size,
         "max_length": data.max_length,
         "micro_batch": micro_batch,
-        "max_token_len_per_gpu": data.realized_max_length * micro_batch,
+        "max_token_len_per_gpu": data.realized_max_length
+        * micro_batch
+        * model.token_budget_multiplier,
         "custom_dataset_path": custom_dataset_path,
         "model_path": model_path,
         "lora_rank": model.lora_rank,
