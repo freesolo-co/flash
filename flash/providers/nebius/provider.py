@@ -9,6 +9,9 @@ from flash.providers.nebius.pricing import SPOT_GPUS, hourly_rate, quote_rate
 
 class SpotProvider:
     name = "spot"
+    # The Nebius base-weight cache (FLASH_NEBIUS_REGIONS[...].weight_cache_filesystem_id) is soft:
+    # it never pins placement and falls back inside the VM, so it must not arm retry_decision's
+    # cacheless retry. See flash.providers.nebius.weight_cache.
     supports_weight_cache = False
     live_capacity = True
 
