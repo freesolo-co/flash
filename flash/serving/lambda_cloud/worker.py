@@ -38,6 +38,10 @@ class LambdaWorker(_LoraEngineImpl):
             os._exit(1)
 
 
+# Set to "1" in the worker env of reserved workers only (bootstrap.user_data(canary_lane=True)).
+CANARY_LANE_ENV = "FLASH_LAMBDA_CANARY_LANE"
+
+
 def _is_canary(body):
     """A liveness canary: an explicit flag on a one-token base-model generation.
 
@@ -82,19 +86,22 @@ async def _acquire(lane, waiting):
         waiting[0] -= 1
 
 
-def create_app(engine, token):
+def create_app(engine, token, *, canary_lane=None):
     if not token:
         raise ValueError("worker bearer token is required")
+    if canary_lane is None:
+        canary_lane = os.environ.get(CANARY_LANE_ENV) == "1"
     max_num_seqs = int(engine_overrides_for(engine.base_model).get("max_num_seqs", 64))
-    # Hold one engine sequence back for the liveness canary so a worker saturated by long,
-    # healthy generations still answers it promptly; only a hung engine fails the probe.
-    slots = asyncio.Semaphore(max(1, max_num_seqs - 1))
-    canary_slots = asyncio.Semaphore(1)
+    # A reserved worker holds one engine sequence back for the watchdog's liveness canary, so a
+    # worker saturated by long, healthy generations still answers it promptly and only a hung
+    # engine fails the probe. On-demand pool workers are never probed (only the reserved
+    # watchdog sends canaries), so they admit user traffic on every engine sequence.
+    user_capacity = max(1, max_num_seqs - 1) if canary_lane else max_num_seqs
+    slots = asyncio.Semaphore(user_capacity)
+    canary_slots = asyncio.Semaphore(1) if canary_lane else slots
     active = set()
     waiting = [0]  # generations queued for an admission slot
-    leases = GenerationLeases(
-        2 * int(engine_overrides_for(engine.base_model).get("max_num_seqs", 64))
-    )
+    leases = GenerationLeases(2 * max_num_seqs)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -128,8 +135,8 @@ def create_app(engine, token):
             **engine._health(),
             "deployment_sha": os.environ.get("FREESOLO_DEPLOYMENT_SHA", ""),
             # The watchdog judges a canary timeout as a hang only on workers with this lane.
-            "canary_lane": True,
-            **_load(engine, active, waiting, max(1, max_num_seqs - 1) + 1),
+            "canary_lane": canary_lane,
+            **_load(engine, active, waiting, user_capacity + int(canary_lane)),
         }
 
     @app.post("/register")

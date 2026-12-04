@@ -122,6 +122,7 @@ HOSTING_CACHE_MOUNT = "/vol/hosting-cache"
 # below — HF/internal key, backend + Supabase URLs — stays env-configured because it is per-deploy
 # credentials, not tuning.)
 from flash.serving.app.gpu_tiers import (  # noqa: E402, F401  (re-exported)
+    LAMBDA_PROXY_SCALEDOWN_SECONDS,
     SCALEDOWN_WINDOW_SECONDS_BY_GPU,
     SUPPORTED_GPUS,
     scaledown_window_for,
@@ -487,7 +488,11 @@ def _build_engine(
     engine = app.cls(
         **resources,
         region="us",
-        scaledown_window=scaledown_window_for(gpu[0] if isinstance(gpu, list) else gpu),
+        scaledown_window=(
+            scaledown_window_for(gpu[0] if isinstance(gpu, list) else gpu)
+            if provider == "modal"
+            else LAMBDA_PROXY_SCALEDOWN_SECONDS
+        ),
         timeout=REQUEST_TIMEOUT_SECONDS,
         # Parameterized classes require a zero decorator floor. Apply the model
         # floor to its bound instance during router startup.
