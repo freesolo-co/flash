@@ -333,6 +333,39 @@ def _instance_body(
     }
 
 
+def _reconcile_attempt(run_id, name, labels, dead, *, refused=False, deadline_at=None):
+    """The id of this attempt's VM to adopt, or None when there is none.
+
+    A dead VM (stopped, deleting or in error) cannot run anything, so it is deleted (its id added
+    to ``dead`` unless ``refused``) and the attempt requeued instead of failing the run as
+    unreconciled. A quota refusal leaves such a record (ERROR, then deleted ~20 s later;
+    2026-12-03: every create in eu-north1 was refused for its public IPv4 quota and 37 runs failed
+    this way), and so does a VM Nebius preempts while its create is still running ("operation was
+    aborted due to vm preemption"; also 2026-12-03, failing runs as unreconciled_create). Every
+    later attempt deletes earlier attempts' VMs before it creates, so a dead record whose deletion
+    is not yet confirmed is harmless. ``refused``: Nebius definitively refused the create.
+    """
+    matches = [
+        item
+        for item in list_instances(run_id=run_id, deadline_at=deadline_at)
+        if item["metadata"].get("name") == name
+    ]
+    if len(matches) > 1:
+        raise UnreconciledCreateError("Multiple Nebius VMs exist for this attempt")
+    if not matches:
+        return None
+    item = matches[0]
+    if item["metadata"].get("labels") != labels:
+        raise UnreconciledCreateError("Nebius attempt name belongs to another launch")
+    if _state(item) in _STOPPED:
+        if not refused:
+            dead.append(item["metadata"]["id"])
+        with contextlib.suppress(NebiusApiError, TimeoutError):
+            terminate(item["metadata"]["id"])
+        return None
+    return item["metadata"]["id"]
+
+
 def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, disk_gb, deadline_at):
     from flash.providers.nebius.bootstrap import startup_script
 
@@ -352,41 +385,22 @@ def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, di
         ).hexdigest(),
     }
 
-    def reconcile(*, refused=False):
-        """The id of this attempt's VM to adopt, or None when there is none.
+    dead = []
 
-        ``refused``: Nebius definitively refused the create. A quota refusal still leaves a dead
-        record of the VM (ERROR, then deleted ~20 s later); nothing ran, so it is deleted here and
-        the refusal handled as one instead of failing the run as unreconciled (2026-12-03: every
-        create in eu-north1 was refused for its public IPv4 quota and 37 runs failed this way).
-        """
-        matches = [
-            item
-            for item in list_instances(run_id=payload["run_id"], deadline_at=deadline_at)
-            if item["metadata"].get("name") == name
-        ]
-        if len(matches) > 1:
-            raise UnreconciledCreateError("Multiple Nebius VMs exist for this attempt")
-        if not matches:
-            return None
-        item = matches[0]
-        if item["metadata"].get("labels") != labels:
-            raise UnreconciledCreateError("Nebius attempt name belongs to another launch")
-        if _state(item) in _STOPPED:
-            if refused:
-                # The next attempt deletes earlier attempts' VMs before it creates, so a dead
-                # record whose deletion is not yet confirmed is harmless.
-                with contextlib.suppress(NebiusApiError, TimeoutError):
-                    terminate(item["metadata"]["id"])
-                return None
-            raise UnreconciledCreateError(
-                f"Nebius attempt VM is {_state(item).lower()}, not adoptable"
-            )
-        return item["metadata"]["id"]
+    def reconcile(*, refused=False):
+        return _reconcile_attempt(
+            payload["run_id"], name, labels, dead, refused=refused, deadline_at=deadline_at
+        )
 
     existing = reconcile()
     if existing:
         return existing
+    if dead:
+        # A dead VM already holds this attempt's name (e.g. a plane stopped mid-create): it was
+        # just deleted, so requeue under a new attempt name rather than reuse this one.
+        raise CapacityUnavailableError(
+            "Nebius attempt VM was dead; deleted it, requeuing", cause="dead attempt VM"
+        )
     if int(payload["attempt"]) > 0:
         try:
             _cancel_earlier_attempts(
@@ -473,6 +487,16 @@ def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, di
         existing = reconciled()
         if existing:
             return existing
+        if dead:
+            # The VM died during its own create (preempted): count it against the pair like a
+            # preemption after boot, so the run retries it once and then moves on.
+            from flash.providers.nebius import offer_failures
+
+            offer_failures.record(payload["run_id"], offer.region, gpu)
+            raise CapacityUnavailableError(
+                f"Nebius Spot VM died during its create ({cause}); deleted it, requeuing",
+                cause=cause,
+            ) from None
         raise CapacityUnavailableError(
             f"Nebius Spot create outcome unknown ({cause}) and no VM appeared; requeuing",
             cause=cause,
