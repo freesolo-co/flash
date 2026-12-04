@@ -4,7 +4,6 @@ import ray
 from verl.workers.rollout.vllm_rollout.utils import VLLM_LORA_INT_ID
 from verl.workers.rollout.vllm_rollout.vllm_async_server import vLLMHttpServer, vLLMReplica
 
-from flash.engine.worker.runtime.phases import training_phase
 from flash.engine.worker.train.core.child.rollout_contract import RolloutContractServer
 
 
@@ -39,9 +38,3 @@ class FlashVLLMReplica(vLLMReplica):
         # The native adapter derives its lookup name from rollout.name; the replica defaults
         # to vllm_ even for registered subclasses. Both sides must share the same namespace.
         return f"{self.config.name}_"
-
-    async def launch_servers(self):
-        # every init mode (hybrid, colocated, standalone) funnels through here; the vLLM worker's
-        # own load/profile/kv/graph phases nest inside this span.
-        with training_phase("rollout_engine_init"):
-            return await super().launch_servers()

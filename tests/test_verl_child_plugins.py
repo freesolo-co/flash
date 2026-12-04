@@ -380,14 +380,10 @@ def test_physical_device_claims_reject_cross_rank_collisions(monkeypatch, tmp_pa
     _modules(
         monkeypatch,
         {
-            "verl.single_controller.base.decorator": {
-                "Dispatch": SimpleNamespace(ONE_TO_ALL=None),
-                "register": lambda **kwargs: lambda function: function,
-            },
             "verl.workers.engine_workers": {
                 "ActorRolloutRefWorker": object,
                 "TrainingWorker": object,
-            },
+            }
         },
     )
     recipe = _import_recipe(monkeypatch, "flash.engine.worker.train.core.child.worker")

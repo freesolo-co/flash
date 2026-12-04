@@ -3,7 +3,6 @@
 import argparse
 import json
 import os
-import time
 from pathlib import Path
 
 from flash.engine.worker.runtime.phases import training_phase
@@ -111,10 +110,8 @@ def run_rl(config):
     from verl.trainer.ppo.utils import need_critic, need_reference_policy
     from verl.utils.config import validate_config
 
-    from flash.engine.worker.train.core.child.trainer import LAUNCH_WALL_TIME_ENV, FlashTaskRunner
+    from flash.engine.worker.train.core.child.trainer import FlashTaskRunner
 
-    # ray workers inherit this from the driver; the task runner reports the gap as ray_start.
-    os.environ[LAUNCH_WALL_TIME_ENV] = repr(time.time())
     runner = ray.remote(num_cpus=1)(FlashTaskRunner)
     validate_config(
         config=config,

@@ -25,26 +25,6 @@ PHASES = frozenset(
         "checkpoint_capture",
         "publication",
         "cpu_publication",
-        # GRPO startup sub-phases. They nest inside trainer_initialization (or first_update) and
-        # are diagnostic only: none of them starts or stops the billing meter.
-        "ray_start",
-        "tokenizer_init",
-        "dataloader_init",
-        "resource_pool_init",
-        "actor_model_init",
-        "rollout_engine_init",
-        "vllm_memory_profile",
-        "kv_cache_init",
-        "cuda_graph_capture",
-        "checkpoint_restore",
-        "initial_weight_sync",
-        "first_rollout_generation",
-        "first_rollout_offload",
-        "first_old_log_prob",
-        "first_ref_log_prob",
-        "first_advantage",
-        "first_actor_update",
-        "first_step_weight_sync",
     }
 )
 
@@ -137,70 +117,32 @@ class PhaseTimings:
             }
 
 
-def _emit(event, context, state, **fields):
-    value = dict(event, state=state, **fields)
-    # timing is diagnostic: a broken stdout or observer must never fail or mask the training work.
-    with contextlib.suppress(Exception):
-        if context is not None:
-            context.phase_timings.observe(value)
-    with contextlib.suppress(Exception):
-        print(PREFIX + json.dumps(value, separators=(",", ":")), flush=True)
-
-
-def _new_event(name, step):
+@contextlib.contextmanager
+def training_phase(name, *, context=None, step=None):
+    """Log start/end using a monotonic clock; failure never becomes a completed sample."""
     if name not in PHASES:
         raise ValueError(f"unknown training phase: {name}")
     event = {"phase": name, "span": uuid.uuid4().hex, "pid": os.getpid()}
     if step is not None:
         event["update"] = int(step)  # not a native `step:` line or billing evidence
-    return event
 
+    def emit(state, **fields):
+        value = dict(event, state=state, **fields)
+        if context is not None:
+            context.phase_timings.observe(value)
+        # Diagnostics must not hide an original training error if stdout has closed.
+        with contextlib.suppress(OSError):
+            print(PREFIX + json.dumps(value, separators=(",", ":")), flush=True)
 
-@contextlib.contextmanager
-def training_phase(name, *, context=None, step=None):
-    """Log start/end using a monotonic clock; failure never becomes a completed sample."""
-    event = _new_event(name, step)
     started = time.monotonic()
-    _emit(event, context, "started")
+    emit("started")
     try:
         yield
     except BaseException:
-        _emit(event, context, "failed", seconds=time.monotonic() - started)
+        emit("failed", seconds=time.monotonic() - started)
         raise
     else:
-        _emit(event, context, "completed", seconds=time.monotonic() - started)
-
-
-class PhaseSpan:
-    """A phase whose start and end live in different hooks (e.g. on_sample_begin/end).
-
-    ``finish`` is idempotent, so a hook that runs twice cannot record a second sample.
-    """
-
-    def __init__(self, name, *, context=None, step=None):
-        self._event = _new_event(name, step)
-        self._context = context
-        self._started = time.monotonic()
-        self._open = True
-        _emit(self._event, context, "started")
-
-    def finish(self, *, failed=False):
-        if not self._open:
-            return
-        self._open = False
-        state = "failed" if failed else "completed"
-        _emit(self._event, self._context, state, seconds=time.monotonic() - self._started)
-
-
-def record_phase(name, seconds, *, context=None):
-    """Record an already-measured span, e.g. one that started in another process."""
-    try:
-        finite = type(seconds) in (float, int) and math.isfinite(seconds) and seconds >= 0
-    except OverflowError:
-        finite = False
-    if not finite:
-        return
-    _emit(_new_event(name, None), context, "completed", seconds=float(seconds))
+        emit("completed", seconds=time.monotonic() - started)
 
 
 def timed_phase(name):
