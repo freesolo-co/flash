@@ -17,6 +17,7 @@ import pytest
 import uvicorn
 
 from flash.serving.lambda_cloud.bootstrap import identity
+from flash.serving.lambda_cloud.config import WORKER_KEEPALIVE_SECONDS
 from flash.serving.lambda_cloud.transport import WorkerError, WorkerTransport
 from flash.serving.lambda_cloud.worker import create_app
 from tests.serving.test_lambda_worker import fake_engine
@@ -67,6 +68,7 @@ async def worker(tls, tmp_path, engine):
         ssl_keyfile=str(key),
         log_level="critical",
         lifespan="off",
+        timeout_keep_alive=WORKER_KEEPALIVE_SECONDS,
         timeout_graceful_shutdown=1,  # cancelled handlers may linger server-side
     )
     server = uvicorn.Server(config)
@@ -205,8 +207,9 @@ async def test_pool_stats_report_connections_and_idle_expiry(tls, tmp_path):
         assert stats["lease_client"] == {"connections": 0, "idle": 0, "in_use": 0}
         assert (stats["releasing"], stats["reaped"]) == (0, 0)
         pool = transport.client._transport._pool
-        # Expire idle connections before uvicorn's 5 s keep-alive closes them under us.
-        assert pool._keepalive_expiry == transport_module.KEEPALIVE_EXPIRY_SECONDS < 5
+        # Expire idle connections before the worker's uvicorn keep-alive closes them under us.
+        assert pool._keepalive_expiry == transport_module.KEEPALIVE_EXPIRY_SECONDS
+        assert transport_module.KEEPALIVE_EXPIRY_SECONDS < WORKER_KEEPALIVE_SECONDS
         assert pool._max_connections == transport_module.MAX_CONNECTIONS
 
 
