@@ -19,10 +19,14 @@ logger = logging.getLogger(__name__)
 
 # A generation's lease is renewed this often while it runs (the worker's lease is LEASE_SECONDS).
 LEASE_RENEW_INTERVAL_SECONDS = 1.5 * HEARTBEAT_INTERVAL_SECONDS
-# The next renewal starts one interval after the last successful one, and at once after a failed
-# one; splitting the rest of the lease in two leaves a full retry before it lapses when that first
-# attempt stalls.
+# The next renewal starts one interval after the last successful one; splitting the rest of the
+# lease in two leaves a full retry before it lapses when that first attempt stalls.
 LEASE_RENEW_TIMEOUT_SECONDS = (LEASE_SECONDS - LEASE_RENEW_INTERVAL_SECONDS) / 2
+# After a failed renewal the next starts at least this long after the failed one began. A stalled
+# attempt already outlasts it, so the retry above still fits in the lease; a worker failing fast
+# (503s while it recovers) gets a few renewals a second per generation instead of a tight loop.
+LEASE_RENEW_RETRY_SECONDS = 0.25 * HEARTBEAT_INTERVAL_SECONDS
+assert LEASE_RENEW_RETRY_SECONDS <= LEASE_RENEW_TIMEOUT_SECONDS
 # The worker's uvicorn closes an idle keep-alive connection after WORKER_KEEPALIVE_SECONDS.
 # Retiring ours well before means a pooled connection is never reused just as the worker closes
 # it, while connections stay warm between requests (no TLS handshake per /lease or /generate).
@@ -172,9 +176,10 @@ class WorkerTransport:
         started = loop.time()
         renewed = True
         while True:
-            # Attempts start an interval apart, or at once when the previous one failed or overran.
-            if renewed:
-                await asyncio.sleep(max(0.0, started + LEASE_RENEW_INTERVAL_SECONDS - loop.time()))
+            # Attempts start an interval apart after a success, a retry delay apart after a failure,
+            # and at once when the previous attempt overran either.
+            delay = LEASE_RENEW_INTERVAL_SECONDS if renewed else LEASE_RENEW_RETRY_SECONDS
+            await asyncio.sleep(max(0.0, started + delay - loop.time()))
             started = loop.time()
             renewed = False
             with contextlib.suppress(WorkerError, TimeoutError):
