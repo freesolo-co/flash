@@ -2,10 +2,10 @@
 
 `auto` lets the model decide, `none` disables the declared tools, and `required` or a named
 function force a call. forcing is enforced by generation rather than hoped for: the answer is
-constrained with a structured-outputs regex that only fixes the opening of the model's own
-qwen3-coder tool-call block. everything after the function name stays unconstrained, so the
-model writes its trained xml format and the existing strict parser reads it exactly as it reads
-an `auto` call.
+constrained with a structured-outputs regex that admits only complete calls in the model's own
+qwen3-coder tool-call format -- to any declared tool for `required`, to the named one otherwise --
+so the strict parser reads them exactly as it reads an `auto` call, and the turn cannot end
+before a call does.
 """
 
 from __future__ import annotations
@@ -106,36 +106,37 @@ def tool_choice_structured_outputs(
     declared names are `[A-Za-z0-9_-]` identifiers, none of which is a regex metacharacter outside
     a character class, so they join into the alternation verbatim. leading whitespace is allowed
     because a reasoning parser hands the grammar the answer from the token after `</think>`, and
-    the model separates the two with newlines. For `required`, `[\\s\\S]*` then accepts any
-    remaining text, including further parallel calls to any declared tool and the end of the turn;
-    a named choice instead constrains the rest so every further call names the same function.
+    the model separates the two with newlines.
     """
 
     names = forced_tool_names(tools, tool_choice)
     if not names:
         return None
-    if isinstance(tool_choice, Mapping):
-        return {"regex": _named_calls_only(names[0])}
-    alternatives = "|".join(names)
-    return {"regex": rf"\s*{TOOL_CALL_START}\n{FUNCTION_START}({alternatives})>\n[\s\S]*"}
+    return {"regex": _complete_calls_only(names)}
 
 
-def _named_calls_only(name: str) -> str:
-    """Regex for an answer made only of complete calls to ``name``, in the template's grammar.
+def _complete_calls_only(names: Sequence[str]) -> str:
+    """Regex for an answer made only of one or more complete calls to the given functions.
 
-    A named choice binds every call, so the answer is spelled out structurally -- one or more
-    ``<tool_call>\\n<function=NAME>\\n`` blocks of ``<parameter=P>\\nVALUE\\n</parameter>\\n``
-    entries closed by ``</function>\\n</tool_call>`` -- instead of scanning the raw text for
-    ``<function=``. A parameter value stays free text, so a ``write_file`` call whose content quotes
-    ``<function=weather>`` is still generable and parses as one ``write_file`` call, except that it
-    cannot contain ``</parameter>``: the parser treats any such closer followed by the next opener
-    as a real boundary, newline or not, so the only closers in a constrained answer are the
-    structural ones and the two read the same calls. Parameter names are left to the parser's
-    declaration check, and ``parse_tools`` keeps the parser to the chosen declaration regardless.
+    The answer is spelled out structurally -- ``<tool_call>\\n<function=NAME>\\n`` blocks of
+    ``<parameter=P>\\nVALUE\\n</parameter>\\n`` entries closed by ``</function>\\n</tool_call>``
+    -- rather than fixing only the opening. A bare opening followed by prose would otherwise satisfy
+    the constraint, end the turn, and parse as no call at all. Every call names one of ``names``,
+    which binds a named choice at each call boundary. A parameter value stays free text, so a
+    ``write_file`` call whose content quotes ``<function=weather>`` is still generable and parses as
+    one ``write_file`` call, except that it cannot contain ``</parameter>``: the parser treats any
+    such closer followed by the next opener as a real boundary, newline or not, so the only closers
+    in a constrained answer are the structural ones and the two read the same calls. Parameter
+    names are left to the parser's declaration check, and ``parse_tools`` keeps the parser to the
+    chosen declaration under a named choice regardless.
     """
+    alternatives = "|".join(names)
     value = _text_without(PARAMETER_END)
     parameter = rf"{PARAMETER_START}[^>\n]+>\n{value}\n{PARAMETER_END}\n"
-    call = rf"{TOOL_CALL_START}\n{FUNCTION_START}{name}>\n({parameter})*{FUNCTION_END}\n{TOOL_CALL_END}"
+    call = (
+        rf"{TOOL_CALL_START}\n{FUNCTION_START}({alternatives})>\n({parameter})*"
+        rf"{FUNCTION_END}\n{TOOL_CALL_END}"
+    )
     return rf"\s*({call}\s*)+"
 
 

@@ -126,17 +126,23 @@ def test_tool_choice_none_still_disables_tools_entirely() -> None:
     assert tool_choice_structured_outputs(request.tools, request.tool_choice) is None
 
 
-def test_forcing_regex_opens_a_declared_call() -> None:
+def test_forcing_regex_admits_only_complete_declared_calls() -> None:
     tools = _parse(tools=_tools()).tools
     assert tool_choice_structured_outputs(tools, "auto") is None
     required = tool_choice_structured_outputs(tools, "required")
     named = tool_choice_structured_outputs(tools, NAMED)
-    assert required == {"regex": r"\s*<tool_call>\n<function=(weather|search-web)>\n[\s\S]*"}
+    assert "<function=(weather|search-web)>" in required["regex"]
     call = "<tool_call>\n<function=search-web>\n<parameter=query>\nq\n</parameter>\n</function>\n"
     assert re.fullmatch(required["regex"], "\n\n" + call + "</tool_call>")
     assert re.fullmatch(named["regex"], call + "</tool_call>\n" + call + "</tool_call>")
     assert not re.fullmatch(named["regex"], call.replace("search-web", "weather") + "</tool_call>")
     assert not re.fullmatch(required["regex"], "I will search. " + call)
+    # an opening alone is not a call: ending the turn there, or turning to prose, would satisfy a
+    # prefix-only constraint and then parse as no call at all, bypassing the requirement.
+    for choice in (required, named):
+        assert not re.fullmatch(choice["regex"], "<tool_call>\n<function=search-web>\nI cannot.")
+        assert not re.fullmatch(choice["regex"], "<tool_call>\n<function=search-web>\n")
+        assert not re.fullmatch(choice["regex"], call)
     # wire dicts, as the hosted envelope carries them, resolve the same names.
     assert tool_choice_structured_outputs(_tools(), "required") == required
 
