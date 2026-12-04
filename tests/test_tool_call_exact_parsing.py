@@ -20,6 +20,7 @@ import pytest
 from PIL import Image
 from pydantic import ValidationError
 
+import flash.serve.request.exact_json as exact_json_module
 import flash.serve.request.openai as openai_module
 import flash.serve.request.text_scan as text_scan
 import flash.serve.request.tool_calls as request_tool_calls_module
@@ -87,7 +88,7 @@ def test_non_string_schema_keyword_uses_the_requested_validation_error() -> None
     declaration = _exact_tools()[0].wire()
     declaration["function"]["parameters"][5] = "boom"
 
-    with pytest.raises(ValueError, match=r"unsupported schema keyword\(s\): 5"):
+    with pytest.raises(ValueError, match="must contain only string-keyed JSON objects"):
         normalize_tools([declaration])
 
 
@@ -488,12 +489,18 @@ def test_tool_call_numbers_reject_non_finite_values(raw_value: str) -> None:
     ],
     ids=["next-parameter", "function-close"],
 )
-def test_string_enum_rejects_unrepresentable_structural_delimiter(enum_value: str) -> None:
+def test_string_enum_with_a_structural_delimiter_is_shown_but_not_enforced(
+    enum_value: str,
+) -> None:
+    """a root string carrying a grammar closer cannot be read back, so flash cannot enforce that
+    enum. openai accepts the schema, so the model still sees it and the parser checks the type."""
+
     declaration = _exact_tools()[0].wire()
     declaration["function"]["parameters"]["properties"]["label"]["enum"] = [enum_value]
 
-    with pytest.raises(ValueError, match="unrepresentable tool grammar delimiter"):
-        normalize_tools([declaration])
+    (tool,) = normalize_tools([declaration])
+    assert tool.parameters["properties"]["label"] == {"type": "string"}
+    assert tool.declared["properties"]["label"]["enum"] == [enum_value]
 
 
 @pytest.mark.parametrize(
@@ -687,11 +694,11 @@ def test_root_property_surrogate_preserves_identifier_error_precedence() -> None
         normalize_tools(_property_name_tool("\ud800", nested=False))
 
 
-def test_surrogate_check_runs_after_structural_normalization() -> None:
+def test_surrogate_check_runs_on_an_open_object_declaration() -> None:
     declaration = _unicode_declaration("function-description", "bad\ud800")
     declaration[0]["function"]["parameters"]["additionalProperties"] = True
 
-    with pytest.raises(ValueError, match="additionalProperties must be false"):
+    with pytest.raises(ValueError, match="tools cannot contain an unpaired surrogate"):
         normalize_tools(declaration)
 
 
@@ -722,14 +729,14 @@ def test_an_ascii_declaration_is_settled_without_scanning_for_surrogates(
     slower, so without a spy the fast path could be dropped and every test would still pass.
     """
     searched: list[str] = []
-    real = request_tool_calls_module._SURROGATE_RANGE
+    real = exact_json_module._SURROGATE_RANGE
 
     class _CountingRange:
         def search(self, value: str) -> object:
             searched.append(value)
             return real.search(value)
 
-    monkeypatch.setattr(request_tool_calls_module, "_SURROGATE_RANGE", _CountingRange())
+    monkeypatch.setattr(exact_json_module, "_SURROGATE_RANGE", _CountingRange())
 
     assert normalize_tools(_unicode_declaration("function-description", "plain ascii only"))
     assert searched == []
@@ -807,16 +814,28 @@ def _numeric_enum_tool(location: str, value: object) -> list[dict[str, object]]:
 
 
 @pytest.mark.parametrize("location", ["direct", "root", "nested"])
-@pytest.mark.parametrize("value", [1.0, Decimal("1.25")], ids=["float", "decimal"])
-def test_numeric_enum_rejects_inexact_python_numbers(location: str, value: object) -> None:
-    with pytest.raises(ValueError, match="numeric enum members must be JSON integers"):
-        normalize_tools(_numeric_enum_tool(location, value))
+@pytest.mark.parametrize("value", [1.0, 1.5], ids=["integral", "fractional"])
+def test_numeric_enum_with_float_members_is_shown_but_not_enforced(
+    location: str, value: float
+) -> None:
+    """openai accepts fractional enum members. flash cannot match them exactly against the text
+    the model writes, so it shows the enum to the model and enforces only the type."""
+
+    (tool,) = normalize_tools(_numeric_enum_tool(location, value))
+    assert "enum" not in json.dumps(tool.parameters)
+    assert "enum" in json.dumps(tool.declared)
+
+
+@pytest.mark.parametrize("location", ["direct", "root", "nested"])
+def test_python_decimals_are_not_json_values(location: str) -> None:
+    with pytest.raises(ValueError, match="must contain only exact JSON values"):
+        normalize_tools(_numeric_enum_tool(location, Decimal("1.25")))
 
 
 @pytest.mark.parametrize("location", ["array-member", "object-member"])
-def test_numeric_enum_rejects_floats_nested_in_container_members(location: str) -> None:
-    with pytest.raises(ValueError, match="numeric enum members must be JSON integers"):
-        normalize_tools(_numeric_enum_tool(location, 1.0))
+def test_numeric_enum_with_floats_inside_container_members_is_not_enforced(location: str) -> None:
+    (tool,) = normalize_tools(_numeric_enum_tool(location, 1.0))
+    assert "enum" not in json.dumps(tool.parameters)
 
 
 @pytest.mark.parametrize("location", ["direct", "nested"])
@@ -833,11 +852,9 @@ def test_numeric_enum_accepts_1024_digit_integers(location: str) -> None:
 
 
 @pytest.mark.parametrize("location", ["direct", "nested"])
-def test_numeric_enum_rejects_1025_digit_integers_before_copy(location: str) -> None:
-    exact = int("9" * 1025)
-
-    with pytest.raises(ValueError, match="1024-digit limit"):
-        normalize_tools(_numeric_enum_tool(location, exact))
+def test_numeric_enum_past_the_1024_digit_limit_is_not_enforced(location: str) -> None:
+    (tool,) = normalize_tools(_numeric_enum_tool(location, int("9" * 1025)))
+    assert "enum" not in json.dumps(tool.parameters)
 
 
 @pytest.mark.parametrize(
@@ -878,7 +895,7 @@ def test_nonnumeric_and_integer_container_enums_remain_supported(
     assert tools[0].parameters["properties"]["value"]["enum"] == enum
 
 
-def test_enum_fingerprint_detects_exact_numeric_duplicates_without_pairwise_comparison(
+def test_enum_fingerprint_merges_exact_duplicates_without_pairwise_comparison(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(
@@ -887,8 +904,8 @@ def test_enum_fingerprint_detects_exact_numeric_duplicates_without_pairwise_comp
         lambda *_args: pytest.fail("enum uniqueness must not use pairwise recursive comparison"),
     )
 
-    with pytest.raises(ValueError, match="enum values must be unique"):
-        normalize_tools(_enum_tool([[1, 2], [1, 2]]))
+    (tool,) = normalize_tools(_enum_tool([[1, 2], [1, 2]]))
+    assert tool.parameters["properties"]["value"]["enum"] == [[1, 2]]
 
 
 def test_enum_fingerprint_uses_exact_json_number_equality() -> None:
@@ -907,64 +924,72 @@ def test_enum_fingerprint_accepts_bounded_distinct_nested_values() -> None:
     assert len(tools[0].parameters["properties"]["value"]["enum"]) == 128
 
 
-def test_enum_member_depth_is_bounded_before_fingerprinting() -> None:
-    enum_value = json.loads("[" * 600 + "0" + "]" * 600)
+def test_enum_member_depth_is_bounded_before_fingerprinting(monkeypatch) -> None:
+    monkeypatch.setattr(
+        request_tool_calls_module,
+        "_json_value_fingerprint",
+        lambda *_args: pytest.fail("an enum past the complexity bound must not be fingerprinted"),
+    )
+    enum_value = json.loads("[" * 20 + "0" + "]" * 20)
 
-    with pytest.raises(ValueError, match="enum value complexity"):
-        normalize_tools(_enum_tool([enum_value]))
+    (tool,) = normalize_tools(_enum_tool([enum_value]))
+    assert "enum" not in tool.parameters["properties"]["value"]
+
+    # nesting past the declaration bound is refused before anything recurses over it.
+    with pytest.raises(ValueError, match="nests deeper than 64 levels"):
+        normalize_tools(_enum_tool([json.loads("[" * 600 + "0" + "]" * 600)]))
 
 
-def test_enum_aggregate_nodes_are_bounded_before_fingerprinting() -> None:
+def test_enum_aggregate_nodes_are_bounded_before_fingerprinting(monkeypatch) -> None:
+    monkeypatch.setattr(
+        request_tool_calls_module,
+        "_json_value_fingerprint",
+        lambda *_args: pytest.fail("an enum past the complexity bound must not be fingerprinted"),
+    )
     enum = [[*range(512), index] for index in range(128)]
 
-    with pytest.raises(ValueError, match="enum value complexity"):
-        normalize_tools(_enum_tool(enum))
+    (tool,) = normalize_tools(_enum_tool(enum))
+    assert "enum" not in tool.parameters["properties"]["value"]
 
 
-@pytest.mark.parametrize(("width", "accepted"), [(510, True), (511, False)])
-def test_enum_nodes_are_bounded_across_tool_declarations(width: int, accepted: bool) -> None:
+@pytest.mark.parametrize(("width", "enforced"), [(510, True), (511, False)])
+def test_enum_nodes_are_bounded_across_tool_declarations(width: int, enforced: bool) -> None:
     first_enum = [[*range(width), 1_000_000 + index] for index in range(64)]
     second_enum = [[*range(width), 2_000_000 + index] for index in range(64)]
     declarations = _enum_tool(first_enum) + _enum_tool(second_enum)
     declarations[1]["function"]["name"] = "store_two"
 
-    if accepted:
-        assert len(normalize_tools(declarations)) == 2
-    else:
-        with pytest.raises(ValueError, match="enum value complexity"):
-            normalize_tools(declarations)
+    first, second = normalize_tools(declarations)
+    assert "enum" in first.parameters["properties"]["value"]
+    # the shared budget runs out on the second declaration, whose enum is then left unenforced.
+    assert ("enum" in second.parameters["properties"]["value"]) is enforced
 
 
-def test_enum_limit_precedes_rejected_declaration_copy_and_fingerprint(monkeypatch) -> None:
+def test_enum_limit_precedes_fingerprinting_the_unenforced_enum(monkeypatch) -> None:
+    """the declared schema is kept verbatim for the model, but an enum past the shared budget is
+    never fingerprinted: the bound is what keeps an untrusted declaration's cost proportional."""
+
     first_enum = [[*range(511), 1_000_000 + index] for index in range(64)]
     second_enum = [[*range(511), 2_000_000 + index] for index in range(64)]
     declarations = _enum_tool(first_enum) + _enum_tool(second_enum)
     declarations[1]["function"]["name"] = "store_two"
-    copied_first = fingerprinted_first = False
-    original_copy = request_tool_calls_module._json_copy
+    fingerprinted_first = False
     original_fingerprint = request_tool_calls_module._json_value_fingerprint
-
-    def tracked_copy(value, *args):
-        nonlocal copied_first
-        if value is second_enum:
-            pytest.fail("rejected enum must not be copied")
-        copied_first |= value is first_enum
-        return original_copy(value, *args)
 
     def tracked_fingerprint(value):
         nonlocal fingerprinted_first
         if type(value) is list and value and type(value[-1]) is int:
             if value[-1] >= 2_000_000:
-                pytest.fail("rejected enum must not be fingerprinted")
+                pytest.fail("an enum past the budget must not be fingerprinted")
             fingerprinted_first |= value[-1] >= 1_000_000
         return original_fingerprint(value)
 
-    monkeypatch.setattr(request_tool_calls_module, "_json_copy", tracked_copy)
     monkeypatch.setattr(request_tool_calls_module, "_json_value_fingerprint", tracked_fingerprint)
-    with pytest.raises(ValueError, match="enum value complexity"):
-        normalize_tools(declarations)
-    assert copied_first
+    first, second = normalize_tools(declarations)
     assert fingerprinted_first
+    assert "enum" in first.parameters["properties"]["value"]
+    assert "enum" not in second.parameters["properties"]["value"]
+    assert second.declared["properties"]["value"]["enum"] == second_enum
 
 
 def test_string_enum_allows_nonstructural_parameter_delimiter_text() -> None:
@@ -4237,8 +4262,8 @@ def test_nested_string_enums_may_carry_grammar_delimiters() -> None:
         "required": [],
         "additionalProperties": False,
     }
-    with pytest.raises(OpenAIRequestError, match="unrepresentable tool grammar delimiter"):
-        normalize_tools(declaration(root), error_type=OpenAIRequestError)
+    (root_tool,) = normalize_tools(declaration(root), error_type=OpenAIRequestError)
+    assert "enum" not in root_tool.parameters["properties"]["tag"]
 
     nested_object = {
         "type": "object",

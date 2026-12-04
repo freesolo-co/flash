@@ -13,10 +13,10 @@ import json
 import os
 
 import pytest
-from pydantic import ValidationError
 
-from flash.serve.request.openai import OpenAIRequestError, parse_chat_request
+from flash.serve.request.openai import parse_chat_request
 from flash.serve.request.tool_calls import detached_template_messages, normalize_tools, tools_wire
+from flash.serve.runtime.tool_calls import parse_qwen3_coder_output
 from flash.serving.src.io.openai_request import OpenAIGenerateRequest
 from tests.test_sft_tools import ItemsTemplateTokenizer, _spec
 
@@ -114,12 +114,45 @@ def test_tau_declarations_normalize_to_the_closed_declaration() -> None:
     assert all(tool["function"]["parameters"]["additionalProperties"] is False for tool in wired)
 
 
+def _open_call(*parameters: tuple[str, str]) -> str:
+    body = "".join(f"<parameter={name}>\n{value}\n</parameter>\n" for name, value in parameters)
+    return f"<tool_call>\n<function=find_user_id_by_email>\n{body}</function>\n</tool_call>"
+
+
 @pytest.mark.parametrize("value", [True, {"type": "string"}])
-def test_an_explicitly_open_object_is_still_refused(value) -> None:
+def test_an_explicitly_open_object_parses_undeclared_arguments(value) -> None:
+    """openai lets a function declare an open object, so the model may pass undeclared keys."""
+
     tools = copy.deepcopy(TAU_TOOLS)
-    tools[0]["function"]["parameters"]["additionalProperties"] = value
-    with pytest.raises(ValueError, match=r"tools\[0\].*additionalProperties must be false"):
-        normalize_tools(tools)
+    parameters = tools[0]["function"]["parameters"]
+    parameters["additionalProperties"] = value
+    parameters["properties"]["limit"] = {"type": "integer"}
+    parameters["required"] = ["limit"]
+    normalized = normalize_tools(tools)
+
+    # a typed `additionalProperties` keeps its type: under `string`, every value stays text.
+    typed = value is not True
+    cases = (
+        ("hi", "hi"),
+        ("2", "2" if typed else 2),
+        ('{"k": [1]}', '{"k": [1]}' if typed else {"k": [1]}),
+    )
+    for undeclared, decoded in cases:
+        text = _open_call(("limit", "3"), ("extra", undeclared))
+        (call,) = parse_qwen3_coder_output(text, normalized).calls
+        assert json.loads(call.arguments) == {"limit": 3, "extra": decoded}
+
+
+def test_an_undeclared_argument_is_never_swallowed_into_a_free_string() -> None:
+    """after a free-text value an undeclared key is ambiguous, exactly like a declared optional
+    string: flash keeps the turn as text rather than guess, and never corrupts the value."""
+
+    tools = copy.deepcopy(TAU_TOOLS)
+    tools[0]["function"]["parameters"]["additionalProperties"] = True
+    result = parse_qwen3_coder_output(
+        _open_call(("email", "a@b.co"), ("note", "hi")), normalize_tools(tools)
+    )
+    assert result.calls == ()
 
 
 def test_base_chat_accepts_tau_tools_and_string_argument_history() -> None:
@@ -140,19 +173,19 @@ def test_base_chat_accepts_tau_tools_and_string_argument_history() -> None:
     assert hosted.tools == tools_wire(normalize_tools(_closed(TAU_TOOLS)))
 
 
-def test_base_chat_still_refuses_an_explicitly_open_object() -> None:
+def test_base_chat_accepts_an_explicitly_open_object() -> None:
     tools = copy.deepcopy(TAU_TOOLS)
     tools[1]["function"]["parameters"]["additionalProperties"] = True
-    with pytest.raises(OpenAIRequestError, match="additionalProperties must be false"):
-        parse_chat_request(
-            {"messages": TRANSCRIPT, "tools": tools},
-            require_model=False,
-            allow_managed_selectors=True,
-        )
-    with pytest.raises(ValidationError, match="additionalProperties must be false"):
-        OpenAIGenerateRequest(
-            model_id="base", generation_id="g", messages=TRANSCRIPT, tools=tools, tool_choice="auto"
-        )
+    request = parse_chat_request(
+        {"messages": TRANSCRIPT, "tools": tools},
+        require_model=False,
+        allow_managed_selectors=True,
+    )
+    assert request.tools[1].parameters["additionalProperties"] is True
+    hosted = OpenAIGenerateRequest(
+        model_id="base", generation_id="g", messages=TRANSCRIPT, tools=tools, tool_choice="auto"
+    )
+    assert hosted.tools[1]["function"]["parameters"]["additionalProperties"] is True
 
 
 def _tau_row():

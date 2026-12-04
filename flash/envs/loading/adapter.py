@@ -80,9 +80,14 @@ def _declared_tool_schemas(sdk_env: object) -> tuple | None:
     from flash.serve.request.tool_calls import normalize_tools
 
     try:
-        return normalize_tools(list(declared) if isinstance(declared, tuple) else declared)
+        tools = normalize_tools(list(declared) if isinstance(declared, tuple) else declared)
     except ValueError as exc:
         raise ValueError(f"environment tool_schemas: {exc}") from exc
+    if any(tool.custom for tool in tools):
+        raise ValueError(
+            "environment tool_schemas: custom tools are supported for serving only; to train, declare the tool as a function with one string parameter, which is how serving shows a custom tool to the model"
+        )
+    return tools
 
 
 def _completion_for_scoring(completion: str, state: dict | None) -> str:

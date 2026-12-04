@@ -100,6 +100,7 @@ class _StreamState:
         *,
         thinking: bool = False,
         forced: bool = False,
+        parallel: bool = True,
     ) -> _StreamState:
         return cls(
             n=n,
@@ -109,7 +110,9 @@ class _StreamState:
                 index: _ChoiceStreamState(
                     token_ids=[],
                     logprobs=[],
-                    tool_parser=ReasoningToolStreamParser(tools, thinking=thinking)
+                    tool_parser=ReasoningToolStreamParser(
+                        tools, thinking=thinking, parallel=parallel
+                    )
                     if tools is not None
                     else None,
                 )
@@ -203,6 +206,7 @@ def _generation_choice(
     tools: Any = None,
     thinking: bool = False,
     forced: bool = False,
+    parallel: bool = True,
 ) -> GenerationChoice:
     token_ids = tuple(int(value) for value in (getattr(output, "token_ids", None) or []))
     finish_reason = getattr(output, "finish_reason", None)
@@ -211,7 +215,7 @@ def _generation_choice(
     text = str(getattr(output, "text", "") or "")
     tool_calls: tuple[ParsedToolCall, ...] = ()
     if tools is not None:
-        parsed = parse_tool_output(text, tools, thinking=thinking)
+        parsed = parse_tool_output(text, tools, thinking=thinking, parallel=parallel)
         if parsed.tools_called:
             text = parsed.content or ""
             tool_calls = parsed.calls
@@ -413,6 +417,7 @@ class VllmLoraRuntime:
                 tools=_parse_tools(request),
                 thinking=bool(thinking),
                 forced=_forced(request),
+                parallel=request.parallel_tool_calls is not False,
             )
             for index, output in sorted(complete_indexed_outputs(final_output, n=request.n).items())
         )
@@ -466,6 +471,7 @@ class VllmLoraRuntime:
                     _parse_tools(request),
                     thinking=bool(thinking),
                     forced=_forced(request),
+                    parallel=request.parallel_tool_calls is not False,
                 )
                 output = first_output
                 while True:
@@ -655,7 +661,9 @@ class VllmLoraRuntime:
         if not spec:
             # a forced tool_choice is enforced through the same grammar path, so it inherits the
             # reasoning parser's handoff: with thinking on, the constraint starts after `</think>`.
-            spec = tool_choice_structured_outputs(request.tools, request.tool_choice)
+            spec = tool_choice_structured_outputs(
+                request.tools, request.tool_choice, parallel=request.parallel_tool_calls
+            )
             constraint = "a required or named tool_choice with thinking requires"
         if not spec:
             return _StructuredState()

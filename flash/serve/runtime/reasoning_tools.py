@@ -14,6 +14,7 @@ def parse_tool_output(
     *,
     thinking: bool = False,
     id_factory: Callable[[], str] | None = None,
+    parallel: bool = True,
 ) -> ToolParseResult:
     prefix = ""
     if thinking:
@@ -21,7 +22,7 @@ def parse_tool_output(
         if not close:
             return ToolParseResult(content=text, calls=())
         prefix, text = reasoning + close, answer
-    result = parse_qwen3_coder_output(text, tools, id_factory=id_factory)
+    result = parse_qwen3_coder_output(text, tools, id_factory=id_factory, parallel=parallel)
     return ToolParseResult(content=(prefix + (result.content or "")) or None, calls=result.calls)
 
 
@@ -34,10 +35,11 @@ class ReasoningToolStreamParser:
         *,
         thinking: bool = False,
         id_factory: Callable[[], str] | None = None,
+        parallel: bool = True,
     ) -> None:
         self._closed = not thinking
         self._tail = ""
-        self._tools = ToolCallStreamParser(tools, id_factory=id_factory)
+        self._tools = ToolCallStreamParser(tools, id_factory=id_factory, parallel=parallel)
 
     def feed(self, text: str) -> str:
         if self._closed:

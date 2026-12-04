@@ -23,30 +23,71 @@ from flash.serve.request.text_scan import (
 ToolChoice = str | dict[str, Any]
 
 _CHOICE_ERROR = (
-    "tool_choice must be auto, none, required, or "
-    '{"type": "function", "function": {"name": <declared tool name>}}'
+    "tool_choice must be auto, none, required, "
+    '{"type": "function", "function": {"name": <declared tool name>}}, '
+    '{"type": "custom", "custom": {"name": <declared tool name>}}, or '
+    '{"type": "allowed_tools", "allowed_tools": {"mode": "auto" | "required", "tools": [...]}}'
 )
+
+
+def tool_reference_name(value: object) -> str | None:
+    """the name in an openai tool reference: a named function or custom tool, else None."""
+
+    if type(value) is not dict:
+        return None
+    kind = value.get("type")
+    if type(kind) is not str or kind not in {"function", "custom"}:
+        return None
+    if set(value) == {"type", "name"}:  # the flat form some openai clients send
+        name = value["name"]
+    elif (
+        set(value) == {"type", kind} and type(value[kind]) is dict and set(value[kind]) == {"name"}
+    ):
+        name = value[kind]["name"]
+    else:
+        return None
+    return name if type(name) is str and name else None
+
+
+def allowed_tool_names(
+    value: object, *, error_type: type[Exception] = ValueError
+) -> tuple[str, tuple[str, ...]] | None:
+    """the mode and names of an `allowed_tools` choice, or None for any other choice."""
+
+    if type(value) is not dict or value.get("type") != "allowed_tools":
+        return None
+    allowed = value.get("allowed_tools")
+    if (
+        set(value) != {"type", "allowed_tools"}
+        or type(allowed) is not dict
+        or set(allowed) != {"mode", "tools"}
+        or type(allowed["mode"]) is not str
+        or allowed["mode"] not in {"auto", "required"}
+        or type(allowed["tools"]) is not list
+        or not allowed["tools"]
+    ):
+        raise error_type(_CHOICE_ERROR)
+    names = tuple(tool_reference_name(item) for item in allowed["tools"])
+    if any(name is None for name in names):
+        raise error_type(_CHOICE_ERROR)
+    return allowed["mode"], tuple(dict.fromkeys(name for name in names if name is not None))
 
 
 def normalize_tool_choice(
     value: object, tool_names: Sequence[str] | None, *, error_type: type[Exception] = ValueError
 ) -> ToolChoice:
-    """return the canonical choice, rejecting a named function that is not declared."""
+    """return the canonical choice, rejecting a named function that is not declared.
+
+    a named custom tool is forced exactly like a named function, so both canonicalize to the
+    function form. `allowed_tools` is resolved by the caller before this point, because it also
+    narrows the declared tools.
+    """
 
     if type(value) is str and value in {"auto", "none", "required"}:
         return value
-    function = value.get("function") if type(value) is dict else None
-    if (
-        type(value) is not dict
-        or set(value) != {"type", "function"}
-        or value["type"] != "function"
-        or type(function) is not dict
-        or set(function) != {"name"}
-        or type(function["name"]) is not str
-        or not function["name"]
-    ):
+    name = tool_reference_name(value)
+    if name is None:
         raise error_type(_CHOICE_ERROR)
-    name = function["name"]
     if tool_names is not None and name not in tool_names:
         raise error_type(f"tool_choice names function {name!r}, which is not a declared tool")
     return {"type": "function", "function": {"name": name}}
@@ -57,7 +98,7 @@ def tool_names(tools: Sequence[Any] | None) -> tuple[str, ...] | None:
 
     if tools is None:
         return None
-    return tuple(t["function"]["name"] if isinstance(t, Mapping) else t.name for t in tools)
+    return tuple(t[t["type"]]["name"] if isinstance(t, Mapping) else t.name for t in tools)
 
 
 def forced_tool_names(tools: Sequence[Any] | None, tool_choice: object) -> tuple[str, ...] | None:
@@ -102,7 +143,7 @@ def require_tool_call(
 
 
 def tool_choice_structured_outputs(
-    tools: Sequence[Any] | None, tool_choice: object
+    tools: Sequence[Any] | None, tool_choice: object, *, parallel: bool | None = True
 ) -> dict[str, Any] | None:
     """the structured-outputs regex that forces a call, or none when nothing is forced.
 
@@ -124,7 +165,9 @@ def tool_choice_structured_outputs(
         rf"{TOOL_CALL_START}\n{FUNCTION_START}({'|'.join(names)})>\n({parameter})*"
         rf"{FUNCTION_END}\n{TOOL_CALL_END}"
     )
-    return {"regex": rf"\s*({call}\s*)+"}
+    # `parallel_tool_calls=false` forces exactly one call rather than one or more.
+    repeat = "+" if parallel is not False else ""
+    return {"regex": rf"\s*({call}\s*){repeat}"}
 
 
 def _text_without(marker: str) -> str:

@@ -538,8 +538,10 @@ class GenerationRequest:
             validate_tool_history_replay(
                 self.messages or (), replay_tools, error_type=RuntimeConfigurationError
             )
-            if self.parallel_tool_calls is not True:
-                raise RuntimeConfigurationError("parallel_tool_calls must be true")
+            if self.parallel_tool_calls is None:
+                object.__setattr__(self, "parallel_tool_calls", True)
+            elif type(self.parallel_tool_calls) is not bool:
+                raise RuntimeConfigurationError("parallel_tool_calls must be a boolean")
             if tools_active(normalized_tools, choice):
                 if self.prompt is not None:
                     raise RuntimeConfigurationError("tools require chat messages")
