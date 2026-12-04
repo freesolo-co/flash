@@ -14,8 +14,8 @@ import threading
 import time
 
 # A request is "short" when it asks for at most this many tokens per choice (max_tokens or
-# max_completion_tokens, times n) and its messages are under SHORT_MAX_PROMPT_CHARS when
-# serialized, so its prefill is small too. A request without a token limit is long.
+# max_completion_tokens, times n) and the whole request (messages, tools, schemas) is under
+# SHORT_MAX_PROMPT_CHARS when serialized, so its prefill is small too. A request without a token limit is long.
 SHORT_MAX_TOKENS = 16
 SHORT_MAX_PROMPT_CHARS = 32_000
 # Short requests that share one slot, both in the plane-wide budget and in a batch's
@@ -103,11 +103,14 @@ def is_short_request(request: dict) -> bool:
     choices = n if type(n) is int and n > 0 else 1
     if limit * choices > SHORT_MAX_TOKENS:
         return False
+    # The whole request, not only `messages`: the chat template renders active tool declarations
+    # (and legacy `functions`) into the prompt, and a response_format schema or template kwargs
+    # cost prefill too. The generation parameters add only a few bytes.
     try:
-        prompt_chars = len(json.dumps(request.get("messages"), separators=(",", ":")))
+        request_chars = len(json.dumps(request, separators=(",", ":")))
     except (TypeError, ValueError):
         return False
-    return prompt_chars <= SHORT_MAX_PROMPT_CHARS
+    return request_chars <= SHORT_MAX_PROMPT_CHARS
 
 
 def request_units(request: dict) -> int:

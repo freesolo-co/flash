@@ -670,6 +670,24 @@ def test_inflight_default_is_48_per_reserved_9b_base_worker():
         (_req(4, n=4), True),
         (_req(4, n=5), False),
         ({"messages": [{"role": "user", "content": "x" * 40_000}], "max_tokens": 1}, False),
+        # tool declarations are rendered into the prompt, so a large catalog makes it long
+        (
+            _req(
+                1,
+                tools=[
+                    {
+                        "type": "function",
+                        "function": {"name": "f", "description": "d" * 40_000},
+                    }
+                ],
+            ),
+            False,
+        ),
+        (_req(1, tools=[{"type": "function", "function": {"name": "f"}}]), True),
+        (
+            _req(1, response_format={"type": "json_schema", "json_schema": {"x": "s" * 40_000}}),
+            False,
+        ),
     ],
 )
 def test_short_requests_are_few_tokens_from_a_small_prompt(request_, short):
