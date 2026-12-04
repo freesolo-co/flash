@@ -84,18 +84,41 @@ def test_invalid_cells_are_not_executable(payload):
 
 @pytest.mark.parametrize(
     "types",
-    [[], ["string", "string"], ["object", "null"], ["array"], ["unknown"], [None], [["string"]]],
+    [[], ["unknown"], [None], [["string"]]],
 )
-def test_invalid_union_definitions_are_rejected(types):
-    with pytest.raises(ValueError, match="supported scalar types"):
-        normalize_tools(declaration(types))
+def test_unusable_type_lists_leave_the_value_untyped(types):
+    """openai accepts any json schema, so a type flash cannot use constrains nothing."""
+
+    tools = normalize_tools(declaration(types))
+    assert parse_qwen3_coder_output(call('[["text", 1, null]]'), tools).calls
 
 
-def test_direct_union_remains_rejected():
+@pytest.mark.parametrize(
+    ("types", "payload"), [(["object", "null"], "[[null, {}]]"), (["array"], "[[[1]]]")]
+)
+def test_container_type_lists_are_accepted(types, payload):
+    tools = normalize_tools(declaration(types))
+    assert parse_qwen3_coder_output(call(payload), tools).calls
+
+
+def test_direct_union_parses_each_member_type():
     raw = declaration()
     raw[0]["function"]["parameters"]["properties"]["values"] = {"type": ["string", "number"]}
-    with pytest.raises(ValueError, match="only inside JSON"):
-        normalize_tools(raw)
+    tools = normalize_tools(raw)
+    name = tools[0].name
+    decoded = {}
+    for value in ("abc", "12", "1.5"):
+        text = (
+            f"<tool_call>\n<function={name}>\n<parameter=values>\n{value}\n</parameter>\n"
+            "</function>\n</tool_call>"
+        )
+        (parsed,) = parse_qwen3_coder_output(text, tools).calls
+        decoded[value] = parsed.arguments
+    assert decoded == {
+        "abc": '{"values":"abc"}',
+        "12": '{"values":12}',
+        "1.5": '{"values":1.5}',
+    }
 
 
 def test_nested_object_union_and_enum():

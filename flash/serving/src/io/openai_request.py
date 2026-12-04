@@ -88,8 +88,11 @@ class OpenAIGenerateRequest(GenerateRequest):
         updated["tool_choice"] = normalize_tool_choice(
             updated.get("tool_choice"), tool_names(normalized)
         )
-        if updated.get("parallel_tool_calls") is not True:
-            raise ValueError("parallel_tool_calls must be true")
+        parallel = updated.get("parallel_tool_calls")
+        if parallel is None:
+            updated["parallel_tool_calls"] = True
+        elif type(parallel) is not bool:
+            raise ValueError("parallel_tool_calls must be a boolean")
         return updated
 
     @model_validator(mode="after")

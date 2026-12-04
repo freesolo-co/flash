@@ -1086,7 +1086,9 @@ def test_invalid_json_constants_and_nesting_are_rejected(body: str) -> None:
 
 
 @pytest.mark.parametrize("number", ["1.0", "1e3", "9007199254740993.0", "1e-400"])
-def test_packaged_raw_json_rejects_decimal_numeric_enums(number: str) -> None:
+def test_packaged_raw_json_serves_decimal_numeric_enums(number: str) -> None:
+    """openai accepts fractional enum members, so the packaged app serves the request."""
+
     owner, runtime = _published_owner()
     app = create_app(owner, bearer_token=AUTH_TOKEN)
     tools = (
@@ -1106,8 +1108,8 @@ def test_packaged_raw_json_rejects_decimal_numeric_enums(number: str) -> None:
         )
     )
 
-    assert response.status_code == 422
-    assert runtime.generation_requests == []
+    assert response.status_code == 200, response.text
+    assert len(runtime.generation_requests) == 1
 
 
 @pytest.mark.parametrize("stream", [False, True])

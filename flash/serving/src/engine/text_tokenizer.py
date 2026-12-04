@@ -9,7 +9,7 @@ from flash.serve.request.tool_calls import (
     detached_template_messages,
     normalize_tools,
     tools_active,
-    tools_wire,
+    tools_template_wire,
 )
 from flash.serve.runtime.prompt_cache import cached_prompt_tokens
 from flash.serving.src.engine.support import _safe_chat_template_kwargs
@@ -49,7 +49,7 @@ class TextPromptTokenizer:
             "preserve_thinking": False,
         }
         if tools_active(getattr(payload, "tools", None), getattr(payload, "tool_choice", None)):
-            effective["tools"] = tools_wire(normalize_tools(payload.tools))
+            effective["tools"] = tools_template_wire(normalize_tools(payload.tools))
         return effective
 
     def _prompt_cache_key(

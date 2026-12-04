@@ -39,22 +39,138 @@ _MAX_FIXED_DECIMAL_DIGITS = _MAX_NUMERIC_LITERAL_DIGITS = 1024
 _MAX_NUMERIC_LITERAL_EXPONENT = 1_000_000
 _MAX_ENUM_INTEGER_MAGNITUDE = 10**_MAX_NUMERIC_LITERAL_DIGITS
 _SCHEMA_TYPES = frozenset(["array", "boolean", "integer", "null", "number", "object", "string"])  # fmt: skip
-_SCALAR_SCHEMA_TYPES = _SCHEMA_TYPES - {"array", "object"}
-_SCHEMA_KEYS = frozenset(["additionalProperties", "description", "enum", "items", "properties", "required", "type"])  # fmt: skip
+# a parameter flash cannot type structurally (a composition, a missing type, a union with a
+# container) is parsed as free text and decoded as json when it is json, the qwen3_coder default.
+# the marker lives only in the parser's structural view; callers and the template see their own
+# declaration unchanged.
+ANY_SCHEMA_MARKER = "_flash_any"
+_ANY_SCHEMA: dict[str, Any] = {"type": "string", ANY_SCHEMA_MARKER: True}
+_EMPTY_PARAMETERS: dict[str, Any] = {"type": "object", "properties": {}}
+
+
+def is_any_schema(schema: Mapping[str, Any]) -> bool:
+    return schema.get(ANY_SCHEMA_MARKER) is True
+
+
+# a union that can never be a string (`Optional[int]`, `object | null`, ...) is written as one json
+# value, so it is delimited like a json container rather than as free text. free text would make two
+# optional neighbours ambiguous, and the parser rejects an ambiguous call outright.
+JSON_VALUE_TYPE = "_flash_json"
+
+
+def _json_value_schema(types: Sequence[str]) -> dict[str, Any]:
+    return {"type": JSON_VALUE_TYPE, "types": list(types)}
+
+
+def _union_schema(types: Sequence[str], *, direct: bool) -> dict[str, Any] | None:
+    """the structural schema for a type union, or None when it is a plain nested scalar union."""
+
+    containers = any(member in {"array", "object"} for member in types)
+    if not containers and not direct:
+        return None
+    return dict(_ANY_SCHEMA) if "string" in types else _json_value_schema(types)
 
 
 @dataclass(frozen=True, slots=True)
 class FunctionTool:
+    """one declared function.
+
+    ``parameters`` is the parser's structural view (types, properties, items, enum, required).
+    ``declared`` is the caller's schema exactly as sent, every json schema keyword included, and is
+    what the chat template renders, so constraints like ``maxItems`` reach the model.
+    """
+
     name: str
     description: str | None
     parameters: dict[str, Any]
+    declared: dict[str, Any] | None = None
+    # openai `custom` tools take one free-text `input` instead of json arguments. flash shows them
+    # to the model as a function with a single string parameter and returns custom-shaped calls.
+    kind: str = "function"
+    format: dict[str, Any] | None = None
+
+    @property
+    def custom(self) -> bool:
+        return self.kind == TOOL_KIND_CUSTOM
 
     def wire(self) -> dict[str, Any]:
-        parameters = _json_copy(self.parameters, "parameters", ValueError)
+        """the openai declaration this tool was normalized from; normalizing it is idempotent."""
+
+        if self.custom:
+            custom: dict[str, Any] = {"name": self.name}
+            if self.description is not None:
+                custom["description"] = self.description
+            if self.format is not None:
+                custom["format"] = _json_copy(self.format, "format", ValueError)
+            return {"type": TOOL_KIND_CUSTOM, "custom": custom}
+        source = self.parameters if self.declared is None else self.declared
+        parameters = _json_copy(source, "parameters", ValueError)
         function = {"name": self.name, "parameters": parameters}
         if self.description is not None:
             function["description"] = self.description
         return {"type": "function", "function": function}
+
+    def template_wire(self) -> dict[str, Any]:
+        """the function declaration the chat template renders for this tool."""
+
+        if not self.custom:
+            return self.wire()
+        input_schema: dict[str, Any] = {"type": "string"}
+        note = _custom_format_note(self.format)
+        if note:
+            input_schema["description"] = note
+        function: dict[str, Any] = {
+            "name": self.name,
+            "parameters": {
+                "type": "object",
+                "properties": {CUSTOM_TOOL_INPUT: input_schema},
+                "required": [CUSTOM_TOOL_INPUT],
+            },
+        }
+        if self.description is not None:
+            function["description"] = self.description
+        return {"type": "function", "function": function}
+
+
+TOOL_KIND_CUSTOM = "custom"
+CUSTOM_TOOL_INPUT = "input"
+_CUSTOM_TOOL_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {CUSTOM_TOOL_INPUT: {"type": "string"}},
+    "required": [CUSTOM_TOOL_INPUT],
+    "additionalProperties": False,
+}
+
+
+def _custom_format_note(format_: Mapping[str, Any] | None) -> str | None:
+    """tell the model what a grammar-formatted custom tool input must match."""
+
+    if not format_ or format_.get("type") != "grammar":
+        return None
+    grammar = format_["grammar"]
+    return f"The input must match this {grammar['syntax']} grammar:\n{grammar['definition']}"
+
+
+def _normalize_custom_format(
+    value: object, path: str, error_type: type[Exception]
+) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    if type(value) is not dict or value.get("type") not in {"text", "grammar"}:
+        raise error_type(f"{path} must be a text or grammar format")
+    if value["type"] == "text":
+        return {"type": "text"}
+    grammar = value.get("grammar")
+    if (
+        type(grammar) is not dict
+        or grammar.get("syntax") not in {"lark", "regex"}
+        or type(grammar.get("definition")) is not str
+    ):
+        raise error_type(f"{path}.grammar must have syntax lark or regex and a string definition")
+    return {
+        "type": "grammar",
+        "grammar": {"syntax": grammar["syntax"], "definition": grammar["definition"]},
+    }
 
 
 def qualified_tool_parser(base_model: str) -> str | None:
@@ -65,7 +181,7 @@ def normalize_tools(
     value: object, *, error_type: type[Exception] = ValueError
 ) -> tuple[FunctionTool, ...]:
     if type(value) is not list or not value:
-        raise error_type("tools must be a nonempty array of function declarations")
+        raise error_type("tools must be a nonempty array of function or custom declarations")
     if len(value) > _MAX_TOOLS:
         raise error_type(f"tools may contain at most {_MAX_TOOLS} declarations")
     normalized: list[FunctionTool] = []
@@ -74,22 +190,27 @@ def normalize_tools(
     # while the node budget is per declaration: see the ceiling comments above.
     enum_budget = [0]
     for index, raw in enumerate(value):
-        if type(raw) is not dict or set(raw) != {"type", "function"}:
+        if type(raw) is not dict or raw.get("type") not in {"function", TOOL_KIND_CUSTOM}:
+            raise error_type(f"tools[{index}].type must be function or custom")
+        if raw["type"] == TOOL_KIND_CUSTOM:
+            tool = _normalize_custom_tool(raw, index, error_type)
+            if tool.name in names:
+                raise error_type(f"duplicate tool function name {tool.name!r}")
+            names.add(tool.name)
+            normalized.append(tool)
+            continue
+        if set(raw) != {"type", "function"}:
             raise error_type(f"tools[{index}] must contain exactly type and function")
-        if raw["type"] != "function":
-            raise error_type(f"tools[{index}].type must be function")
         function = raw["function"]
         if type(function) is not dict:
             raise error_type(f"tools[{index}].function must be an object")
-        allowed = {"name", "description", "parameters", "strict"}
-        unknown = set(function) - allowed
-        if unknown or "name" not in function or "parameters" not in function:
-            raise error_type(f"tools[{index}].function is not a closed function declaration")
-        strict = function.get("strict", False)
-        if type(strict) is not bool:
+        if "name" not in function:
+            raise error_type(f"tools[{index}].function.name is required")
+        # `strict` asks openai for grammar-constrained arguments. flash validates every parsed call
+        # against the declaration instead, so the flag is accepted and the call shape is the same.
+        strict = function.get("strict")
+        if strict is not None and type(strict) is not bool:
             raise error_type(f"tools[{index}].function.strict must be a boolean")
-        if strict:
-            raise error_type("strict function tools are not supported")
         name = _identifier_name(function["name"], f"tools[{index}].function.name", error_type)
         if name in names:
             raise error_type(f"duplicate tool function name {name!r}")
@@ -97,20 +218,133 @@ def normalize_tools(
         description = function.get("description")
         if description is not None and type(description) is not str:
             raise error_type(f"tools[{index}].function.description must be a string")
+        raw_parameters = function.get("parameters")
+        if raw_parameters is None:
+            raw_parameters = _EMPTY_PARAMETERS
+        path = f"tools[{index}].function.parameters"
+        declared = _json_copy(raw_parameters, path, error_type)
+        if type(declared) is not dict:
+            raise error_type(f"{path} must be a JSON Schema object")
+        declared = _canonical_schema(declared)
         budget = [0]
-        parameters = _normalize_schema(function["parameters"], f"tools[{index}].function.parameters", error_type, depth=0, budget=budget, enum_budget=enum_budget, root=True)  # fmt: skip
-        normalized.append(FunctionTool(name, description, parameters))
+        parameters = _normalize_schema(declared, path, error_type, depth=0, budget=budget, enum_budget=enum_budget, root=True, defs=_schema_definitions(declared))  # fmt: skip
+        normalized.append(FunctionTool(name, description, parameters, declared))
     if any(
         _contains_unpaired_surrogate(tool.description)
-        or _contains_unpaired_surrogate(tool.parameters)
+        or _contains_unpaired_surrogate(tool.declared)
         for tool in normalized
     ):
         raise error_type("tools cannot contain an unpaired surrogate")
     return tuple(normalized)
 
 
+def _normalize_custom_tool(
+    raw: Mapping[str, Any], index: int, error_type: type[Exception]
+) -> FunctionTool:
+    if set(raw) != {"type", TOOL_KIND_CUSTOM}:
+        raise error_type(f"tools[{index}] must contain exactly type and custom")
+    custom = raw[TOOL_KIND_CUSTOM]
+    if type(custom) is not dict or "name" not in custom:
+        raise error_type(f"tools[{index}].custom must be an object with a name")
+    name = _identifier_name(custom["name"], f"tools[{index}].custom.name", error_type)
+    description = custom.get("description")
+    if description is not None and type(description) is not str:
+        raise error_type(f"tools[{index}].custom.description must be a string")
+    format_ = _normalize_custom_format(
+        custom.get("format"), f"tools[{index}].custom.format", error_type
+    )
+    return FunctionTool(
+        name,
+        description,
+        _json_copy(_CUSTOM_TOOL_PARAMETERS, "parameters", error_type),
+        kind=TOOL_KIND_CUSTOM,
+        format=format_,
+    )
+
+
+def _canonical_schema(raw: Any) -> Any:
+    """the declaration as the template renders it.
+
+    the keywords flash has always understood keep their established order and defaults (an object
+    always carries `properties`, `required` and a closed `additionalProperties`), so a schema that
+    was already accepted renders byte-for-byte as before and adapters trained on that rendering see
+    the same prompt. every other keyword follows verbatim, so the model also sees bounds, patterns,
+    formats and compositions.
+    """
+
+    if type(raw) is not dict:
+        return raw
+    out: dict[str, Any] = {}
+    for key in ("type", "description", "enum"):
+        if key in raw:
+            out[key] = raw[key]
+    is_object = raw.get("type") == "object"
+    properties = raw.get("properties")
+    if type(properties) is dict:
+        out["properties"] = {name: _canonical_schema(child) for name, child in properties.items()}
+    elif is_object:
+        out["properties"] = {}
+    if "items" in raw:
+        out["items"] = _canonical_schema(raw["items"])
+    if is_object:
+        out["required"] = raw.get("required", [])
+        out["additionalProperties"] = raw.get("additionalProperties", False)
+    for key, value in raw.items():
+        out.setdefault(key, value)
+    return out
+
+
 def tools_wire(tools: Sequence[FunctionTool] | None) -> list[dict[str, Any]] | None:
     return None if tools is None else [tool.wire() for tool in tools]
+
+
+def tools_template_wire(tools: Sequence[FunctionTool] | None) -> list[dict[str, Any]] | None:
+    """the declarations the chat template renders: custom tools appear as one-string functions."""
+
+    return None if tools is None else [tool.template_wire() for tool in tools]
+
+
+def custom_tool_calls_as_functions(
+    messages: list[Any], *, error_type: type[Exception] = ValueError
+) -> list[Any]:
+    """rewrite assistant history `custom` calls into the function form flash replays.
+
+    a custom call's free-text input becomes the single `input` argument the template renders, so
+    history and generation use the same grammar. any other message is returned unchanged.
+    """
+
+    rewritten: list[Any] = []
+    for message in messages:
+        calls = message.get("tool_calls") if type(message) is dict else None
+        if type(calls) is not list or not any(
+            type(call) is dict and call.get("type") == TOOL_KIND_CUSTOM for call in calls
+        ):
+            rewritten.append(message)
+            continue
+        converted = []
+        for call in calls:
+            if type(call) is dict and call.get("type") == TOOL_KIND_CUSTOM:
+                custom = call.get(TOOL_KIND_CUSTOM)
+                if (
+                    set(call) != {"id", "type", TOOL_KIND_CUSTOM}
+                    or type(custom) is not dict
+                    or set(custom) != {"name", "input"}
+                    or type(custom["input"]) is not str
+                ):
+                    raise error_type(
+                        "custom tool calls must contain id, type, and custom name/input"
+                    )
+                call = {
+                    "id": call["id"],
+                    "type": "function",
+                    "function": {
+                        "name": custom["name"],
+                        "arguments": json.dumps({CUSTOM_TOOL_INPUT: custom["input"]}),
+                    },
+                }
+            converted.append(call)
+        rewritten.append({**message, "tool_calls": converted})
+    return rewritten
 
 
 def tools_active(tools: object, tool_choice: object) -> bool:
@@ -299,6 +533,18 @@ def detached_template_messages(messages: Sequence[Mapping[str, Any]]) -> list[di
     return detached
 
 
+def _schema_definitions(root: Mapping[str, Any]) -> dict[str, Any]:
+    """local ``$ref`` targets: ``#/$defs/<name>`` and ``#/definitions/<name>``."""
+
+    found: dict[str, Any] = {}
+    for key in ("$defs", "definitions"):
+        table = root.get(key)
+        if type(table) is dict:
+            for name, target in table.items():
+                found[f"#/{key}/{name}"] = target
+    return found
+
+
 def _normalize_schema(
     raw: object,
     path: str,
@@ -309,49 +555,265 @@ def _normalize_schema(
     enum_budget: list[int],
     root: bool = False,
     direct: bool = False,
+    defs: Mapping[str, Any] | None = None,
+    refs: tuple[str, ...] = (),
 ) -> dict[str, Any]:
+    """reduce one json schema node to the structural view the tool parser reads.
+
+    any json schema is accepted. keywords the parser has no use for (bounds, patterns, formats,
+    defaults, titles, ...) are kept only in the declaration the template renders. what the parser
+    cannot type exactly becomes the private ``any`` schema rather than an error, so the structural
+    view always accepts at least every value the declaration does.
+    """
+
+    if not root and (raw is True or raw == {}):
+        return dict(_ANY_SCHEMA)
     if type(raw) is not dict:
         raise error_type(f"{path} must be a JSON Schema object")
     budget[0] += 1
     if depth > _MAX_SCHEMA_DEPTH or budget[0] > _MAX_SCHEMA_NODES:
         raise error_type(f"{path} exceeds the supported schema complexity")
-    non_string_keys = [key for key in raw if type(key) is not str]
-    if non_string_keys:
-        keywords = ", ".join(sorted(repr(key) for key in non_string_keys))
-        raise error_type(f"{path} uses unsupported schema keyword(s): {keywords}")
-    unknown = set(raw) - _SCHEMA_KEYS
-    if unknown:
-        raise error_type(f"{path} uses unsupported schema keyword(s): {', '.join(sorted(unknown))}")
-    schema_type = raw.get("type")
-    if type(schema_type) is list:
-        if (
-            not 1 <= len(schema_type) <= len(_SCALAR_SCHEMA_TYPES)
-            or any(
-                type(member) is not str or member not in _SCALAR_SCHEMA_TYPES
-                for member in schema_type
-            )
-            or len(set(schema_type)) != len(schema_type)
-        ):
-            raise error_type(
-                f"{path}.type must be a nonempty unique list of supported scalar types"
-            )
-        if root or direct:
-            raise error_type(f"{path}.type unions are supported only inside JSON arrays or objects")
-        schema_type = list(schema_type)
-    elif type(schema_type) is not str or schema_type not in _SCHEMA_TYPES:
-        raise error_type(f"{path}.type must be one supported JSON Schema type")
+    defs = {} if defs is None else defs
+    nested: dict[str, Any] = {
+        "error_type": error_type,
+        "budget": budget,
+        "enum_budget": enum_budget,
+        "defs": defs,
+    }
+
+    reference = raw.get("$ref")
+    if type(reference) is str:
+        target = defs.get(reference)
+        if type(target) is not dict or reference in refs:
+            # a remote or recursive reference cannot be inlined into a finite structural view.
+            if root:
+                raise error_type(f"{path} must be a root object schema")
+            return dict(_ANY_SCHEMA)
+        merged = {**target, **{key: value for key, value in raw.items() if key != "$ref"}}
+        return _normalize_schema(merged, path, depth=depth, root=root, direct=direct, refs=(*refs, reference), **nested)  # fmt: skip
+
+    if root and "type" not in raw and not {"anyOf", "oneOf", "allOf"} & set(raw):
+        # openai treats a parameters object without a type as an object.
+        raw = {**raw, "type": "object"}
+    schema_type = _structural_type(raw, path, depth=depth, refs=refs, **nested)
+    if type(schema_type) is dict:  # a composition that reduced to one structural schema
+        if root and schema_type.get("type") != "object":
+            raise error_type(f"{path} must be a root object schema")
+        if type(schema_type["type"]) is list:
+            union = _union_schema(schema_type["type"], direct=direct)
+            if union is not None:
+                return union
+        return schema_type
     if root and schema_type != "object":
         raise error_type(f"{path} must be a root object schema")
+    if schema_type is None:
+        return dict(_ANY_SCHEMA)
+    if type(schema_type) is list:
+        union = _union_schema(schema_type, direct=direct)
+        if union is not None:
+            return union
+
     normalized: dict[str, Any] = {"type": schema_type}
     description = raw.get("description")
-    if description is not None:
-        if type(description) is not str:
-            raise error_type(f"{path}.description must be a string")
+    if type(description) is str:
         normalized["description"] = description
-    if "enum" in raw:
-        enum = raw["enum"]
-        if type(enum) is not list or not enum or len(enum) > _MAX_ENUM_VALUES:
-            raise error_type(f"{path}.enum must be a nonempty bounded array")
+    enum = _structural_enum(raw, schema_type, path, error_type, enum_budget=enum_budget, direct=direct)  # fmt: skip
+    if enum is not None:
+        normalized["enum"] = enum
+    if schema_type == "object":
+        properties = raw.get("properties")
+        properties = properties if type(properties) is dict else {}
+        if root:
+            for name in properties:
+                _identifier_name(name, f"{path}.properties key", error_type)
+        elif any(not name for name in properties):
+            raise error_type(f"{path}.properties keys must be nonempty strings")
+        required = raw.get("required")
+        required = required if type(required) is list else []
+        normalized["properties"] = {
+            name: _normalize_schema(
+                child,
+                f"{path}.properties.{name}",
+                depth=depth + 1,
+                # a property of the root object is written as its own parameter value, so a string
+                # one is bounded by the grammar. anything deeper is inside rendered json.
+                direct=root,
+                refs=refs,
+                **nested,
+            )
+            for name, child in properties.items()
+        }
+        # a required name with no declared property can never be written as a parameter, so
+        # keeping it would make every call unparseable rather than enforce anything.
+        normalized["required"] = list(
+            dict.fromkeys(name for name in required if type(name) is str and name in properties)
+        )
+        # an omitted `additionalProperties` stays closed, as flash has always rendered and parsed
+        # it; only an explicit `true` or schema opens the object to undeclared keys.
+        normalized["additionalProperties"] = raw.get("additionalProperties", False) is not False
+    elif schema_type == "array":
+        items = raw.get("items")
+        normalized["items"] = (
+            _normalize_schema(items, f"{path}.items", depth=depth + 1, refs=refs, **nested)
+            if type(items) is dict or items is True
+            else dict(_ANY_SCHEMA)
+        )
+    return normalized
+
+
+def _structural_type(
+    raw: Mapping[str, Any],
+    path: str,
+    *,
+    error_type: type[Exception],
+    depth: int,
+    budget: list[int],
+    enum_budget: list[int],
+    defs: Mapping[str, Any],
+    refs: tuple[str, ...],
+) -> str | list[str] | dict[str, Any] | None:
+    """the parser type of one node, or None when only ``any`` describes it.
+
+    returns a fully normalized schema instead when a composition reduces to one structural schema.
+    """
+
+    declared = raw.get("type")
+    types: list[str]
+    if type(declared) is str:
+        if declared not in _SCHEMA_TYPES:
+            return None
+        types = [declared]
+    elif type(declared) is list and declared:
+        if any(type(member) is not str or member not in _SCHEMA_TYPES for member in declared):
+            return None
+        types = list(dict.fromkeys(declared))
+    elif declared is None:
+        inferred = _inferred_type(raw)
+        if inferred is None:
+            return _composed_schema(raw, path, error_type=error_type, depth=depth, budget=budget, enum_budget=enum_budget, defs=defs, refs=refs)  # fmt: skip
+        types = [inferred]
+    else:
+        return None
+    if raw.get("nullable") is True and "null" not in types:
+        types.append("null")
+    return types[0] if len(types) == 1 else types
+
+
+def _inferred_type(raw: Mapping[str, Any]) -> str | None:
+    if "const" in raw:
+        return _json_type_of(raw["const"])
+    enum = raw.get("enum")
+    if type(enum) is list and enum:
+        kinds = {_json_type_of(item) for item in enum}
+        if kinds <= {"integer", "number"}:
+            return "number" if "number" in kinds else "integer"
+        return kinds.pop() if len(kinds) == 1 else None
+    if {"properties", "required", "additionalProperties"} & set(raw):
+        return "object"
+    if "items" in raw:
+        return "array"
+    return None
+
+
+def _json_type_of(value: Any) -> str | None:
+    if value is None:
+        return "null"
+    if type(value) is bool:
+        return "boolean"
+    if type(value) is int:
+        return "integer"
+    if type(value) is float:
+        return "integer" if value.is_integer() else "number"
+    if type(value) is str:
+        return "string"
+    if type(value) is list:
+        return "array"
+    if type(value) is dict:
+        return "object"
+    return None
+
+
+def _composed_schema(
+    raw: Mapping[str, Any],
+    path: str,
+    *,
+    error_type: type[Exception],
+    depth: int,
+    budget: list[int],
+    enum_budget: list[int],
+    defs: Mapping[str, Any],
+    refs: tuple[str, ...],
+) -> list[str] | dict[str, Any] | None:
+    """reduce ``anyOf``/``oneOf``/``allOf`` to one structural schema where that is exact."""
+
+    nested: dict[str, Any] = {
+        "error_type": error_type,
+        "budget": budget,
+        "enum_budget": enum_budget,
+        "defs": defs,
+    }
+    for key in ("anyOf", "oneOf"):
+        branches = raw.get(key)
+        if type(branches) is not list or not branches:
+            continue
+        reduced = [
+            _normalize_schema(branch, f"{path}.{key}[{index}]", depth=depth, refs=refs, **nested)
+            for index, branch in enumerate(branches)
+        ]
+        if any(is_any_schema(branch) for branch in reduced):
+            return None
+        if len(reduced) == 1:
+            return reduced[0]
+        plain = [branch for branch in reduced if branch["type"] != "null"]
+        # `Optional[X]` for a scalar X is a nullable X, keeping X's enum.
+        if (
+            len(plain) == 1
+            and len(reduced) == 2
+            and plain[0]["type"] in _SCHEMA_TYPES - {"array", "object"}
+        ):
+            merged = {**plain[0], "type": [plain[0]["type"], "null"]}
+            if "enum" in merged:
+                merged["enum"] = [*merged["enum"], None]
+            return merged
+        types: list[str] = []
+        for branch in reduced:
+            branch_type = branch["type"]
+            if branch_type == JSON_VALUE_TYPE:
+                members = branch["types"]
+            else:
+                members = branch_type if type(branch_type) is list else [branch_type]
+            types.extend(member for member in members if member not in types)
+        containers = any(member in {"array", "object"} for member in types)
+        if containers or any("enum" in branch for branch in reduced):
+            # a member's own shape cannot be enforced across branches, only the union of types.
+            return None if "string" in types else _json_value_schema(types)
+        return types
+    branches = raw.get("allOf")
+    if type(branches) is list and len(branches) == 1 and type(branches[0]) is dict:
+        merged = {**branches[0], **{k: v for k, v in raw.items() if k != "allOf"}}
+        return _normalize_schema(merged, path, depth=depth, refs=refs, **nested)
+    return None
+
+
+def _structural_enum(
+    raw: Mapping[str, Any],
+    schema_type: str | list[str],
+    path: str,
+    error_type: type[Exception],
+    *,
+    enum_budget: list[int],
+    direct: bool,
+) -> list[Any] | None:
+    """the enum the parser enforces, or None to accept every value of the type.
+
+    an enum flash cannot enforce exactly is dropped rather than rejected: the structural view may
+    accept more than the declaration, never less.
+    """
+
+    enum: object = [raw["const"]] if "const" in raw else raw.get("enum")
+    if type(enum) is not list or not enum or len(enum) > _MAX_ENUM_VALUES:
+        return None
+    try:
         for enum_index, item in enumerate(enum):
             _validate_json_value_complexity(
                 item,
@@ -362,66 +824,24 @@ def _normalize_schema(
                 kind="enum value",
             )
         detached = _json_copy(enum, path, error_type)
-        if any(not _matches_type(item, schema_type) for item in detached):
-            raise error_type(f"{path}.enum values must match {schema_type}")
-        # only a value the grammar writes directly between its own delimiters can be made
-        # unreadable by carrying one. a string nested inside a container is written as part of that
-        # container's json, which `_find_json_container_end` delimits by brace depth and quoting,
-        # so the same characters round trip there and rejecting them would refuse a valid schema.
-        if (
-            direct
-            and schema_type == "string"
-            and any(_string_enum_conflicts_with_tool_grammar(item) for item in detached)
-        ):
-            raise error_type(f"{path}.enum contains an unrepresentable tool grammar delimiter")
-        fingerprints = [_json_value_fingerprint(item) for item in detached]
-        if len(fingerprints) != len(set(fingerprints)):
-            raise error_type(f"{path}.enum values must be unique")
-        normalized["enum"] = detached
-    if schema_type == "object":
-        properties = raw.get("properties", {})
-        required = raw.get("required", [])
-        if type(properties) is not dict or type(required) is not list:
-            raise error_type(f"{path}.properties must be an object and required must be an array")
-        if raw.get("additionalProperties", False) is not False:  # omitted = the closed wire form
-            raise error_type(f"{path}.additionalProperties must be false")
-        if any(type(name) is not str or not name for name in properties):
-            raise error_type(f"{path}.properties keys must be nonempty strings")
-        if root:
-            for name in properties:
-                _identifier_name(name, f"{path}.properties key", error_type)
-        if any(type(name) is not str for name in required) or len(required) != len(set(required)):
-            raise error_type(f"{path}.required must contain unique property names")
-        if not set(required) <= set(properties):
-            raise error_type(f"{path}.required names must exist in properties")
-        normalized["properties"] = {
-            name: _normalize_schema(
-                child,
-                f"{path}.properties.{name}",
-                error_type,
-                depth=depth + 1,
-                budget=budget,
-                enum_budget=enum_budget,
-                # a property of the root object is written as its own parameter value, so a string
-                # one is bounded by the grammar. anything deeper is inside rendered json.
-                direct=root,
-            )
-            for name, child in properties.items()
-        }
-        normalized["required"] = list(required)
-        normalized["additionalProperties"] = False
-        if "items" in raw:
-            raise error_type(f"{path} object schema contains array-only keywords")
-    elif schema_type == "array":
-        if "items" not in raw:
-            raise error_type(f"{path} array schemas require items")
-        normalized["items"] = _normalize_schema(raw["items"], f"{path}.items", error_type, depth=depth + 1, budget=budget, enum_budget=enum_budget)  # fmt: skip
-        forbidden = {"properties", "required", "additionalProperties"} & set(raw)
-        if forbidden:
-            raise error_type(f"{path} array schema contains object-only keywords")
-    elif {"properties", "required", "additionalProperties", "items"} & set(raw):
-        raise error_type(f"{path} scalar schema contains container-only keywords")
-    return normalized
+    except error_type:
+        return None
+    if any(not _matches_type(item, schema_type) for item in detached):
+        return None
+    # only a value the grammar writes directly between its own delimiters can be made
+    # unreadable by carrying one. a string nested inside a container is written as part of that
+    # container's json, which `_find_json_container_end` delimits by brace depth and quoting, so
+    # the same characters round trip there. a direct one falls back to free text instead.
+    if (
+        direct
+        and schema_type == "string"
+        and any(_string_enum_conflicts_with_tool_grammar(item) for item in detached)
+    ):
+        return None
+    unique: dict[tuple[Any, ...], Any] = {}
+    for item in detached:
+        unique.setdefault(_json_value_fingerprint(item), item)
+    return list(unique.values())
 
 
 def validate_tool_calls(
@@ -526,10 +946,14 @@ def _canonicalize_integer_values(value: Any, schema: Mapping[str, Any]) -> Any:
     types = schema_type if type(schema_type) is list else [schema_type]
     if "integer" in types and "number" not in types and type(value) is Decimal:
         return value.to_integral_value()
+    if is_any_schema(schema):
+        return value
     if schema_type == "object":
         properties = schema["properties"]
         return {
             name: _canonicalize_integer_values(nested, properties[name])
+            if name in properties
+            else nested
             for name, nested in value.items()
         }
     if schema_type == "array":
@@ -639,7 +1063,7 @@ def _validate_template_roundtrip(
     if len(result.calls) != len(probe):
         raise ValueError(failure)
     for call, (_, decoded, _) in zip(result.calls, probe, strict=True):
-        if not _json_values_equal(_decode_json_object(call.arguments), decoded):
+        if not _json_values_equal(call.argument_object, decoded):
             raise ValueError(failure)
 
 

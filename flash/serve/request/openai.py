@@ -9,13 +9,19 @@ from typing import Any, cast
 
 from flash.serve.request.tool_calls import (
     FunctionTool,
+    custom_tool_calls_as_functions,
     normalize_tools,
     tools_active,
     validate_tool_history_replay,
     validate_tool_request_contract,
     validate_tool_stop_sequences,
 )
-from flash.serve.request.tool_choice import ToolChoice, normalize_tool_choice, tool_names
+from flash.serve.request.tool_choice import (
+    ToolChoice,
+    allowed_tool_names,
+    normalize_tool_choice,
+    tool_names,
+)
 from flash.serve.request.validation import (
     MAX_COMPRESSED_BYTES,
     MAX_SOURCE_CHARS,
@@ -60,8 +66,37 @@ _ALLOWED_REQUEST_KEYS = frozenset(
         "tools",
         "top_logprobs",
         "top_p",
+        # openai fields flash honors through an equivalent control.
+        "max_completion_tokens",
+        "reasoning_effort",
     }
 )
+# openai fields that only steer openai's own platform (caching, routing, abuse attribution, audio,
+# hosted search, predicted outputs, token biasing). they are accepted and dropped, so an unmodified
+# openai client request is served instead of rejected.
+_IGNORED_OPENAI_KEYS = frozenset(
+    {
+        "audio",
+        "logit_bias",
+        "modalities",
+        "prediction",
+        "prompt_cache_key",
+        "safety_identifier",
+        "service_tier",
+        "user",
+        "verbosity",
+        "web_search_options",
+    }
+)
+# `none` and `minimal` ask for no reasoning; every other effort asks for thinking.
+_REASONING_EFFORTS = {
+    "none": False,
+    "minimal": False,
+    "low": True,
+    "medium": True,
+    "high": True,
+    "xhigh": True,
+}
 _RESERVED_CHAT_TEMPLATE_KWARGS = frozenset(
     {
         "add_generation_prompt",
@@ -127,12 +162,19 @@ def parse_chat_request(
 
     if type(payload) is not dict:
         raise OpenAIRequestError("request body must be a json object")
-    allowed = _ALLOWED_REQUEST_KEYS
+    allowed = _ALLOWED_REQUEST_KEYS | _IGNORED_OPENAI_KEYS
     if not allow_managed_selectors:
         allowed = allowed - {"checkpoint_id"}
+    deprecated = sorted({"functions", "function_call"} & set(payload))
+    if deprecated:
+        raise OpenAIRequestError(
+            f"{' and '.join(deprecated)} {'is' if len(deprecated) == 1 else 'are'} deprecated by "
+            "openai and not supported; send tools and tool_choice instead"
+        )
     unknown = sorted(set(payload) - allowed)
     if unknown:
         raise OpenAIRequestError(f"unsupported chat request field(s): {', '.join(unknown)}")
+    payload = _openai_aliases(payload)
 
     model = _optional_model(payload.get("model"), required=require_model)
     messages = _messages(payload.get("messages"))
@@ -292,6 +334,7 @@ def _top_p(value: object) -> float:
 def _messages(value: object) -> list[dict[str, Any]]:
     if type(value) is not list or not value:
         raise OpenAIRequestError("messages must be a nonempty array of objects")
+    value = custom_tool_calls_as_functions(value, error_type=OpenAIRequestError)
     detached = detached_messages(
         value,
         sequence_types=list,
@@ -402,8 +445,7 @@ def _response_format(value: object) -> object:
     strict = declaration.get("strict", True)
     if type(strict) is not bool:
         raise OpenAIRequestError("response_format.json_schema.strict must be a boolean")
-    if not strict:
-        raise OpenAIRequestError("response_format.json_schema.strict=false is not supported")
+    # strict=false only relaxes openai's guarantee; flash constrains to the schema either way.
     return {"json": declaration["schema"]}
 
 
@@ -418,13 +460,76 @@ def _tool_controls(
             raise OpenAIRequestError("tool_choice and parallel_tool_calls require tools")
         return None, None, None
     tools = normalize_tools(payload["tools"], error_type=OpenAIRequestError)
-    choice = normalize_tool_choice(
-        payload.get("tool_choice", "auto"), tool_names(tools), error_type=OpenAIRequestError
-    )
+    raw_choice = payload.get("tool_choice", "auto")
+    allowed = allowed_tool_names(raw_choice, error_type=OpenAIRequestError)
+    if allowed is not None:
+        # `allowed_tools` narrows which declared tools may be called this turn. flash shows and
+        # parses only those, so a call to any other tool can neither be prompted nor returned.
+        mode, names = allowed
+        missing = [name for name in names if name not in (tool_names(tools) or ())]
+        if missing:
+            raise OpenAIRequestError(
+                f"tool_choice.allowed_tools names undeclared tool(s): {', '.join(missing)}"
+            )
+        tools = tuple(tool for tool in tools if tool.name in names)
+        raw_choice = mode
+    choice = normalize_tool_choice(raw_choice, tool_names(tools), error_type=OpenAIRequestError)
     parallel = payload.get("parallel_tool_calls", True)
-    if parallel is not True:
-        raise OpenAIRequestError("parallel_tool_calls must be true")
-    return tools, choice, True
+    if type(parallel) is not bool:
+        raise OpenAIRequestError("parallel_tool_calls must be a boolean")
+    return tools, choice, parallel
+
+
+def _openai_aliases(payload: dict[str, Any]) -> dict[str, Any]:
+    """rewrite openai spellings flash honors through an equivalent field.
+
+    an explicit json null means the field was not given, as in openai. `max_completion_tokens`
+    is the current name of `max_tokens`, and `reasoning_effort` picks thinking on or off.
+    """
+
+    rewritten = {key: value for key, value in payload.items() if value is not None}
+    for key in _IGNORED_OPENAI_KEYS & set(rewritten):
+        _validate_ignored_field(key, rewritten.pop(key))
+    if "max_completion_tokens" in rewritten:
+        value = rewritten.pop("max_completion_tokens")
+        if "max_tokens" in rewritten and rewritten["max_tokens"] != value:
+            raise OpenAIRequestError("max_tokens and max_completion_tokens disagree")
+        rewritten["max_tokens"] = value
+    if "reasoning_effort" in rewritten:
+        effort = rewritten.pop("reasoning_effort")
+        if effort not in _REASONING_EFFORTS:
+            raise OpenAIRequestError(
+                f"reasoning_effort must be one of {', '.join(_REASONING_EFFORTS)}"
+            )
+        kwargs = rewritten.get("chat_template_kwargs")
+        if type(kwargs) is dict and "enable_thinking" not in kwargs:
+            rewritten["chat_template_kwargs"] = {
+                **kwargs,
+                "enable_thinking": _REASONING_EFFORTS[effort],
+            }
+        elif "chat_template_kwargs" not in rewritten:
+            rewritten["chat_template_kwargs"] = {"enable_thinking": _REASONING_EFFORTS[effort]}
+    return rewritten
+
+
+def _validate_ignored_field(key: str, value: object) -> None:
+    """reject only a value no openai client could send; the field is then dropped."""
+
+    expected: dict[str, tuple[type, ...]] = {
+        "audio": (dict,),
+        "logit_bias": (dict,),
+        "modalities": (list,),
+        "prediction": (dict,),
+        "prompt_cache_key": (str,),
+        "safety_identifier": (str,),
+        "service_tier": (str,),
+        "user": (str,),
+        "verbosity": (str,),
+        "web_search_options": (dict,),
+    }
+    if type(value) not in expected[key]:
+        kind = {dict: "an object", list: "an array", str: "a string"}[expected[key][0]]
+        raise OpenAIRequestError(f"{key} must be {kind}")
 
 
 def _validate_ignored_bookkeeping(payload: dict[str, Any]) -> None:
