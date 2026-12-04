@@ -875,6 +875,9 @@ def allocate(
     # the authored request. an exact-unpacked run executes batch 1 at the measured length, so sizing
     # off the authored batch over-reserves (4 GB on a 4B at batch 8 / 4096) and can reject a card the
     # run would have fit on. `_fits` reads it too, so the requirement and the fit cannot disagree.
+    # an auto-sized custom session stays on one card whenever one fits (see below); read before
+    # allocation_shape turns the absent count into the two-card sharding ceiling.
+    custom_auto_sized = algorithm == "custom" and max_gpu_count is None
     if algorithm == "custom":
         provider, gpu_type, gpu_type_fallbacks, max_gpu_count = allocation_shape(
             model_id, provider, providers, gpu_type, gpu_type_fallbacks, max_gpu_count
@@ -974,6 +977,11 @@ def allocate(
     candidates = _fitting_candidates(candidates, need, executed_width)
     if algorithm == "custom":
         candidates = fitting_candidates(candidates, model_id, sized_train, total_need=need)
+        if custom_auto_sized and any(c.gpu_count == 1 for c in candidates):
+            # layer-sharding a custom session is for models no single card holds, not a few cents
+            # an hour (2x L4 lists ~1% under 1x L40S); this also keeps allocate() on the one-card
+            # class provisional_gpu previews for an auto-sized custom run.
+            candidates = [c for c in candidates if c.gpu_count == 1]
     supported_available = tuple(name for name in available if name not in structurally_unsupported)
     if not candidates:
         _raise_no_candidate_error(
