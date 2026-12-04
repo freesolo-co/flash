@@ -291,6 +291,100 @@ async def _await_next(task: asyncio.Task[Any], timeout: float | None) -> Any:  #
     return task.result()
 
 
+class _EventWriter:
+    """Writes one generation's events to the data partition, in order, one sequence each.
+
+    Token events are coalesced (see DELIVERY_EVENTS); everything else is written at once together
+    with whatever is buffered before it.
+    """
+
+    def __init__(
+        self,
+        queue: Any,
+        lease: _LeaseWatch,
+        abort: Callable[[], Awaitable[None]],
+        *,
+        generation_id: str,
+        invocation_nonce: str,
+        function_call_id: str,
+        engine_replica_id: str,
+    ) -> None:
+        self._queue = queue
+        self._lease = lease
+        self._abort = abort
+        self._generation_id = generation_id
+        self._invocation_nonce = invocation_nonce
+        self._function_call_id = function_call_id
+        self._engine_replica_id = engine_replica_id
+        self._loop = asyncio.get_running_loop()
+        self._flush_at = 0.0
+        self._content_delivered = False
+        self.sequence = 0  # next sequence to write; the count of events written so far
+        self.pending: list[dict[str, Any]] = []  # events read but not yet written, in order
+
+    def flush_wait(self) -> float | None:
+        """Seconds until buffered events are due, or None when nothing is buffered."""
+        return max(0.0, self._flush_at - self._loop.time()) if self.pending else None
+
+    def _envelope(self, offset: int, **fields: Any) -> DataEnvelope:
+        return DataEnvelope(
+            generation_id=self._generation_id,
+            invocation_nonce=self._invocation_nonce,
+            function_call_id=self._function_call_id,
+            engine_replica_id=self._engine_replica_id,
+            sequence=self.sequence + offset,
+            **fields,
+        )
+
+    def _envelopes(self, events: list[dict[str, Any]], *, final: bool) -> list[DataEnvelope]:
+        return [
+            self._envelope(
+                offset, kind="event", terminal=final and event.get("type") == "final", event=event
+            )
+            for offset, event in enumerate(events)
+        ]
+
+    async def flush(self) -> None:
+        # Taken out of pending first: a write that fails is never attempted again.
+        batch = self.pending[:]
+        self.pending.clear()
+        await self._lease.guarded(
+            _put_data_batch(self._queue, self._envelopes(batch, final=True)),
+            abort=self._abort,
+            require_settled=True,
+        )
+        self.sequence += len(batch)
+
+    async def add(self, event: dict[str, Any]) -> bool:
+        """Buffer or write one event; True once the final event has been written."""
+        self.pending.append(event)
+        kind = event.get("type")
+        if kind == "final":
+            await self.flush()
+            return True
+        if not self._content_delivered or kind not in _BATCHED_EVENT_TYPES:
+            self._content_delivered = self._content_delivered or kind == "delta"
+            await self.flush()
+        elif len(self.pending) >= DELIVERY_EVENTS:
+            await self.flush()
+        elif len(self.pending) == 1:
+            self._flush_at = self._loop.time() + DELIVERY_SECONDS
+        return False
+
+    async def publish_error(self, code: ChannelErrorCode) -> None:
+        """Write the unwritten events, then the terminal error; raises if that write fails."""
+        # Events read but never written still carry usage the router bills on failure.
+        unwritten = self._envelopes(self.pending, final=False)
+        self.sequence += len(unwritten)
+        self.pending.clear()
+        envelope = self._envelope(0, kind="error", terminal=True, error_code=code)
+        await _bounded_operation(
+            _put_data_batch(self._queue, [*unwritten, envelope]),
+            CONTROL_POLL_SECONDS,
+        )
+        self.sequence += 1
+
+
 def _channel_failure_code(
     exc: Exception, generation_started: bool, event_count: int
 ) -> ChannelErrorCode:
@@ -333,10 +427,8 @@ async def stream_generate_call(
     stream = None
     generation_may_have_started = False
     abort_attempted = False
-    sequence = 0
     terminal_kind = "error"
     completed = False
-    pending: list[dict[str, Any]] = []  # events read but not yet written, in order
     next_event: asyncio.Task[dict[str, Any]] | None = None
 
     async def pre_generate_check() -> None:
@@ -357,6 +449,15 @@ async def stream_generate_call(
         with contextlib.suppress(Exception):
             await _abort_generation(owner, generation_id)
 
+    writer = _EventWriter(
+        queue,
+        lease,
+        abort_if_started,
+        generation_id=generation_id,
+        invocation_nonce=invocation_nonce,
+        function_call_id=function_call_id,
+        engine_replica_id=engine_replica_id,
+    )
     try:
         await lease.admit()
         if time.time() >= dispatch_deadline_unix:
@@ -372,65 +473,28 @@ async def stream_generate_call(
             generation_id,
             pre_generate_check=pre_generate_check,
         )
-        loop = asyncio.get_running_loop()
-        flush_at = 0.0
-        content_delivered = False
-
-        def envelopes_for(events: list[dict[str, Any]]) -> list[DataEnvelope]:
-            return [
-                DataEnvelope(
-                    kind="event",
-                    generation_id=generation_id,
-                    invocation_nonce=invocation_nonce,
-                    function_call_id=function_call_id,
-                    engine_replica_id=engine_replica_id,
-                    sequence=sequence + offset,
-                    terminal=event.get("type") == "final",
-                    event=event,
-                )
-                for offset, event in enumerate(events)
-            ]
-
-        async def flush() -> None:
-            nonlocal sequence
-            # Taken out of pending first: a write that fails is never attempted again.
-            batch = pending[:]
-            pending.clear()
-            await lease.guarded(
-                _put_data_batch(queue, envelopes_for(batch)),
-                abort=abort_if_started,
-                require_settled=True,
-            )
-            sequence += len(batch)
-
         while True:
             if next_event is None:
                 next_event = asyncio.create_task(_next_event(stream))
-            wait = max(0.0, flush_at - loop.time()) if pending else None
+            # With nothing buffered there is no flush deadline, so guard the read task itself: an
+            # extra task layer here delays the next data write by a loop hop, and a cancel that
+            # lands meanwhile is then seen before the write instead of during it.
+            wait = writer.flush_wait()
+            read = next_event if wait is None else _await_next(next_event, wait)
             try:
-                event = await lease.guarded(_await_next(next_event, wait), abort=abort_if_started)
+                event = await lease.guarded(read, abort=abort_if_started)
             except StopAsyncIteration:
                 next_event = None
                 break
             if event is _NOT_READY:
-                await flush()
+                await writer.flush()
                 continue
             next_event = None
-            pending.append(event)
-            kind = event.get("type")
-            if kind == "final":
-                await flush()
+            if await writer.add(event):
                 terminal_kind = "event"
                 break
-            if not content_delivered or kind not in _BATCHED_EVENT_TYPES:
-                content_delivered = content_delivered or kind == "delta"
-                await flush()
-            elif len(pending) >= DELIVERY_EVENTS:
-                await flush()
-            elif len(pending) == 1:
-                flush_at = loop.time() + DELIVERY_SECONDS
-        if pending:
-            await flush()
+        if writer.pending:
+            await writer.flush()
         if terminal_kind != "event":
             raise StreamChannelError(
                 ChannelErrorCode.ENGINE_ERROR, "stream ended without final event"
@@ -441,44 +505,14 @@ async def stream_generate_call(
     except _UnsettledGuardedOperation as exc:
         raise exc.cause from None
     except Exception as exc:
-        code = _channel_failure_code(exc, generation_may_have_started, sequence)
-        # Events read but never written still carry usage the router bills on failure.
-        unwritten = [
-            DataEnvelope(
-                kind="event",
-                generation_id=generation_id,
-                invocation_nonce=invocation_nonce,
-                function_call_id=function_call_id,
-                engine_replica_id=engine_replica_id,
-                sequence=sequence + offset,
-                terminal=False,
-                event=event,
-            )
-            for offset, event in enumerate(pending)
-        ]
-        sequence += len(unwritten)
-        pending.clear()
-        envelope = DataEnvelope(
-            kind="error",
-            generation_id=generation_id,
-            invocation_nonce=invocation_nonce,
-            function_call_id=function_call_id,
-            engine_replica_id=engine_replica_id,
-            sequence=sequence,
-            terminal=True,
-            error_code=code,
-        )
+        code = _channel_failure_code(exc, generation_may_have_started, writer.sequence)
         try:
-            await _bounded_operation(
-                _put_data_batch(queue, [*unwritten, envelope]),
-                CONTROL_POLL_SECONDS,
-            )
+            await writer.publish_error(code)
         except Exception:
             raise StreamChannelError(
                 ChannelErrorCode.CHANNEL_FAULT,
                 "failed to publish terminal channel error",
             ) from exc
-        sequence += 1
         if not isinstance(exc, StreamChannelError):
             raise
     finally:
@@ -505,8 +539,8 @@ async def stream_generate_call(
         invocation_nonce=invocation_nonce,
         function_call_id=function_call_id,
         engine_replica_id=engine_replica_id,
-        final_sequence=sequence - 1,
+        final_sequence=writer.sequence - 1,
         terminal_kind=terminal_kind,
-        event_count=sequence,
+        event_count=writer.sequence,
     )
     return manifest.to_dict()
