@@ -489,6 +489,14 @@ def _validate_gpu_section(
     # GPU class and card count are allocator-owned. a stored public spec still carries `type = ""`
     # and `count = 1` for digest stability, so only values a user could have meant as a choice are
     # rejected.
+    import os as _os
+
+    # A/B experiments only: FLASH_AB_ALLOW_GPU_TYPE=1 (CLI and plane) lets a spec pin [gpu] type so
+    # hardware comparisons are possible; unset, a pinned type is still rejected below.
+    ab_gpu_type = ""
+    if _os.environ.get("FLASH_AB_ALLOW_GPU_TYPE") == "1" and isinstance(gpu_raw.get("type"), str):
+        ab_gpu_type = gpu_raw["type"]
+        gpu_raw = {k: v for k, v in gpu_raw.items() if k != "type"}
     retired = sorted(
         key
         for key in _RETIRED_GPU_KEYS & set(gpu_raw)
@@ -505,7 +513,7 @@ def _validate_gpu_section(
         if "max_count" in gpu_raw:
             raise ConfigError("gpu.max_count must be an integer from 1 to 8")
         max_count = 0
-    gpu_spec = GpuSpec(provider=provider, spot=spot, max_count=max_count)
+    gpu_spec = GpuSpec(provider=provider, spot=spot, max_count=max_count, type=ab_gpu_type)
 
     # the card count is never authored: every run auto-sizes to the smallest fitting geometry-safe
     # shape, at most `max_count` cards when set. custom runs are bounded by their placement shapes
