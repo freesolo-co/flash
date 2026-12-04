@@ -15,7 +15,9 @@ with only the requests that have no recorded result.
 
 from __future__ import annotations
 
+import collections
 import concurrent.futures
+import contextlib
 import json
 import logging
 import os
@@ -51,13 +53,25 @@ PROBE_RETRY_SECONDS = 60
 ITEM_ATTEMPTS = 6
 ITEM_BACKOFF_SECONDS = 5
 ITEM_MAX_BACKOFF_SECONDS = 60
-# Generations in flight across every batch on this plane.
+# Generation slots in flight across every batch on this plane.
 MAX_INFLIGHT_ENV = "FLASH_SCORE_BATCH_MAX_INFLIGHT"
-# 5 reserved 9B-Base H100s (reserved.SLOT_COUNT) x 48 sequences, under each engine's 64-sequence
-# limit; a test keeps it in step with the fleet. At 32 per worker the 8-H100 fleet already logged
-# engine timeouts under 16k-token generations, so do not raise the per-worker share. 27B has no
-# reserved slot (it is served by its on-demand pool), so it adds nothing here.
+# Sized for long (up to 16k-token) generations: 9B-Base and 27B are served by their on-demand
+# Lambda pools with Modal fallback, and 8-H100 fleets have logged engine timeouts at 32 long
+# generations per worker, so do not raise this to speed up long batches. A long request holds one
+# slot; a short one (see SHORT_MAX_TOKENS) holds 1/SHORT_ITEMS_PER_SLOT of a slot, so logprob
+# scoring (max_tokens=1) runs many more requests at once without adding long-generation load.
 DEFAULT_MAX_INFLIGHT = 240
+# A request is "short" when it asks for at most this many tokens per choice (max_tokens or
+# max_completion_tokens, times n) and its messages are under SHORT_MAX_PROMPT_CHARS when
+# serialized, so its prefill is small too. A request without a token limit is long.
+SHORT_MAX_TOKENS = 16
+SHORT_MAX_PROMPT_CHARS = 32_000
+# Short requests that share one slot, both in the plane-wide budget and in a batch's
+# `concurrency` (which counts slots).
+SHORT_ITEMS_PER_SLOT = 8
+# Threads (requests in flight) one batch may use at most; a batch of short requests uses up to
+# concurrency * SHORT_ITEMS_PER_SLOT of them, a batch of long ones `concurrency`.
+MAX_BATCH_THREADS = 256
 # Batches this plane runs at once; the rest wait queued. Every running batch still shares the
 # MAX_INFLIGHT generation budget above, so raising this lets small batches start without adding
 # GPU load. Each running batch holds up to its `concurrency` mostly idle threads.
@@ -105,6 +119,98 @@ _SCHEMA_LOCK = threading.Lock()
 
 class _Cancelled(RuntimeError):
     pass
+
+
+class WeightedSemaphore:
+    """A FIFO semaphore whose holders take ``weight`` integer units of a fixed capacity.
+
+    Waiters are served strictly in arrival order: a heavy waiter at the head blocks lighter ones
+    behind it until enough units free up, so a stream of light requests cannot starve a heavy one.
+    A weight above the capacity is clamped to it, so every request can eventually run.
+    """
+
+    def __init__(self, capacity: int) -> None:
+        if capacity < 1:
+            raise ValueError("capacity must be positive")
+        self.capacity = capacity
+        self.available = capacity
+        self._cond = threading.Condition()
+        self._queue: collections.deque[object] = collections.deque()
+
+    def _clamp(self, weight: int) -> int:
+        return max(1, min(int(weight), self.capacity))
+
+    def acquire(
+        self, weight: int = 1, *, blocking: bool = True, timeout: float | None = None
+    ) -> bool:
+        weight = self._clamp(weight)
+        ticket = object()
+        with self._cond:
+            if not self._queue and self.available >= weight:
+                self.available -= weight
+                return True
+            if not blocking:
+                return False
+            self._queue.append(ticket)
+            deadline = None if timeout is None else time.monotonic() + timeout
+            try:
+                while not (self._queue[0] is ticket and self.available >= weight):
+                    remaining = None if deadline is None else deadline - time.monotonic()
+                    if remaining is not None and remaining <= 0:
+                        return False
+                    self._cond.wait(remaining)
+                self.available -= weight
+                return True
+            finally:
+                self._queue.remove(ticket)
+                # The next waiter may now be at the head (or able to run with what is left).
+                self._cond.notify_all()
+
+    def release(self, weight: int = 1) -> None:
+        weight = self._clamp(weight)
+        with self._cond:
+            if self.available + weight > self.capacity:
+                raise ValueError("WeightedSemaphore released too many units")
+            self.available += weight
+            self._cond.notify_all()
+
+    @contextlib.contextmanager
+    def hold(self, weight: int = 1):
+        self.acquire(weight)
+        try:
+            yield
+        finally:
+            self.release(weight)
+
+
+def _token_limit(request: dict) -> int | None:
+    limits = [
+        value
+        for value in (request.get("max_tokens"), request.get("max_completion_tokens"))
+        if type(value) is int
+    ]
+    return min(limits) if limits else None
+
+
+def is_short_request(request: dict) -> bool:
+    """True when ``request`` generates at most SHORT_MAX_TOKENS tokens from a small prompt."""
+    limit = _token_limit(request)
+    if limit is None:
+        return False
+    n = request.get("n")
+    choices = n if type(n) is int and n > 0 else 1
+    if limit * choices > SHORT_MAX_TOKENS:
+        return False
+    try:
+        prompt_chars = len(json.dumps(request.get("messages"), separators=(",", ":")))
+    except (TypeError, ValueError):
+        return False
+    return prompt_chars <= SHORT_MAX_PROMPT_CHARS
+
+
+def request_units(request: dict) -> int:
+    """Budget units ``request`` holds while in flight: 1 when short, a whole slot when long."""
+    return 1 if is_short_request(request) else SHORT_ITEMS_PER_SLOT
 
 
 class _DeadlineReached(RuntimeError):
@@ -556,6 +662,8 @@ class _Batch:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.stop_at: float | None = None
+        # `concurrency` counts slots: long requests take a whole one, short ones a fraction.
+        self.budget = WeightedSemaphore(int(row["concurrency"]) * SHORT_ITEMS_PER_SLOT)
 
     # persistence -----------------------------------------------------------------------------
 
@@ -597,7 +705,10 @@ class _Batch:
         return {"id": self.row["key_id"], "auth_kind": self.row["auth_kind"]}
 
     def send(self, request: dict) -> dict:
-        with self.runner.inflight:
+        units = request_units(request)
+        # The batch's own budget first, then the plane-wide one; every sender takes them in this
+        # order, so neither wait can deadlock the other.
+        with self.budget.hold(units), self.runner.inflight.hold(units):
             # The slot may have been a long wait; never start a generation for a dead batch
             # or one past its deadline.
             self._check_live()
@@ -719,13 +830,20 @@ class _Batch:
                         unfinished=True,
                     )
 
-        workers = min(self.row["concurrency"], len(pending))
+        workers = min(self._threads(requests, pending), len(pending))
         with concurrent.futures.ThreadPoolExecutor(
             max_workers=workers, thread_name_prefix=f"score-{self.batch_id[-6:]}"
         ) as pool:
             futures = [pool.submit(worker) for _ in range(workers)]
             for future in futures:
                 future.result()
+
+    def _threads(self, requests: list, pending: list[int]) -> int:
+        """Threads to fan out on: enough to fill the batch's slot budget with its requests."""
+        concurrency = int(self.row["concurrency"])
+        if any(is_short_request(requests[index]["request"]) for index in pending):
+            return min(MAX_BATCH_THREADS, max(concurrency, concurrency * SHORT_ITEMS_PER_SLOT))
+        return concurrency
 
     def _run_item(self, index: int, entry: dict) -> None:
         last: BaseException | None = None
@@ -827,7 +945,8 @@ class ScoreBatchRunner:
         self.capacity_wait = capacity_wait_seconds() if capacity_wait is None else capacity_wait
         self.max_active = _max_active()
         self.stopping = threading.Event()
-        self.inflight = threading.BoundedSemaphore(_max_inflight())
+        # Slot budget for every batch on this plane, in units (SHORT_ITEMS_PER_SLOT per slot).
+        self.inflight = WeightedSemaphore(_max_inflight() * SHORT_ITEMS_PER_SLOT)
         self.active: dict[str, tuple[_Batch, threading.Thread]] = {}
         self._thread: threading.Thread | None = None
         self._last_cleanup = 0.0
