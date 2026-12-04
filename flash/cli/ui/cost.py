@@ -20,7 +20,8 @@ def run_cost(obj: dict) -> tuple[float, bool]:
 
     ``cost_usd`` is only written when a run reaches a terminal state, so a run that is queued or
     training reports 0.0 -- which reads as "this has cost nothing", exactly when the GPU is billing.
-    The submit-time quote is already on the record as ``estimated_cost_usd``; prefer it while the
+    The submit-time quote is already on the record: ``expected_cost_usd`` (the typical charge) when
+    the server recorded one, else ``estimated_cost_usd`` (the authorized cap). Prefer it while the
     run is live so current spend is never understated as free.
 
     A FAILED run reporting 0.0 is the one terminal case where that zero is not a measurement
@@ -37,7 +38,11 @@ def run_cost(obj: dict) -> tuple[float, bool]:
     if settled:
         # a measured charge is the best number available, settled or not.
         return settled, str(obj.get("state") or "") not in SETTLED_COST_STATES
-    quote = obj.get("estimated_cost_usd")
+    # the typical charge when the server recorded one; the authorized cap otherwise (older runs,
+    # custom sessions). both are quotes, flagged as such below.
+    quote = obj.get("expected_cost_usd")
+    if not isinstance(quote, (int, float)) or isinstance(quote, bool):
+        quote = obj.get("estimated_cost_usd")
     if isinstance(quote, (int, float)) and (
         str(obj.get("state") or "") not in SETTLED_COST_STATES or _spent_without_measuring(obj)
     ):

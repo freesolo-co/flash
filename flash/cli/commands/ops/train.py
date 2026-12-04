@@ -316,28 +316,56 @@ def _server_quote_total(status: object, algorithm: str) -> float:
     return float(total)
 
 
+def _server_quote_expected(status: object, total: float) -> float | None:
+    """The server's typical-charge figure, or None from a server that predates it.
+
+    Never shown above the total: the total is the amount the balance is held against.
+    """
+    expected = status.get("expected_cost_usd") if isinstance(status, dict) else None
+    if not isinstance(expected, (int, float)) or isinstance(expected, bool) or expected < 0:
+        return None
+    return min(float(expected), total)
+
+
+def _print_plain_totals(total: float, expected: float | None) -> None:
+    if expected is not None:
+        print(
+            f"{'EXPECTED'.ljust(8)}: {format_usd(expected)} "
+            "(typical charge; billed on metered training time)"
+        )
+        print(f"{'TOTAL'.ljust(8)}: {format_usd(total)} (upper bound held against your balance)")
+    else:
+        print(f"{'TOTAL'.ljust(8)}: {format_usd(total)}")
+
+
 def _print_server_cost(status: dict, spec) -> None:
     """Render a server-prepared quote without inventing an offline hardware breakdown."""
     total = _server_quote_total(status, spec.algorithm)
+    expected = _server_quote_expected(status, total)
     rows = [("run", f"{spec.model}  [{spec.algorithm.upper()}]")]
     if render.styled():
-        print(render.server_cost_panel(rows, total, "authoritative server quote"))
+        print(
+            render.server_cost_panel(
+                rows, total, "authoritative server quote", expected_usd=expected
+            )
+        )
     else:
         print(f"{'run'.ljust(8)}: {rows[0][1]}")
-        print(f"{'TOTAL'.ljust(8)}: {format_usd(total)}")
+        _print_plain_totals(total, expected)
 
 
 def _print_sft_cost(status: dict, spec) -> None:
     total = _server_quote_total(status, "sft")
+    expected = _server_quote_expected(status, float(total))
     profile = status.get("workload_profile")
     rows = _sft_cost_rows(spec, profile if isinstance(profile, dict) else {})
     if render.styled():
-        print(render.sft_cost_panel(rows, float(total)))
+        print(render.sft_cost_panel(rows, float(total), expected_usd=expected))
     else:
         for key, value in rows:
             if value is not None:
                 print(f"{key.ljust(8)}: {value}")
-        print(f"{'TOTAL'.ljust(8)}: {format_usd(total)}")
+        _print_plain_totals(float(total), expected)
     _print_published_sft_environment_note(status, spec)
     print(
         "tokens, retained rows, truncation, and optimizer steps are estimated from packaged "
