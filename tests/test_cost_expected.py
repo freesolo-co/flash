@@ -45,9 +45,9 @@ MEASURED = [
     ("t8-cold-b", Q9, "grpo", 3, "H100", None, 755.031, 1.30),
 ]
 
-# the L40S throughput figure in facts.py is ~2.7x optimistic for sft (perf A/B T7) and is being
-# corrected separately; until then the unchanged cap under-runs these two metered runs.
-L40S_PENDING = {"sft9-l40s", "sft4-l40s"}
+# L40S sft quotes were recorded before the measured L40S sft throughput cap (facts.py); that fix
+# deliberately raised their cap, which before it under-ran both metered L40S runs.
+L40S_SFT_REPRICED = {"sft9-l40s", "sft4-l40s", "t2-modal-sft"}
 
 
 def _config(model, method, steps, tokens):
@@ -73,21 +73,7 @@ def test_expected_lands_within_half_of_the_metered_charge(case):
     assert 0.5 <= ratio <= 1.5, f"{label}: expected/actual {ratio:.2f}"
 
 
-@pytest.mark.parametrize(
-    "case",
-    [
-        pytest.param(
-            case,
-            marks=pytest.mark.xfail(
-                case[0] in L40S_PENDING,
-                reason="L40S sft throughput correction lands separately",
-                strict=False,
-            ),
-        )
-        for case in MEASURED
-    ],
-    ids=[case[0] for case in MEASURED],
-)
+@pytest.mark.parametrize("case", MEASURED, ids=[case[0] for case in MEASURED])
 def test_cap_bounds_the_metered_charge(case):
     label, model, method, steps, gpu, tokens, billable_s, _ = case
     est = _on_rented(_config(model, method, steps, tokens), gpu)
@@ -96,7 +82,7 @@ def test_cap_bounds_the_metered_charge(case):
 
 @pytest.mark.parametrize("case", MEASURED, ids=[case[0] for case in MEASURED])
 def test_cap_is_the_unchanged_quote_and_expected_never_exceeds_it(case):
-    _, model, method, steps, gpu, tokens, _, old_quote = case
+    label, model, method, steps, gpu, tokens, _, old_quote = case
     config = _config(model, method, steps, tokens)
     est = _on_rented(config, gpu)
     assert est.expected_usd <= est.total_usd
@@ -106,6 +92,9 @@ def test_cap_is_the_unchanged_quote_and_expected_never_exceeds_it(case):
     from flash.providers.core.registry import get_provider
 
     rate = get_provider("modal").hourly_rate(gpu)
+    if label in L40S_SFT_REPRICED:
+        assert est.train_seconds / 3600 * rate > old_quote
+        return
     assert est.train_seconds / 3600 * rate == pytest.approx(old_quote, abs=0.006)
 
 

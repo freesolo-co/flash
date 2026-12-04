@@ -171,7 +171,8 @@ def create(*, name, payload, image_reference, gpu, gpu_count, capsule, deadline_
                     found = True
                 except Exception as lookup_error:
                     found = not isinstance(lookup_error, modal.exception.NotFoundError)
-                if not found and isinstance(error, modal.exception.ResourceExhaustedError):
+                quota_error = getattr(modal.exception, "ResourceExhaustedError", None)
+                if not found and quota_error is not None and isinstance(error, quota_error):
                     # the workspace's GPU quota refused the create and no sandbox exists under
                     # this attempt's name: a definitive refusal, so the run requeues instead of
                     # failing (4 of 31 submissions failed this way under load, 2026-12-03).
