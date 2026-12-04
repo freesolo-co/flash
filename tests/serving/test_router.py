@@ -213,7 +213,6 @@ def test_healthz_reports_one_gpu_per_base_model(app_setup):
     assert body["capabilities"] == [
         "serving_contract_v2",
         "thinking_structured_outputs_deferred_v1",
-        "chat_completions_batch_v1",
     ]
     assert body["base_models"] == [QWEN, QWEN_35B]  # sorted by model id
     assert body["gpus"] == 2  # two configured supported base-model engines

@@ -253,16 +253,6 @@ def _resolve_chat_request(
     x_freesolo_project_id: str | None,
 ) -> tuple[Any, list[dict[str, Any]], Any, str, str]:
     status = require_manageable_run(run_id, key, x_freesolo_org_id, x_freesolo_project_id)
-    request, messages = _parse_managed_chat(payload)
-    effective_spec, authorized_checkpoint = _chat_run_target(
-        run_id, status, payload.get("checkpoint_id")
-    )
-    _reject_chat_capability(request, effective_spec)
-    org_id = _chat_run_org(run_id, status)
-    return request, messages, effective_spec, authorized_checkpoint, org_id
-
-
-def _parse_managed_chat(payload: dict[str, Any]) -> tuple[Any, list[dict[str, Any]]]:
     try:
         request = parse_chat_request(
             payload,
@@ -271,13 +261,14 @@ def _parse_managed_chat(payload: dict[str, Any]) -> tuple[Any, list[dict[str, An
         )
     except OpenAIRequestError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return request, _managed_chat_messages(request.messages)
-
-
-def _chat_run_target(run_id: str, status: Any, target: Any) -> tuple[Any, str]:
-    """(effective spec, authorized checkpoint) of the run's active deployment named by target."""
+    messages = _managed_chat_messages(request.messages)
+    target = payload.get("checkpoint_id")
     deployment = status.deployments.get(target, {}) if isinstance(target, str) else {}
-    authorized_checkpoint = _authorized_chat_checkpoint(run_id, deployment, target)
+    authorized_checkpoint = _authorized_chat_checkpoint(
+        run_id,
+        deployment,
+        payload.get("checkpoint_id"),
+    )
     try:
         effective_spec = effective_spec_from_status(status)
     except ValueError as exc:
@@ -290,10 +281,6 @@ def _chat_run_target(run_id: str, status: Any, target: Any) -> tuple[Any, str]:
             status_code=409,
             detail=f"run {run_id} has no [train].hf_repo; its adapter cannot be served",
         )
-    return effective_spec, authorized_checkpoint
-
-
-def _reject_chat_capability(request: Any, effective_spec: Any) -> None:
     try:
         reject_thinking_logprobs(
             thinking=effective_spec.thinking,
@@ -307,13 +294,10 @@ def _reject_chat_capability(request: Any, effective_spec: Any) -> None:
         )
     except OpenAIRequestError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-def _chat_run_org(run_id: str, status: Any) -> str:
     org_id = run_serving_org_id(status)
     if not org_id:
         raise HTTPException(status_code=409, detail=f"run {run_id} has no organization scope")
-    return org_id
+    return request, messages, effective_spec, authorized_checkpoint, org_id
 
 
 def _require_active_deployment(
@@ -449,7 +433,17 @@ def managed_chat(
         x_freesolo_org_id,
         x_freesolo_project_id,
     )
-    stop_sequences = _managed_stop_sequences(request, effective_spec)
+    mandatory_stops = tuple(getattr(effective_spec.train, "stop_sequences", ()) or ())
+    stop_sequences = merge_stop_sequences(mandatory_stops, request.stop)
+    try:
+        validate_tool_stop_sequences(
+            stop_sequences or (),
+            tools=request.tools,
+            tool_choice=request.tool_choice,
+            error_type=OpenAIRequestError,
+        )
+    except OpenAIRequestError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     chat_template_kwargs = {
         **request.chat_template_kwargs,
         "enable_thinking": effective_spec.thinking,
@@ -470,12 +464,25 @@ def managed_chat(
             )
         response = serving_deploy.chat(
             run_id=authorized_checkpoint,
+            messages=messages,
             org_id=org_id,
             traffic_source=traffic_source,
             timeout_s=chat_upstream_timeout_s() if timeout_s is None else timeout_s,
-            **_managed_forward_fields(
-                request, messages, effective_spec, stop_sequences, chat_template_kwargs
-            ),
+            temperature=request.temperature,
+            max_tokens=request.max_tokens,
+            thinking=effective_spec.thinking,
+            top_p=request.top_p,
+            n=request.n,
+            seed=request.seed,
+            frequency_penalty=request.frequency_penalty,
+            presence_penalty=request.presence_penalty,
+            logprobs=request.logprobs,
+            top_logprobs=request.top_logprobs,
+            stop=stop_sequences,
+            chat_template_kwargs=chat_template_kwargs,
+            structured_outputs=request.structured_outputs,
+            **_tool_forward_fields(request),
+            **_logprob_forward_fields(request),
         )
         if not isinstance(response, dict):
             raise ValueError("serving backend returned a non-object chat response")
@@ -490,122 +497,3 @@ def managed_chat(
             "serving_failure checkpoint=%s error=%s", authorized_checkpoint, type(exc).__name__
         )
         raise HTTPException(status_code=502, detail=f"inference failure: {exc}") from exc
-
-
-def _managed_stop_sequences(request: Any, effective_spec: Any) -> list[str] | None:
-    mandatory_stops = tuple(getattr(effective_spec.train, "stop_sequences", ()) or ())
-    stop_sequences = merge_stop_sequences(mandatory_stops, request.stop)
-    try:
-        validate_tool_stop_sequences(
-            stop_sequences or (),
-            tools=request.tools,
-            tool_choice=request.tool_choice,
-            error_type=OpenAIRequestError,
-        )
-    except OpenAIRequestError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return stop_sequences
-
-
-def _managed_forward_fields(
-    request: Any,
-    messages: list[dict[str, Any]],
-    effective_spec: Any,
-    stop_sequences: list[str] | None,
-    chat_template_kwargs: dict[str, Any],
-) -> dict[str, Any]:
-    """The per-request chat fields forwarded to serving for one managed chat."""
-    return {
-        "messages": messages,
-        "temperature": request.temperature,
-        "max_tokens": request.max_tokens,
-        "thinking": effective_spec.thinking,
-        "top_p": request.top_p,
-        "n": request.n,
-        "seed": request.seed,
-        "frequency_penalty": request.frequency_penalty,
-        "presence_penalty": request.presence_penalty,
-        "logprobs": request.logprobs,
-        "top_logprobs": request.top_logprobs,
-        "stop": stop_sequences,
-        "chat_template_kwargs": chat_template_kwargs,
-        "structured_outputs": request.structured_outputs,
-        **_tool_forward_fields(request),
-        **_logprob_forward_fields(request),
-    }
-
-
-def managed_chat_batch(
-    run_id: str,
-    checkpoint_id: str,
-    payloads: list[dict[str, Any]],
-    key: dict[str, Any],
-    x_freesolo_org_id: str | None,
-    x_freesolo_project_id: str | None,
-    *,
-    timeout_s: float,
-) -> list[Any]:
-    """Forward many non-streaming managed chats for one checkpoint in a single serving call.
-
-    The run, its deployment and its spec are resolved once. Each payload's outcome is either the
-    validated chat response or the HTTPException ``managed_chat`` would have raised for it alone.
-    A failure of the chunk as a whole raises; ``serving_deploy.ChatBatchUnsupported`` means the
-    serving release predates the batch route and the caller should send the items one by one.
-    """
-    status = require_manageable_run(run_id, key, x_freesolo_org_id, x_freesolo_project_id)
-    effective_spec, authorized_checkpoint = _chat_run_target(run_id, status, checkpoint_id)
-    org_id = _chat_run_org(run_id, status)
-    chat_template_kwargs_base = {"enable_thinking": effective_spec.thinking}
-    outcomes: list[Any] = [None] * len(payloads)
-    forwarded: list[int] = []
-    items: list[dict[str, Any]] = []
-    for index, payload in enumerate(payloads):
-        try:
-            if payload.get("stream"):
-                raise HTTPException(status_code=400, detail="batched chats cannot stream")
-            request, messages = _parse_managed_chat(payload)
-            _reject_chat_capability(request, effective_spec)
-            stop_sequences = _managed_stop_sequences(request, effective_spec)
-            template = {**request.chat_template_kwargs, **chat_template_kwargs_base}
-            items.append(
-                _managed_forward_fields(request, messages, effective_spec, stop_sequences, template)
-            )
-            forwarded.append(index)
-        except HTTPException as exc:
-            outcomes[index] = exc
-    if not items:
-        return outcomes
-    provenance = CheckpointProvenance(authorized_checkpoint)
-    try:
-        responses = serving_deploy.chat_batch(
-            authorized_checkpoint, items, org_id=org_id, timeout_s=timeout_s
-        )
-    except (HTTPException, serving_deploy.ChatBatchUnsupported):
-        raise
-    except httpx.HTTPStatusError as exc:
-        raise upstream_chat_error(exc, checkpoint_id=authorized_checkpoint) from exc
-    except Exception as exc:
-        logger.warning(
-            "serving_failure checkpoint=%s error=%s", authorized_checkpoint, type(exc).__name__
-        )
-        raise HTTPException(status_code=502, detail=f"inference failure: {exc}") from exc
-    for index, response in zip(forwarded, responses, strict=True):
-        outcomes[index] = _managed_batch_outcome(response, provenance, authorized_checkpoint)
-    return outcomes
-
-
-def _managed_batch_outcome(response: Any, provenance: Any, checkpoint_id: str) -> Any:
-    """Map one batched item's outcome the way ``managed_chat`` maps a single response."""
-    if isinstance(response, httpx.HTTPStatusError):
-        return upstream_chat_error(response, checkpoint_id=checkpoint_id)
-    if isinstance(response, HTTPException):
-        return response
-    try:
-        if isinstance(response, BaseException):
-            raise response
-        if not isinstance(response, dict):
-            raise ValueError("serving backend returned a non-object chat response")
-        return validate_body_provenance(response, provenance)
-    except Exception as exc:
-        logger.warning("serving_failure checkpoint=%s error=%s", checkpoint_id, type(exc).__name__)
-        return HTTPException(status_code=502, detail=f"inference failure: {exc}")
