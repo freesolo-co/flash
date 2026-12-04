@@ -633,7 +633,9 @@ def test_hosted_tool_history_accepts_non_bmp_call_ids_and_serializes() -> None:
     assert engine._prompt_cache_key(request, thinking_default=False) is not None
 
 
-def test_hosted_raw_json_rejects_numeric_enum_1_0() -> None:
+def test_hosted_raw_json_accepts_numeric_enum_1_0() -> None:
+    """openai accepts a fractional enum member; flash shows it and enforces only the type."""
+
     number = "1.0"
     raw = (
         '{"model_id":"adapter","messages":[{"role":"user","content":"weather"}],'
@@ -644,8 +646,8 @@ def test_hosted_raw_json_rejects_numeric_enum_1_0() -> None:
         + ']}},"required":["value"],"additionalProperties":false}}}]}'
     )
 
-    with pytest.raises(ValidationError, match="numeric enum members must be JSON integers"):
-        OpenAIGenerateRequest.model_validate_json(raw)
+    request = OpenAIGenerateRequest.model_validate_json(raw)
+    assert request.tools[0]["function"]["name"] == "weather"
 
 
 @pytest.mark.parametrize("stop", ["</tool_call>", " "])

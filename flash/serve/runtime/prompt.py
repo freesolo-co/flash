@@ -11,7 +11,11 @@ from typing import Any
 
 from flash.content.processor import processor_template_kwargs
 from flash.content.reasoning_normalization import messages_for_chat_template
-from flash.serve.request.tool_calls import detached_template_messages, tools_active, tools_wire
+from flash.serve.request.tool_calls import (
+    detached_template_messages,
+    tools_active,
+    tools_template_wire,
+)
 
 from .errors import MultimodalRequestError, PromptError, ServingRuntimeError
 from .multimodal import has_image_blocks, normalize_text_messages, prepare_multimodal_request
@@ -78,7 +82,7 @@ def effective_chat_template_kwargs(
     if thinking is not None:
         kwargs["enable_thinking"] = thinking
     if tools_active(request.tools, request.tool_choice):
-        kwargs["tools"] = tools_wire(request.tools)
+        kwargs["tools"] = tools_template_wire(request.tools)
     return kwargs
 
 

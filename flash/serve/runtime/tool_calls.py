@@ -15,7 +15,12 @@ from flash.serve.request import text_scan
 from flash.serve.request.text_scan import TOOL_CALL_END, TOOL_CALL_START
 from flash.serve.request.text_scan import skip_whitespace as _skip_whitespace
 from flash.serve.request.tool_calls import (
+    _NAME_RE,
     _REPLAY_CONTAINER_TYPE,
+    ANY_SCHEMA_MARKER,
+    CUSTOM_TOOL_INPUT,
+    JSON_VALUE_TYPE,
+    TOOL_KIND_CUSTOM,
     FunctionTool,
     _canonicalize_integer_values,
     _contains_unpaired_surrogate,
@@ -24,6 +29,7 @@ from flash.serve.request.tool_calls import (
     _load_exact_json,
     _matches_type,
     _validate_tool_argument_complexity,
+    is_any_schema,
 )
 from flash.serve.request.validation import MAX_MESSAGE_NODES
 
@@ -71,14 +77,32 @@ def _strip_grammar_newline_wrapper(raw: str) -> str:
 class ParsedToolCall:
     id: str
     name: str
+    # json-encoded arguments for a function call; the raw free-text input for a custom call.
     arguments: str
+    kind: str = "function"
+
+    @property
+    def argument_object(self) -> dict[str, Any]:
+        """the call's arguments as the template renders them."""
+
+        if self.kind == TOOL_KIND_CUSTOM:
+            return {CUSTOM_TOOL_INPUT: self.arguments}
+        return _load_exact_json(self.arguments)
 
     def wire(self, *, index: int | None = None) -> dict[str, Any]:
-        value: dict[str, Any] = {
-            "id": self.id,
-            "type": "function",
-            "function": {"name": self.name, "arguments": self.arguments},
-        }
+        value: dict[str, Any]
+        if self.kind == TOOL_KIND_CUSTOM:
+            value = {
+                "id": self.id,
+                "type": TOOL_KIND_CUSTOM,
+                TOOL_KIND_CUSTOM: {"name": self.name, "input": self.arguments},
+            }
+        else:
+            value = {
+                "id": self.id,
+                "type": "function",
+                "function": {"name": self.name, "arguments": self.arguments},
+            }
         if index is not None:
             value["index"] = index
         return value
@@ -100,9 +124,11 @@ class ToolCallStreamParser:
         tools: Sequence[FunctionTool],
         *,
         id_factory: Callable[[], str] | None = None,
+        parallel: bool = True,
     ) -> None:
         self._tools = tuple(tools)
         self._id_factory = id_factory
+        self._parallel = parallel
         # a candidate is buffered whole because a malformed later fragment has to fall back to the
         # exact text, and a delta already emitted cannot be retracted. concatenating onto a string
         # per delta would copy the whole buffer each time, so a candidate spanning the context
@@ -143,7 +169,9 @@ class ToolCallStreamParser:
             return ToolParseResult(content=None, calls=())
         if not self._candidate:
             return ToolParseResult(content=pending, calls=())
-        result = parse_qwen3_coder_output(pending, self._tools, id_factory=self._id_factory)
+        result = parse_qwen3_coder_output(
+            pending, self._tools, id_factory=self._id_factory, parallel=self._parallel
+        )
         if result.tools_called and result.content is None:
             return result
         return ToolParseResult(content=pending, calls=())
@@ -154,8 +182,14 @@ def parse_qwen3_coder_output(
     tools: Sequence[FunctionTool],
     *,
     id_factory: Callable[[], str] | None = None,
+    parallel: bool = True,
     _work_limit: int | None = 16 * 1024 * 1024,
 ) -> ToolParseResult:
+    """parse an answer into tool calls, or keep it as text when it is not exactly calls.
+
+    with ``parallel`` false (openai ``parallel_tool_calls=false``) only the first call is
+    returned. the whole answer must still parse, so the decision is the same either way.
+    """
     first = text.find(TOOL_CALL_START)
     if first < 0:
         return ToolParseResult(content=text, calls=())
@@ -212,7 +246,10 @@ def parse_qwen3_coder_output(
     boundaries = confirmed[::-1]
     parsed.reverse()
     for index, (start, (name, _)) in enumerate(zip(boundaries, parsed, strict=False)):
-        if not any(schema["type"] == "string" and "enum" not in schema for schema in tool_map[name].parameters["properties"].values()):  # fmt: skip
+        parameters = tool_map[name].parameters
+        # an open root takes undeclared keys as untyped (free text) values, so it can be ambiguous
+        # in the same way a declared free-string parameter can.
+        if parameters.get("additionalProperties") is not True and not any(schema["type"] == "string" and "enum" not in schema for schema in parameters["properties"].values()):  # fmt: skip
             continue
         for scope_end in boundaries[index + 2 :]:
             alternate = _parse_tool_call(text, start, scope_end, tool_map, opener_positions, work)
@@ -227,9 +264,16 @@ def parse_qwen3_coder_output(
             _validate_tool_argument_complexity(arguments, "generated tool call", ValueError)
     except ValueError:
         return ToolParseResult(content=text, calls=())
+    if not parallel:
+        parsed = parsed[:1]
     make_id = id_factory or (lambda: f"call_{uuid.uuid4().hex[:24]}")
     calls = tuple(
-        ParsedToolCall(_validated_call_id(make_id()), name, _dump_exact_json(arguments))
+        ParsedToolCall(
+            _validated_call_id(make_id()),
+            name,
+            arguments[CUSTOM_TOOL_INPUT] if tool_map[name].custom else _dump_exact_json(arguments),
+            tool_map[name].kind,
+        )
         for name, arguments in parsed
     )
     return ToolParseResult(content=content, calls=calls)
@@ -247,9 +291,8 @@ def _candidate_body_can_start(text: str, cursor: int, tool: FunctionTool) -> boo
     if not text.startswith(_PARAMETER_START, cursor):
         return False
     name_end = text.find(">", cursor + len(_PARAMETER_START))
-    return (
-        name_end >= 0
-        and text[cursor + len(_PARAMETER_START) : name_end] in tool.parameters["properties"]
+    return name_end >= 0 and text[cursor + len(_PARAMETER_START) : name_end] in _ParameterNames(
+        tool.parameters
     )
 
 
@@ -292,7 +335,32 @@ def _parse_tool_call(text, cursor, scope_end, tools, opener_positions, work):
             values[key] = _materialize_span(text, value)
             if values[key] is None:
                 return None
-    return (cursor, (name, values)) if _validate_value(values, tool.parameters) else None
+    if not _validate_value(values, tool.parameters):
+        return None
+    for key, schema in (
+        (key, _parameter_schema(tool, key)) for key in list(values) if isinstance(key, str)
+    ):
+        if schema is not None and is_any_schema(schema):
+            values[key] = _decode_any_value(values[key], schema.get("types"))
+    return cursor, (name, values)
+
+
+def _decode_any_value(raw: str, types: Sequence[str] | None = None) -> Any:
+    """an untyped parameter is json when it parses as json and the literal text otherwise.
+
+    a union that admits strings keeps the text unless it decodes to another member type.
+    """
+
+    try:
+        decoded = _load_exact_json(raw)
+    except (RecursionError, TypeError, ValueError):
+        return raw
+    if type(decoded) is str:
+        # strings are written bare, so text that decodes to a string carried literal quotes.
+        return raw
+    if types is not None and not _matches_type(decoded, types):
+        return raw
+    return decoded
 
 
 def _consume_work(work: list[int], amount: int) -> bool:
@@ -413,7 +481,7 @@ def _parse_parameters(state, cursor, values, probe):
             return 0, None, None, None
         name_end = text.find(">", cursor + len(_PARAMETER_START))
         name = text[cursor + len(_PARAMETER_START) : name_end]
-        schema = tool.parameters["properties"].get(name) if name_end >= 0 else None
+        schema = _parameter_schema(tool, name) if name_end >= 0 else None
         if schema is None or name in parsed_values:
             return 0, None, None, None
         parsed = _parse_parameter_value(state, name_end + 1, schema, parsed_values, name, probe)
@@ -433,7 +501,7 @@ def _parse_parameter_value(state, value_start, schema, values, name, probe):
     while True:
         value_end = (
             _find_json_container_end(text, search_from, work)
-            if schema["type"] in {"array", "object", _REPLAY_CONTAINER_TYPE}
+            if schema["type"] in _JSON_DELIMITED_TYPES
             else _bounded_parameter_end(text, search_from, work)
         )
         if value_end is _EXHAUSTED:
@@ -445,7 +513,7 @@ def _parse_parameter_value(state, value_start, schema, values, name, probe):
             return _EXHAUSTED
         if text.startswith((_PARAMETER_START, _FUNCTION_END), following):
             break
-        if schema["type"] in {"array", "object", _REPLAY_CONTAINER_TYPE}:
+        if schema["type"] in _JSON_DELIMITED_TYPES:
             return None
         search_from = value_end + len(_PARAMETER_END)
     raw = _strip_grammar_newline_wrapper(text[value_start:value_end])
@@ -495,7 +563,45 @@ def _declares_next_parameter(text: str, cursor: int, tool) -> bool:
     name_end = text.find(">", cursor + len(_PARAMETER_START))
     if name_end < 0:
         return False
-    return text[cursor + len(_PARAMETER_START) : name_end] in tool.parameters["properties"]
+    return text[cursor + len(_PARAMETER_START) : name_end] in _ParameterNames(tool.parameters)
+
+
+# a key an open root object may carry without declaring it. openai lets a function declare
+# `additionalProperties`, so the model may pass such a key; the grammar writes it like any other
+# parameter. it must be a name a declaration could hold, so a stray `<parameter=` run in a
+# free-text value is never read as a boundary it could not have been.
+_UNDECLARED_PARAMETER_SCHEMA: dict[str, Any] = {"type": "string", ANY_SCHEMA_MARKER: True}
+
+
+class _ParameterNames:
+    """the opener names a call may use: every declared one, and any plain key when the root
+    object is open (`additionalProperties`), so an undeclared argument is an optional parameter
+    of any type rather than text swallowed into the value before it."""
+
+    __slots__ = ("_declared", "_open")
+
+    def __init__(self, parameters: Mapping[str, Any]) -> None:
+        self._declared = parameters["properties"]
+        self._open = parameters.get("additionalProperties") is True
+
+    def __contains__(self, name: object) -> bool:
+        if name in self._declared:
+            return True
+        return self._open and type(name) is str and _NAME_RE.fullmatch(name) is not None
+
+
+def _parameter_schema(tool, name: str) -> Mapping[str, Any] | None:
+    """the schema a parameter's value must match, or None when the call cannot carry it."""
+
+    declared = tool.parameters["properties"].get(name)
+    if declared is not None:
+        return declared
+    if name in _ParameterNames(tool.parameters):
+        types = tool.parameters.get("additionalTypes")
+        if types is not None:
+            return {**_UNDECLARED_PARAMETER_SCHEMA, "types": types}
+        return _UNDECLARED_PARAMETER_SCHEMA
+    return None
 
 
 def _classify_free_string(state, value_start, values, name, probe):
@@ -525,7 +631,7 @@ def _classify_free_string(state, value_start, values, name, probe):
             # the megabytes, so stepping to each inert closer in python holds the event loop for
             # seconds; the engine finds the next viable one in a single native scan.
             viable = text_scan.find_viable_parameter_end(
-                text, cursor, tool.parameters["properties"]
+                text, cursor, _ParameterNames(tool.parameters)
             )
             skip_to = len(text) if viable < 0 else viable
             # the span is charged once, for the one native scan that measured it. weighing it by
@@ -645,7 +751,7 @@ def _coerce_value(value: str, schema_type: str) -> Any:
         if stripped == "false":
             return False
         return value
-    if schema_type in {"array", "integer", "number", "object", _REPLAY_CONTAINER_TYPE}:
+    if schema_type in {"integer", "number", *_JSON_DELIMITED_TYPES}:
         try:
             return _load_exact_json(value)
         except (RecursionError, TypeError, ValueError):
@@ -653,10 +759,17 @@ def _coerce_value(value: str, schema_type: str) -> Any:
     return value
 
 
+_JSON_DELIMITED_TYPES = frozenset({"array", "object", _REPLAY_CONTAINER_TYPE, JSON_VALUE_TYPE})
+
+
 def _validate_value(value: Any, schema: Mapping[str, Any]) -> bool:
     schema_type = schema["type"]
     if schema_type == _REPLAY_CONTAINER_TYPE:
         return type(value) in {dict, list}
+    if is_any_schema(schema):
+        return not _contains_unpaired_surrogate(value)
+    if schema_type == JSON_VALUE_TYPE:
+        return _matches_type(value, schema["types"]) and not _contains_unpaired_surrogate(value)
     if not _matches_type(value, schema_type):
         return False
     if type(value) is str and _contains_unpaired_surrogate(value):
@@ -665,9 +778,15 @@ def _validate_value(value: Any, schema: Mapping[str, Any]) -> bool:
         return False
     if schema_type == "object":
         properties = schema["properties"]
-        if set(value) - set(properties) or set(schema["required"]) - set(value):
+        if set(schema["required"]) - set(value):
             return False
-        return all(_validate_value(nested, properties[name]) for name, nested in value.items())
+        if set(value) - set(properties) and schema.get("additionalProperties") is not True:
+            return False
+        return all(
+            _validate_value(nested, properties[name])
+            for name, nested in value.items()
+            if name in properties
+        )
     if schema_type == "array":
         return all(_validate_value(nested, schema["items"]) for nested in value)
     return True

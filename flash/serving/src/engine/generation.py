@@ -110,7 +110,13 @@ def _sampling_params(
 
 
 def _choice(
-    index: int, output: Any, *, top_logprobs: int, tools: Any = None, forced: bool = False
+    index: int,
+    output: Any,
+    *,
+    top_logprobs: int,
+    tools: Any = None,
+    forced: bool = False,
+    parallel: bool = True,
 ) -> dict[str, Any]:
     token_ids = [int(value) for value in (getattr(output, "token_ids", None) or [])]
     finish_reason = getattr(output, "finish_reason", None)
@@ -119,7 +125,7 @@ def _choice(
     text = str(getattr(output, "text", "") or "")
     tool_calls: tuple[ParsedToolCall, ...] = ()
     if tools is not None:
-        parsed = parse_qwen3_coder_output(text, tools)
+        parsed = parse_qwen3_coder_output(text, tools, parallel=parallel)
         if parsed.tools_called:
             text = parsed.content or ""
             tool_calls = parsed.calls
@@ -167,7 +173,9 @@ def _structured_state(
         if tools_active(payload.tools, payload.tool_choice):
             raise ValueError("tools cannot be combined with logprobs or structured outputs")
         return state
-    spec = tool_choice_structured_outputs(payload.tools, payload.tool_choice)
+    spec = tool_choice_structured_outputs(
+        payload.tools, payload.tool_choice, parallel=payload.parallel_tool_calls
+    )
     if spec is None:
         return state
     # the same grammar path as a caller spec, so with thinking on vllm's reasoning parser starts
@@ -303,6 +311,7 @@ async def generate(
             ),
             tools=active_tools,
             forced=bool(forced_tool_names(payload.tools, payload.tool_choice)),
+            parallel=payload.parallel_tool_calls is not False,
         )
         for index, output in sorted(complete_indexed_outputs(final_output, n=payload.n).items())
     ]
@@ -519,7 +528,12 @@ async def stream_generate(
     }
     active_tools = _active_tools(payload)
     tool_parsers = (
-        {index: ToolCallStreamParser(active_tools) for index in range(payload.n)}
+        {
+            index: ToolCallStreamParser(
+                active_tools, parallel=payload.parallel_tool_calls is not False
+            )
+            for index in range(payload.n)
+        }
         if active_tools is not None
         else {}
     )

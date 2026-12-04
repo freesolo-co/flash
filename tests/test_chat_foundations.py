@@ -51,7 +51,7 @@ def test_canonical_request_parser_owns_defaults_and_strict_schema() -> None:
     assert request.max_tokens == DEFAULT_MAX_TOKENS == 1024
     assert request.chat_template_kwargs == {"custom": 1, "enable_thinking": True}
 
-    for strict in (False, "true", 1):
+    for strict in ("true", 1):
         with pytest.raises(OpenAIRequestError, match="strict"):
             parse_chat_request(
                 {
@@ -404,7 +404,7 @@ def test_tool_controls_and_template_keys_are_strict() -> None:
             {"tool_choice": {"type": "function", "function": {"name": "missing"}}},
             "'missing', which is not a declared tool",
         ),
-        ({"parallel_tool_calls": False}, "must be true"),
+        ({"parallel_tool_calls": "false"}, "must be a boolean"),
     ):
         with pytest.raises(OpenAIRequestError, match=match):
             parse_chat_request(
@@ -418,18 +418,22 @@ def test_tool_controls_and_template_keys_are_strict() -> None:
             )
 
 
-def test_enum_member_complexity_is_a_request_error() -> None:
-    tools = _function_tools()
-    tools[0]["function"]["parameters"]["properties"]["days"]["enum"] = [
-        json.loads("[" * 600 + "0" + "]" * 600)
-    ]
+def test_an_enum_too_complex_to_enforce_is_shown_but_not_enforced() -> None:
+    """openai accepts the schema, so flash serves it: the model still sees the enum, and the
+    parser, which cannot fingerprint a member that deep, accepts any value of the type."""
 
-    with pytest.raises(OpenAIRequestError, match="enum value complexity"):
-        parse_chat_request(
-            {"messages": [{"role": "user", "content": "weather"}], "tools": tools},
-            require_model=False,
-            allow_managed_selectors=True,
-        )
+    tools = _function_tools()
+    deep = json.loads("[" * 20 + "0" + "]" * 20)
+    tools[0]["function"]["parameters"]["properties"]["days"]["enum"] = [deep]
+
+    request = parse_chat_request(
+        {"messages": [{"role": "user", "content": "weather"}], "tools": tools},
+        require_model=False,
+        allow_managed_selectors=True,
+    )
+    assert request.tools is not None
+    assert "enum" not in request.tools[0].parameters["properties"]["days"]
+    assert request.tools[0].declared["properties"]["days"]["enum"] == [deep]
 
 
 def test_tool_names_and_schema_container_keywords_are_exact() -> None:
@@ -464,17 +468,16 @@ def test_tool_names_and_schema_container_keywords_are_exact() -> None:
                 allow_managed_selectors=True,
             )
 
-    invalid_schema = _function_tools()
-    invalid_schema[0]["function"]["parameters"]["items"] = {"type": "string"}
-    with pytest.raises(OpenAIRequestError, match="object schema contains array-only keywords"):
-        parse_chat_request(
-            {
-                "messages": [{"role": "user", "content": "weather"}],
-                "tools": invalid_schema,
-            },
-            require_model=False,
-            allow_managed_selectors=True,
-        )
+    # a keyword that does not apply to the type is legal json schema and is shown to the model.
+    extra_keyword = _function_tools()
+    extra_keyword[0]["function"]["parameters"]["items"] = {"type": "string"}
+    request = parse_chat_request(
+        {"messages": [{"role": "user", "content": "weather"}], "tools": extra_keyword},
+        require_model=False,
+        allow_managed_selectors=True,
+    )
+    assert request.tools is not None
+    assert request.tools[0].declared["items"] == {"type": "string"}
 
 
 def test_tool_capability_rejection_uses_authoritative_thinking_and_parser() -> None:

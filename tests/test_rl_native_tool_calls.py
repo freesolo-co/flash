@@ -483,12 +483,15 @@ def test_tool_env_glue_matches_the_full_serving_render(catalog_template):
             [
                 {
                     "type": "function",
-                    "function": {"name": "f", "parameters": {"type": "object"}, "strict": True},
+                    "function": {"name": "f", "parameters": {"type": "object"}, "strict": "yes"},
                 }
             ],
-            "strict",
+            "strict must be a boolean",
         ),
-        ([{"function": {"name": "f", "parameters": {"type": "object"}}}], "type and function"),
+        (
+            [{"function": {"name": "f", "parameters": {"type": "object"}}}],
+            "type must be function or custom",
+        ),
     ],
 )
 def test_malformed_tool_schemas_fail_at_load(schemas, match):

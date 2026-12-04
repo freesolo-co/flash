@@ -1134,7 +1134,9 @@ def test_generation_request_translates_non_string_schema_keywords() -> None:
     declaration = _runtime_tools()[0].wire()
     declaration["function"]["parameters"][5] = "boom"
 
-    with pytest.raises(RuntimeConfigurationError, match=r"unsupported schema keyword\(s\): 5"):
+    with pytest.raises(
+        RuntimeConfigurationError, match="must contain only string-keyed JSON objects"
+    ):
         GenerationRequest(
             messages=[{"role": "user", "content": "weather"}],
             tools=[declaration],
@@ -1162,12 +1164,12 @@ def test_generation_request_revalidates_tools_and_accepts_tool_images() -> None:
             tool_choice="auto",
             parallel_tool_calls=True,
         )
-    with pytest.raises(RuntimeConfigurationError, match="additionalProperties must be false"):
+    with pytest.raises(RuntimeConfigurationError, match=r"function\.name is invalid"):
         GenerationRequest(
             messages=[{"role": "user", "content": "weather"}],
             tools=(
                 FunctionTool(
-                    "weather",
+                    "bad name",
                     None,
                     {
                         "type": "object",

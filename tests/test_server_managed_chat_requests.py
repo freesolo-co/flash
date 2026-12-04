@@ -153,14 +153,17 @@ def test_managed_chat_rejects_active_tool_stop_marker_collision_before_forwardin
 
 
 @pytest.mark.parametrize("number", ["1.0", "1e3", "9007199254740993.0", "1e-400"])
-def test_managed_raw_json_rejects_decimal_numeric_enums(api, monkeypatch, number):
+def test_managed_raw_json_forwards_decimal_numeric_enums(api, monkeypatch, number):
+    """openai accepts a numeric enum with fractional members, so the managed route serves it."""
 
     key, run_id = _deployed_chat_run(api)
-    monkeypatch.setattr(
-        serving_deploy,
-        "chat",
-        lambda **_kwargs: pytest.fail("decimal numeric enum must not reach serving"),
-    )
+    seen = {}
+
+    def fake_chat(**kwargs):
+        seen.update(kwargs)
+        return _managed_chat_result(kwargs["run_id"])
+
+    monkeypatch.setattr(serving_deploy, "chat", fake_chat)
     raw = (
         '{"checkpoint_id":"' + run_id + '/final",'
         '"messages":[{"role":"user","content":"weather"}],"tools":[{"type":"function",'
@@ -176,8 +179,8 @@ def test_managed_raw_json_rejects_decimal_numeric_enums(api, monkeypatch, number
         headers={**_bearer(key), "content-type": "application/json"},
     )
 
-    assert response.status_code == 400
-    assert "numeric enum members must be JSON integers" in response.json()["detail"]
+    assert response.status_code == 200, response.text
+    assert seen["tools"][0].name == "weather"
 
 
 def test_managed_chat_forwards_normalized_tools_without_parsing_output(api, monkeypatch):
