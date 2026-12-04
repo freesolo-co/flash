@@ -11,7 +11,9 @@ from flash.core.catalog import TOOL_CALLING_MODELS
 from flash.serve.contract.protocol import MAX_CHAT_REQUEST_BYTES, TEXT_TYPES
 from flash.serve.request import text_scan
 from flash.serve.request.custom_tools import (
-    _CUSTOM_TOOL_PARAMETERS as _CUSTOM_TOOL_PARAMETERS,
+    _CUSTOM_TOOL_PARAMETERS,
+    _custom_format_note,
+    _normalize_custom_format,
 )
 from flash.serve.request.custom_tools import (
     CUSTOM_TOOL_INPUT as CUSTOM_TOOL_INPUT,
@@ -20,37 +22,20 @@ from flash.serve.request.custom_tools import (
     TOOL_KIND_CUSTOM as TOOL_KIND_CUSTOM,
 )
 from flash.serve.request.custom_tools import (
-    _custom_format_note as _custom_format_note,
-)
-from flash.serve.request.custom_tools import (
-    _normalize_custom_format as _normalize_custom_format,
-)
-from flash.serve.request.custom_tools import (
     custom_tool_calls_as_functions as custom_tool_calls_as_functions,
 )
 from flash.serve.request.exact_json import (
-    _MAX_ENUM_INTEGER_MAGNITUDE as _MAX_ENUM_INTEGER_MAGNITUDE,
-)
-from flash.serve.request.exact_json import (
-    _MAX_FIXED_DECIMAL_DIGITS as _MAX_FIXED_DECIMAL_DIGITS,
-)
-from flash.serve.request.exact_json import (
-    _MAX_NUMERIC_LITERAL_DIGITS as _MAX_NUMERIC_LITERAL_DIGITS,
-)
-from flash.serve.request.exact_json import (
-    _MAX_NUMERIC_LITERAL_EXPONENT as _MAX_NUMERIC_LITERAL_EXPONENT,
-)
-from flash.serve.request.exact_json import (
-    _MAX_SCHEMA_DEPTH as _MAX_SCHEMA_DEPTH,
+    _MAX_SCHEMA_DEPTH,
+    _as_decimal,
+    _is_json_number,
+    _json_copy,
+    _validate_json_value_complexity,
 )
 from flash.serve.request.exact_json import (
     _MAX_SCHEMA_NODES as _MAX_SCHEMA_NODES,
 )
 from flash.serve.request.exact_json import (
     _SURROGATE_RANGE as _SURROGATE_RANGE,
-)
-from flash.serve.request.exact_json import (
-    _as_decimal as _as_decimal,
 )
 from flash.serve.request.exact_json import (
     _contains_unpaired_surrogate as _contains_unpaired_surrogate,
@@ -62,49 +47,16 @@ from flash.serve.request.exact_json import (
     _dump_exact_json as _dump_exact_json,
 )
 from flash.serve.request.exact_json import (
-    _dump_template_json as _dump_template_json,
-)
-from flash.serve.request.exact_json import (
-    _InexactTemplateNumber as _InexactTemplateNumber,
-)
-from flash.serve.request.exact_json import (
-    _is_json_number as _is_json_number,
-)
-from flash.serve.request.exact_json import (
-    _json_copy as _json_copy,
-)
-from flash.serve.request.exact_json import (
     _json_values_equal as _json_values_equal,
 )
 from flash.serve.request.exact_json import (
     _load_exact_json as _load_exact_json,
 )
 from flash.serve.request.exact_json import (
-    _native_json_value as _native_json_value,
-)
-from flash.serve.request.exact_json import (
-    _parse_decimal_literal as _parse_decimal_literal,
-)
-from flash.serve.request.exact_json import (
-    _parse_integer_literal as _parse_integer_literal,
-)
-from flash.serve.request.exact_json import (
-    _raise_nonfinite as _raise_nonfinite,
-)
-from flash.serve.request.exact_json import (
     _render_template_argument as _render_template_argument,
 )
 from flash.serve.request.exact_json import (
-    _template_argument_value as _template_argument_value,
-)
-from flash.serve.request.exact_json import (
     _template_json_object as _template_json_object,
-)
-from flash.serve.request.exact_json import (
-    _unique_json_object as _unique_json_object,
-)
-from flash.serve.request.exact_json import (
-    _validate_json_value_complexity as _validate_json_value_complexity,
 )
 from flash.serve.request.exact_json import (
     _validate_tool_argument_complexity as _validate_tool_argument_complexity,
@@ -116,12 +68,7 @@ from flash.serve.request.tool_template import last_query_index, rendered_turn_pr
 from flash.serve.request.tool_validation import (
     _NAME_RE as _NAME_RE,
 )
-from flash.serve.request.tool_validation import (
-    _identifier_name as _identifier_name,
-)
-from flash.serve.request.tool_validation import (
-    _validate_tool_result as _validate_tool_result,
-)
+from flash.serve.request.tool_validation import _identifier_name
 from flash.serve.request.tool_validation import (
     validate_tool_calls as validate_tool_calls,
 )
@@ -157,6 +104,17 @@ def is_any_schema(schema: Mapping[str, Any]) -> bool:
     return schema.get(ANY_SCHEMA_MARKER) is True
 
 
+def _any_schema(types: Sequence[str] | None = None) -> dict[str, Any]:
+    """a value written as free text. a union that admits strings keeps its member types, so the
+    parser decodes text as json only into a type the declaration allows (`"123"` stays a string
+    under `["string", "null"]`)."""
+
+    schema = dict(_ANY_SCHEMA)
+    if types is not None:
+        schema["types"] = list(types)
+    return schema
+
+
 # a union that can never be a string (`Optional[int]`, `object | null`, ...) is written as one json
 # value, so it is delimited like a json container rather than as free text. free text would make two
 # optional neighbours ambiguous, and the parser rejects an ambiguous call outright.
@@ -173,7 +131,7 @@ def _union_schema(types: Sequence[str], *, direct: bool) -> dict[str, Any] | Non
     containers = any(member in {"array", "object"} for member in types)
     if not containers and not direct:
         return None
-    return dict(_ANY_SCHEMA) if "string" in types else _json_value_schema(types)
+    return _any_schema(types) if "string" in types else _json_value_schema(types)
 
 
 @dataclass(frozen=True, slots=True)
@@ -746,6 +704,7 @@ def _composed_schema(
         if (
             len(plain) == 1
             and len(reduced) == 2
+            and type(plain[0]["type"]) is str
             and plain[0]["type"] in _SCHEMA_TYPES - {"array", "object"}
         ):
             merged = {**plain[0], "type": [plain[0]["type"], "null"]}

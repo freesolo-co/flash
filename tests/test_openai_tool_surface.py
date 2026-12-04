@@ -346,3 +346,82 @@ def test_hosted_serving_accepts_custom_tools_and_single_calls() -> None:
     assert hosted.parallel_tool_calls is False
     assert hosted.tools[1] == PATCH
     assert normalize_tools(hosted.tools)[1].custom
+
+
+def _nullable_tools(schema: dict[str, Any]):
+    return normalize_tools(
+        [
+            {
+                "type": "function",
+                "function": {
+                    "name": "lookup",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"x": schema},
+                        "required": ["x"],
+                        "additionalProperties": False,
+                    },
+                },
+            }
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [{"type": ["string", "null"]}, {"anyOf": [{"type": "string"}, {"type": "null"}]}],
+    ids=["type-list", "any-of"],
+)
+def test_nullable_string_keeps_digit_text_a_string(schema: dict[str, Any]) -> None:
+    """openai strict mode spells an optional string `["string", "null"]`; text that happens to
+    be json of another type (a number) must stay the string the model wrote."""
+
+    tools = _nullable_tools(schema)
+    decoded = {}
+    for raw in ("123", "null", "plain text", "true"):
+        (call,) = parse_qwen3_coder_output(_call("lookup", x=raw), tools).calls
+        decoded[raw] = json.loads(call.arguments)["x"]
+    assert decoded == {"123": "123", "null": None, "plain text": "plain text", "true": "true"}
+
+    history = [
+        {"role": "user", "content": "go"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": '{"x":"123"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+    ]
+    request = parse_chat_request(
+        {"model": "m", "messages": history, "tools": tools_wire(tools)},
+        require_model=True,
+        allow_managed_selectors=False,
+    )
+    assert request.tools[0].name == "lookup"
+
+
+def test_any_of_with_a_type_list_branch_is_a_union_not_a_crash() -> None:
+    tools = _nullable_tools({"anyOf": [{"type": ["integer", "boolean"]}, {"type": "null"}]})
+    for raw, expected in (("5", 5), ("true", True), ("null", None)):
+        (call,) = parse_qwen3_coder_output(_call("lookup", x=raw), tools).calls
+        assert json.loads(call.arguments)["x"] == expected
+    assert not parse_qwen3_coder_output(_call("lookup", x='"text"'), tools).calls
+
+
+def test_training_refuses_custom_tools_rather_than_render_a_prompt_serving_never_shows() -> None:
+    from types import SimpleNamespace
+
+    from flash.engine.profiling.sft_tools import sft_row_tools
+    from flash.envs.loading.adapter import _declared_tool_schemas
+
+    with pytest.raises(ValueError, match="sft tools: custom tools are supported for serving only"):
+        sft_row_tools({"tools": [SUBMIT, PATCH]})
+    assert sft_row_tools({"tools": [SUBMIT]}) == tools_wire(normalize_tools([SUBMIT]))
+    with pytest.raises(ValueError, match="environment tool_schemas: custom tools"):
+        _declared_tool_schemas(SimpleNamespace(tool_schemas=[PATCH]))

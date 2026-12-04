@@ -341,17 +341,23 @@ def _parse_tool_call(text, cursor, scope_end, tools, opener_positions, work):
         (key, _parameter_schema(tool, key)) for key in list(values) if isinstance(key, str)
     ):
         if schema is not None and is_any_schema(schema):
-            values[key] = _decode_any_value(values[key])
+            values[key] = _decode_any_value(values[key], schema.get("types"))
     return cursor, (name, values)
 
 
-def _decode_any_value(raw: str) -> Any:
-    """an untyped parameter is json when it parses as json and the literal text otherwise."""
+def _decode_any_value(raw: str, types: Sequence[str] | None = None) -> Any:
+    """an untyped parameter is json when it parses as json and the literal text otherwise.
+
+    a union that admits strings keeps the text unless it decodes to another member type.
+    """
 
     try:
-        return _load_exact_json(raw)
+        decoded = _load_exact_json(raw)
     except (RecursionError, TypeError, ValueError):
         return raw
+    if types is not None and not _matches_type(decoded, types):
+        return raw
+    return decoded
 
 
 def _consume_work(work: list[int], amount: int) -> bool:

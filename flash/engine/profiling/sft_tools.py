@@ -24,6 +24,13 @@ def sft_row_tools(example) -> list[dict[str, Any]] | None:
     if not isinstance(example, dict) or example.get("tools") is None:
         return None
     try:
-        return tools_wire(normalize_tools(example["tools"]))
+        tools = normalize_tools(example["tools"])
     except ValueError as exc:
         raise ValueError(f"sft tools: {exc}") from exc
+    if any(tool.custom for tool in tools):
+        # serving renders a custom tool as a one-string function; a training render of the raw
+        # custom declaration would teach a prompt serving never shows.
+        raise ValueError(
+            "sft tools: custom tools are supported for serving only; to train, declare the tool as a function with one string parameter, which is how serving shows a custom tool to the model"
+        )
+    return tools_wire(tools)
