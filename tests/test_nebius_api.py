@@ -496,11 +496,15 @@ def test_an_existing_attempt_vm_is_adopted_without_a_second_create(monkeypatch, 
     assert fake.created == []
 
 
-def test_a_stopped_vm_under_the_attempt_name_is_never_adopted(monkeypatch, fake):
+def test_a_stopped_vm_under_the_attempt_name_is_deleted_and_requeued(monkeypatch, fake):
     project = REGIONS["eu-north1"]["project_id"]
-    fake.instances[project].append(owned_vm(name="flash-test-a0", state="STOPPED"))
-    with pytest.raises(UnreconciledCreateError):
+    fake.instances[project].append(
+        owned_vm(id="computeinstance-dead", name="flash-test-a0", state="STOPPED")
+    )
+    with pytest.raises(CapacityUnavailableError, match="dead"):
         launch(monkeypatch)
+    assert fake.deleted == ["computeinstance-dead"]  # never adopted, never a second create
+    assert fake.created == []
 
 
 def test_a_just_created_vm_nebius_still_reports_stopped_is_adopted(monkeypatch, fake):
@@ -692,13 +696,20 @@ def test_a_refused_create_still_requeues_when_the_dead_record_cannot_be_deleted(
         launch(monkeypatch)
 
 
-def test_a_dead_vm_after_an_ambiguous_create_is_still_unreconciled(monkeypatch, fake):
-    """Only a definitive refusal proves nothing ran; a timeout with a dead VM stays terminal."""
-    fake.create_error = client.NebiusApiError("timed out")
-    fake.late_vm = owned_vm(id="computeinstance-dead", name="flash-test-a0", state="ERROR")
-    with pytest.raises(UnreconciledCreateError, match="not adoptable"):
+@pytest.mark.parametrize("state", ["STOPPED", "ERROR", "DELETING"])
+def test_a_vm_preempted_during_its_create_is_deleted_and_requeued(monkeypatch, fake, state):
+    """2026-12-03: Nebius preempted VMs mid-create ("operation was aborted due to vm preemption")
+    and runs failed as unreconciled_create instead of waiting in the queue."""
+    from flash.providers.nebius import offer_failures
+
+    fake.create_error = client.NebiusApiError("operation was aborted due to vm preemption")
+    fake.late_vm = owned_vm(id="computeinstance-dead", name="flash-test-a0", state=state)
+    with pytest.raises(CapacityUnavailableError, match="died during its create") as raised:
         launch(monkeypatch)
-    assert fake.deleted == []
+    assert raised.value.definitive is not False  # nothing can run on it: a clean requeue
+    assert "computeinstance-dead" in fake.deleted
+    # counted like a preemption: one retry of the pair, then the run moves on.
+    assert offer_failures.record("test", "eu-north1", "H200") == 2
 
 
 def test_an_ambiguous_create_adopts_a_vm_that_appears_late(monkeypatch, fake):
