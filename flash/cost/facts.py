@@ -58,8 +58,8 @@ _TRAIN_TFLOPS_CAP: dict[str, float] = {
     "B200": 550.0,
     # measured realized training throughput from live metered calibration runs: A100 SXM ran
     # ~0.68x its spec-peak estimate for BOTH sft (0.69) and grpo (0.67) on the same workloads
-    # (docs/billing-calibration.md). L40S is deliberately not capped: it measured slow for sft but
-    # fast for grpo, which one throughput number cannot represent.
+    # (docs/billing-calibration.md). L40S is not capped here: it measured slow for sft but fast for
+    # grpo, so its sft cap lives in _SFT_TRAIN_TFLOPS_CAP.
     "A100 SXM": 162.0,
     "A100 SXM 40GB": 162.0,
 }
@@ -74,6 +74,22 @@ def effective_train_tflops(name: str) -> float:
     peak = gpu_tflops(name)
     cap = _TRAIN_TFLOPS_CAP.get(name)
     return min(peak, cap) if cap is not None else peak
+
+
+# realized SFT throughput where it falls well short of the class's general training figure. L40S:
+# measured 2026-12-03 on identical Qwen3.5 LoRA SFT jobs (docs/perf-ab-20261203): 9B 11.72 s/step vs
+# 4.13-4.34 s on H100 (2.77x), 4B 7.85 s vs 2.39-2.79 s (3.0x), i.e. ~170 effective vs H100's 500.
+# grpo keeps the general figure (it measured fast there; see GRPO_CARD_STEP_SCALE).
+_SFT_TRAIN_TFLOPS_CAP: dict[str, float] = {
+    "L40S": 170.0,
+}
+
+
+def effective_sft_tflops(name: str) -> float:
+    """Realized bf16 SFT throughput: ``effective_train_tflops`` with SFT-specific measured caps."""
+    general = effective_train_tflops(name)
+    cap = _SFT_TRAIN_TFLOPS_CAP.get(name)
+    return min(general, cap) if cap is not None else general
 
 
 def gpu_vram_gb(name: str) -> int:

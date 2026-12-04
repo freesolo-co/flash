@@ -11,6 +11,7 @@ from flash.cost.facts import (
     _catalog_model_info,
     active_params_b,
     download_weight_gb,
+    effective_sft_tflops,
     effective_train_tflops,
     gpu_vram_gb,
     has_nvlink,
@@ -372,8 +373,9 @@ def step_seconds_split(config: RunConfig, gpu: str) -> tuple[float, float]:
     update_mfu = MFU_TRAIN_MOE if moe else MFU_TRAIN
 
     if not n.is_grpo:
+        sft_peak = effective_sft_tflops(gpu) * 1e12
         flops = SFT_FLOPS_PER_TOKEN_PER_PARAM * params * (n.batch_size * n.seq_len)
-        return flops / (peak * sft_mfu), overhead
+        return flops / (sft_peak * sft_mfu), overhead
 
     # grpo step = rollout (g completions/prompt) + policy/reference update. reward-function
     # latency is deliberately absent: all floor-calibration arms measured timing_s/reward=0.
@@ -432,7 +434,7 @@ def sft_seconds_for_tokens(config: RunConfig, gpu: str, train_tokens: float) -> 
         else active_params_b(n.model_id, n.model_revision)
     ) * 1e9
     mfu = MFU_SFT_TRAIN_MOE if moe else MFU_SFT_TRAIN
-    peak = effective_train_tflops(gpu) * 1e12
+    peak = effective_sft_tflops(gpu) * 1e12
     flops = SFT_FLOPS_PER_TOKEN_PER_PARAM * params * train_tokens
     examples = max(1, int(n.steps)) * max(1, int(n.batch_size or 1))
     mean_example_tokens = float(train_tokens) / examples
