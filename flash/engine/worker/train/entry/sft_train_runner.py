@@ -24,6 +24,7 @@ from flash.adapters.fused_experts import lora_target_parameters
 from flash.adapters.targets import resolve_lora_targeting
 from flash.core.catalog import get_model
 from flash.engine.plan.steps import sft_data_parallel_cards
+from flash.engine.worker import ab_flags as _ab_flags
 from flash.engine.worker.io.heartbeat import append_step_metrics
 from flash.engine.worker.runtime.state import WorkerContext
 from flash.engine.worker.train.entry import sft_train as _sft_train
@@ -433,6 +434,33 @@ def _prepare_sft_model(
         lora_rank=lora_rank,
         revision=options.model_revision,
     )
+    if gradient_checkpointing and _ab_flags.enabled("sft_gc_ladder"):
+        # A/B sft_gc_ladder: the checkpointing-off test above ran only at the largest micro-batch.
+        # walk the micro-batch down and take the largest one that trains without recompute.
+        candidate = micro_batch // 2
+        while candidate >= 1:
+            if not _sft_train._resolve_sft_gradient_checkpointing(
+                options.model_id,
+                data.realized_max_length,
+                allow_disable=not data.multimodal,
+                card_vram_gb=card_vram_gb,
+                active_params_b=active_params_b,
+                hidden=hidden,
+                num_layers=layers,
+                fused_ce=fused_ce,
+                per_device_bs=candidate,
+                lora_rank=lora_rank,
+                revision=options.model_revision,
+            ):
+                print(
+                    f"[ab-flags] sft_gc_ladder: micro_batch {micro_batch} -> {candidate}, "
+                    "gradient checkpointing off",
+                    flush=True,
+                )
+                micro_batch = candidate
+                gradient_checkpointing = False
+                break
+            candidate //= 2
     reentrant_gradient_checkpointing = bool(
         gradient_checkpointing
         and _sft_train._resolve_sft_reentrant_gradient_checkpointing(options.model_id)
@@ -618,7 +646,11 @@ def _prepare_sft_child(
         "train_batch_size": model.train_batch_size,
         "max_length": data.max_length,
         "micro_batch": micro_batch,
-        "max_token_len_per_gpu": data.realized_max_length * micro_batch,
+        # A/B sft_tok=k: with recompute on, activations per token are small, so a k-times larger
+        # token budget per forward is affordable; 1 (unset) keeps today's budget.
+        "max_token_len_per_gpu": data.realized_max_length
+        * micro_batch
+        * (max(1, int(_ab_flags.number("sft_tok", 1))) if model.gradient_checkpointing else 1),
         "custom_dataset_path": custom_dataset_path,
         "model_path": model_path,
         "lora_rank": model.lora_rank,

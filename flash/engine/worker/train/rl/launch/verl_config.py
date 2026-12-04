@@ -17,6 +17,7 @@ from flash.content.image_descriptors import MAX_IMAGES_PER_CONVERSATION
 from flash.content.multimodal import messages_with_decoded_images
 from flash.content.structured_outputs import reasoning_parser_for
 from flash.content.thinking import messages_for_chat_template
+from flash.engine.worker import ab_flags as _ab
 from flash.engine.worker.runtime.state import WorkerContext
 from flash.engine.worker.train.entry.backend_common import (
     actor_fsdp_strategy_overrides,
@@ -194,6 +195,14 @@ def _algorithm_overrides(cfg: dict) -> list[str]:
         # when calculate_log_probs is true (agent_loop.py:124,501), and ray_trainer.py:1608 gates
         # correction on that key. without it these overrides silently do nothing, including multi-turn.
         "actor_rollout_ref.rollout.calculate_log_probs=True",
+        # A/B rl_bypass_oldlp: one update per rollout (ppo_epochs=1), so reuse the rollout log-probs
+        # as old_log_prob instead of a second actor forward; PPO clip on pi/pi_rollout then carries
+        # the rollout/train mismatch correction in place of token TIS.
+        *(
+            ["algorithm.rollout_correction.bypass_mode=True"]
+            if _ab.enabled("rl_bypass_oldlp")
+            else []
+        ),
     ]
 
 
@@ -288,7 +297,7 @@ def _actor_overrides(cfg: dict) -> list[str]:
         # multiplier. token balancing across the dp ranks is what `use_dynamic_bsz` does, and it
         # also skips verl's strict batch-divisibility validation, so no rank can be starved to zero.
         "actor_rollout_ref.actor.use_dynamic_bsz=true",
-        f"actor_rollout_ref.actor.ppo_max_token_len_per_gpu={cfg['max_token_len_per_gpu']}",
+        f"actor_rollout_ref.actor.ppo_max_token_len_per_gpu={cfg.get('ppo_max_token_len_per_gpu', cfg['max_token_len_per_gpu'])}",
         # ppo_epochs multiplies verl's update loop, so its default of 1 preserves the requested update
         # count and on-policy baseline: verl samples a fresh rollout for every update, with no reuse.
         f"actor_rollout_ref.actor.ppo_epochs={cfg['ppo_epochs']}",
@@ -362,7 +371,7 @@ def _rollout_overrides(cfg: dict) -> list[str]:
         # the engine asserts actor.use_dynamic_bsz == rollout.log_prob_use_dynamic_bsz, so the
         # log-prob pass switches to token budgeting with the actor, never independently.
         "actor_rollout_ref.rollout.log_prob_use_dynamic_bsz=true",
-        f"actor_rollout_ref.rollout.log_prob_max_token_len_per_gpu={cfg['max_token_len_per_gpu']}",
+        f"actor_rollout_ref.rollout.log_prob_max_token_len_per_gpu={cfg.get('log_prob_max_token_len_per_gpu', cfg['max_token_len_per_gpu'])}",
     ]
 
 
@@ -568,7 +577,13 @@ def resolve_gpu_mem_util(
             # the backward. crediting an offload that never happens would size the pool against a
             # peak the run does not have.
             sleep_mode=not sleep_unsupported,
-            num_generations=int(inp["group_size"]),
+            # A/B rl_kv_full: size the pool for every sequence of the step (prompts x group), not one
+            # group; util_cap above still bounds it.
+            num_generations=(
+                int(inp["group_size"]) * int(inp["prompts_per_step"])
+                if _ab.enabled("rl_kv_full")
+                else int(inp["group_size"])
+            ),
             active_params_b=float(getattr(info, "active_params_b", 0.0) or 0.0) or None,
             fp8_kv=fp8_kv,
             model_info=info,
@@ -644,6 +659,12 @@ def _build_verl_training_cfg(
         # longest sequence the engine will ever produce, and verl would fail to place it in any
         # micro-batch. this is the same sequence_length-derived budget sft use.
         "max_token_len_per_gpu": engine_len,
+        # A/B (FLASH_AB_FLAGS rl_tok / rl_lp_tok): token budget multipliers for the update and the
+        # no-grad log-prob pass. 1 (unset) keeps the one-sequence floor above.
+        "ppo_max_token_len_per_gpu": int(engine_len * max(1.0, _ab.number("rl_tok", 1.0))),
+        "log_prob_max_token_len_per_gpu": int(
+            engine_len * max(1.0, _ab.number("rl_lp_tok", _ab.number("rl_tok", 1.0)))
+        ),
         "max_prompt_len": inp["max_prompt_len"],
         "max_completion": inp["max_completion"],
         "max_response_len": inp["max_response_len"],

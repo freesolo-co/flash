@@ -237,6 +237,12 @@ def _build_verl_child_env(*, wandb_enabled: bool, context: WorkerContext) -> dic
     # wandb logging is the sole secret exception, and only when the existing logger gate enables it.
     for name in applied_secret_names:
         child.pop(name, None)
+    # A/B experiment toggles are delivered as a declared runtime secret but carry nothing sensitive;
+    # the verl child (trainer, rollout) reads them, so pass them through after the secret scrub.
+    from flash.engine.worker.ab_flags import ENV_KEY as _AB_ENV_KEY
+
+    if os.environ.get(_AB_ENV_KEY):
+        child[_AB_ENV_KEY] = os.environ[_AB_ENV_KEY]
     if wandb_enabled and "WANDB_API_KEY" in os.environ:
         child["WANDB_API_KEY"] = os.environ["WANDB_API_KEY"]
     from pathlib import Path

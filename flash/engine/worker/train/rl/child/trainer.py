@@ -26,6 +26,41 @@ def require_trainable_responses(batch):
         )
 
 
+def drop_zero_signal_groups(batch, metrics):
+    """A/B rl_skip_zero_var: drop rows whose GRPO group got one identical reward.
+
+    Their advantage is exactly 0 under group-mean centering, so they add no gradient but still pay the
+    old-log-prob, ref and update passes. Runs before those passes. Keeps the batch whole when every
+    group is degenerate (the zero-signal abort guard handles that case). The seq-mean loss divides by
+    the surviving count, so per-step gradient scale rises by 1/kept; AdamW largely normalizes it.
+    """
+    fields = tq.kv_batch_get(
+        keys=batch.keys, partition_id=batch.partition_id, select_fields=["uid", "rm_scores"]
+    )
+    scores = fields["rm_scores"]
+    scores = scores.to_padded_tensor(0) if scores.is_nested else scores
+    rewards = scores.float().sum(dim=-1).tolist()
+    uids = list(fields["uid"])
+    by_uid: dict = {}
+    for uid, reward in zip(uids, rewards, strict=True):
+        by_uid.setdefault(uid, []).append(reward)
+    live = {uid for uid, rs in by_uid.items() if max(rs) - min(rs) > 1e-6}
+    keep = [i for i, uid in enumerate(uids) if uid in live]
+    metrics["ab/zero_signal_dropped_frac"] = 1.0 - len(keep) / max(1, len(uids))
+    if not keep or len(keep) == len(uids):
+        return batch
+    keep_set = set(keep)
+    dropped = [k for i, k in enumerate(batch.keys) if i not in keep_set]
+    print(
+        f"[ab-flags] rl_skip_zero_var: kept {len(keep)}/{len(uids)} rows "
+        f"({len(live)}/{len(by_uid)} groups)",
+        flush=True,
+    )
+    # verl clears only the keys of the batch a step returns; free the dropped rows here.
+    tq.kv_clear(keys=dropped, partition_id=batch.partition_id)
+    return batch.select_keys([batch.keys[i] for i in keep])
+
+
 class FlashGrpoTrainer(FlashSyncTrainer):
     def get_llm_client(self):
         from flash.engine.worker.train.rl.child.transport import RolloutContractTransport
@@ -44,6 +79,10 @@ class FlashGrpoTrainer(FlashSyncTrainer):
             optimizer_step=self.global_steps,
             accepted=self._accepted_rollouts,
         )
+        from flash.engine.worker import ab_flags
+
+        if ab_flags.enabled("rl_skip_zero_var"):
+            batch = drop_zero_signal_groups(batch, metrics)
         return super()._balance_batch(batch, metrics, **kwargs)
 
     def _compute_advantage(self, batch, metrics):
