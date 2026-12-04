@@ -282,8 +282,11 @@ def run(*, context):
                 output["checkpoint_ref"] = save()
                 if clock is not None:
                     clock.saved()
+            # forced so the console's metric chart tracks training instead of the 900s step
+            # throttle; the wrapper's force floor caps this at one commit per minute per new step.
             heartbeat(
                 "custom_step",
+                force=True,
                 step=current.step,
                 total_steps=current.max_steps,
                 metrics=output.get("metrics", {}),
