@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import replace
 from typing import NoReturn
 
@@ -994,7 +995,13 @@ def allocate(
     return _cheapest_allocation(
         candidates,
         need=need,
-        cost_per_step=None if provider == "spot" else cost_per_step,
+        # A/B (control plane FLASH_AB_SPOT_STEP_COST=1): rank Spot on dollars per step like every
+        # other provider instead of $/hr, which picks a cheap-hour but slow class.
+        cost_per_step=(
+            None
+            if provider == "spot" and os.environ.get("FLASH_AB_SPOT_STEP_COST") != "1"
+            else cost_per_step
+        ),
         provider_rank=provider_rank,
         preferred_width=preferred_width,
     )

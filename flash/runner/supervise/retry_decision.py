@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, replace
 
 from flash.core.checkpoint_policy import is_spot_spec
@@ -417,6 +418,25 @@ def transition_failure(
             observation,
             attempt,
         )
+    if (
+        failure == "stalled"
+        and chosen is not None
+        and os.environ.get("FLASH_AB_STALL_SAME_SHAPE") == "1"
+    ):
+        # A/B: a stall (worker went silent) says nothing about memory, so retry on the SAME shape
+        # and cap stall retries; climbing to strictly larger GPUs only re-runs a deterministic hang
+        # on pricier hardware.
+        cap = int(os.environ.get("FLASH_AB_STALL_RETRY_CAP", "1") or "1")
+        if state.infra_used >= min(cap, state.infra_retries):
+            plan = RetryPlan(False, f"not retrying: stall retry cap ({cap}) reached")
+        else:
+            state = replace(state, infra_used=state.infra_used + 1, cache_retry_shape=None)
+            plan = RetryPlan(
+                True,
+                f"retrying stall on the same {chosen.gpu} @ {chosen.provider} (resume from last checkpoint)",
+                state.infra_used,
+            )
+        return _finish(state, plan, observation, attempt)
     if failure not in CANDIDATE_RETRY_FAILURES:
         return _finish(state, RetryPlan(False, "not retrying"), observation, attempt)
     if chosen is None:
