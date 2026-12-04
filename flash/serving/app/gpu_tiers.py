@@ -39,3 +39,14 @@ def scaledown_window_for(gpu: str) -> int:
             f"Unsupported serving GPU tier {gpu!r}; supported tiers: {supported}. "
             "Add the tier to SCALEDOWN_WINDOW_SECONDS_BY_GPU with its measured cold-boot window."
         ) from None
+
+
+def engine_scaledown_window(provider: str, gpu: str | list[str]) -> int:
+    """Idle seconds before an engine class's containers scale down.
+
+    A Modal GPU engine (``provider == "modal"``) keeps its first GPU tier's cold-boot window. Every
+    other engine is a CPU proxy for a Lambda VM, which releases after LAMBDA_PROXY_SCALEDOWN_SECONDS.
+    """
+    if provider != "modal":
+        return LAMBDA_PROXY_SCALEDOWN_SECONDS
+    return scaledown_window_for(gpu[0] if isinstance(gpu, list) else gpu)

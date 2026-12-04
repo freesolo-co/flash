@@ -86,19 +86,26 @@ async def _acquire(lane, waiting):
         waiting[0] -= 1
 
 
+def _admission_lanes(max_num_seqs, canary_lane):
+    """``(user_capacity, user_slots, canary_slots)`` for a worker's ``max_num_seqs`` sequences.
+
+    A reserved worker holds one engine sequence back for the watchdog's liveness canary, so a
+    worker saturated by long, healthy generations still answers it promptly and only a hung
+    engine fails the probe. On-demand pool workers are never probed (only the reserved watchdog
+    sends canaries), so they admit user traffic on every engine sequence, canaries included.
+    """
+    user_capacity = max(1, max_num_seqs - 1) if canary_lane else max_num_seqs
+    slots = asyncio.Semaphore(user_capacity)
+    return user_capacity, slots, asyncio.Semaphore(1) if canary_lane else slots
+
+
 def create_app(engine, token, *, canary_lane=None):
     if not token:
         raise ValueError("worker bearer token is required")
     if canary_lane is None:
         canary_lane = os.environ.get(CANARY_LANE_ENV) == "1"
     max_num_seqs = int(engine_overrides_for(engine.base_model).get("max_num_seqs", 64))
-    # A reserved worker holds one engine sequence back for the watchdog's liveness canary, so a
-    # worker saturated by long, healthy generations still answers it promptly and only a hung
-    # engine fails the probe. On-demand pool workers are never probed (only the reserved
-    # watchdog sends canaries), so they admit user traffic on every engine sequence.
-    user_capacity = max(1, max_num_seqs - 1) if canary_lane else max_num_seqs
-    slots = asyncio.Semaphore(user_capacity)
-    canary_slots = asyncio.Semaphore(1) if canary_lane else slots
+    user_capacity, slots, canary_slots = _admission_lanes(max_num_seqs, canary_lane)
     active = set()
     waiting = [0]  # generations queued for an admission slot
     leases = GenerationLeases(2 * max_num_seqs)
