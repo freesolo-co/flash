@@ -21,6 +21,7 @@ from flash.cost.analytical import (
 )
 from flash.cost.facts import active_params_b, total_params_b
 from flash.cost.types import RunConfig
+from flash.engine.plan.recipe import RECIPE
 
 # `total_usd` is the quote's CAP: what the affordability precheck authorizes, priced at the worst
 # case (every grpo completion at max_completion_tokens, a pessimistic first update) and unchanged.
@@ -39,6 +40,11 @@ SFT_EXPECTED_STEP_FLOOR_SECONDS = 0.49
 # moe sft realizes ~0.5 of the cap's total-param compute term (35B-A3B H200: 0.50 at ~23k tokens per
 # step, where the token budget stays at 1, and 0.53 at ~2k tokens per step with it at 4).
 SFT_MOE_EXPECTED_COMPUTE_SCALE = 0.52
+# ...but a sparse MoE sft step has a per-row floor the token term does not see: with checkpointing on
+# and no packing every micro-batch is a full fused-expert forward and backward whatever its length,
+# and only the first micro-batch of 4 rows overlaps the token term. 35B-A3B H200, expected/metered:
+# 32-row steps on 38-token rows (prod 2026-12-04) 0.41 -> 0.95; 8-row steps 1.01; ~23k-token steps 1.03.
+SFT_MOE_EXPECTED_STEP_S_PER_ROW = 0.24
 # grpo step = base + per active B + per completion + a share of the capped step's token work
 # (decode + update, the cap's per-completion floor excluded). reusing rollout log-probs removed
 # most of that floor, so one fraction of the capped step could not fit 16-512 completions. the
@@ -125,6 +131,10 @@ def expected_train_seconds(
         compute = config.steps * sharded_step_seconds(config, gpu, gpu_count, provider)
     if _is_moe(config.model_id):
         compute *= SFT_MOE_EXPECTED_COMPUTE_SCALE
+        rows = config.batch_size if config.batch_size is not None else RECIPE.sft.effective_batch
+        compute = max(
+            compute, SFT_MOE_EXPECTED_STEP_S_PER_ROW * max(0, rows - 4) * max(0, config.steps)
+        )
     return (
         SFT_EXPECTED_FIRST_UPDATE_S
         + compute
