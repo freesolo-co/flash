@@ -1763,7 +1763,7 @@ def test_router_channel_faults_fail_closed_cancel_once_and_never_respawn(
         ValueError("Unknown adapter id: adapter-1"),
         ValueError("checkpoint mismatch: expected immutable revision"),
         RuntimeError("remote infrastructure failure"),
-        # reserved_retry retries a stream on another slot only on this kind
+        # a worker that could not be reached before any output
         WorkerError("Lambda worker connection failed", connect_failed=True),
     ],
 )

@@ -644,7 +644,5 @@ def test_runner_reads_its_environment_settings_once_at_start(monkeypatch):
     assert not runner.inflight.acquire(blocking=False)
 
 
-def test_inflight_default_is_48_per_reserved_9b_base_worker():
-    from flash.serving.lambda_cloud import reserved
-
-    assert score_batches.DEFAULT_MAX_INFLIGHT == 48 * reserved.SLOT_COUNT
+def test_inflight_default_is_240():
+    assert score_batches.DEFAULT_MAX_INFLIGHT == 240

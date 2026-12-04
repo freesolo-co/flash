@@ -35,7 +35,7 @@ class WorkerError(RuntimeError):
 
     ``connect_failed``: no connection to the worker could be opened (refused, reset or a TLS
     failure during the handshake, or the connect timed out), so the request was never sent.
-    ``retryable``: the request may run again on another worker (``reserved_retry``): it was never
+    ``retryable``: the request is safe to run again on another worker: it was never
     sent, or the worker failed it (HTTP 5xx other than 504, its engine failed, or the connection
     broke) before producing any output. Never set for timeouts, 4xx or after a streamed event.
     """

@@ -202,7 +202,7 @@ The shipping settings are:
 
 | Model | Preferred backend | Main minimum | Dev minimum | Maximum |
 | --- | --- | ---: | ---: | ---: |
-| Qwen3.5-9B-Base | Lambda H100 (main: reserved H100 fleet, see `docs/reserved-h100-serving.md`) | 0 | 0 | 4 |
+| Qwen3.5-9B-Base | Lambda H100, Modal fallback | 0 | 0 | 4 |
 | Other Qwen models | Lambda H100-class, Modal fallback | 0 | 0 | 2 |
 | DeepSeek | Modal four-B200 group | 0 | 0 | 4 main / 1 dev |
 

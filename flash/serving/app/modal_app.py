@@ -136,8 +136,8 @@ ROUTER_BUFFER_CONTAINERS = 1
 # Qwen engines use their own qualified max_num_seqs, not this router capacity.
 MAX_INPUTS = 64
 TARGET_INPUTS = max(1, MAX_INPUTS * 3 // 4)
-# The router is async I/O: production peaks used ~0.24 cores across ~10 routers while each
-# reserved 2. Admit more streams per router so load does not fan out into idle reservations.
+# The router is async I/O: production peaks used ~0.24 cores across ~10 routers. Admit more
+# streams per router so load does not fan out into idle reservations.
 ROUTER_MAX_INPUTS = 128
 ROUTER_TARGET_INPUTS = max(1, ROUTER_MAX_INPUTS * 3 // 4)
 # Modal bills the larger of request and use; requests below are soft, so bursts still run.
@@ -178,10 +178,6 @@ _RUNTIME_SECRET_NAMES = (
     "FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY",
     # router stale-if-error window for authorization (authorization_stale.py).
     "FLASH_SERVING_AUTH_STALE_IF_ERROR_SECONDS",
-    # reserved H100 routing load bound (reserved_routing.py, validated at import).
-    "FLASH_RESERVED_LOAD_EPSILON",
-    "FLASH_RESERVED_LOAD_FLOOR",
-    "FLASH_RESERVED_RETRY_ON_FAILURE",  # retry once on another slot (reserved_retry.py)
 )
 
 
@@ -208,12 +204,6 @@ runtime_secrets = [runtime_secret] if runtime_secret is not None else []
 
 engine_secret = _engine_secret()
 engine_secrets = [engine_secret] if engine_secret is not None else []
-
-# Reserved serving is decided once here and baked into every image (see reserved.active).
-from flash.serving.lambda_cloud import reserved, reserved_acquire, reserved_watchdog  # noqa: E402
-from flash.serving.lambda_cloud import reserved_retry as retry  # noqa: E402
-
-_reserved_env = reserved.baked_env(MODAL_ENVIRONMENT)
 
 image = (
     # cuda 13, not 12.8: `serve-runtime` below pins vllm 0.23.0, which requires torch 2.11.0, whose
@@ -295,8 +285,6 @@ image = (
             # leaves moe_backend unset/auto and lets vLLM select a working FP8-MoE backend; this
             # MoE-only env keeps the image away from the DeepGEMM path that previously crash-looped.
             "VLLM_MOE_USE_DEEP_GEMM": "0",
-            # This deploy's reserved-serving decision, for the router's routing and health.
-            **_reserved_env,
         }
     )
     # Ship the package under its REAL import path. This used to be
@@ -327,7 +315,6 @@ lambda_controller_image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("openssl")
     .pip_install("httpx>=0.27", "modal==1.6.2")
-    .env(_reserved_env)
     .add_local_python_source("flash")
 )
 lambda_proxy_secrets = [
@@ -373,16 +360,12 @@ def _build_engine(
     target_inputs: int,
     provider: str = "lambda",
     max_capacity: int = 2,
-    reserved_slot: int = 0,
 ) -> Any:
     """Register a Modal GPU engine or Lambda CPU proxy under a stable model name.
 
     Set the class identity before decorators so Modal can re-import it remotely.
     """
-    implementation = {
-        "modal": HostedModalEngine,
-        "reserved": reserved.ReservedLambdaEngineProxy,
-    }.get(provider, LambdaEngineProxy)
+    implementation = HostedModalEngine if provider == "modal" else LambdaEngineProxy
 
     class _Engine(implementation):
         base_model: str = modal.parameter()
@@ -457,7 +440,6 @@ def _build_engine(
 
     # Lambda reports actual hardware remotely; Modal is pinned by its decorator.
     _Engine.pinned_gpu = gpu if provider == "modal" else None
-    _Engine.reserved_slot = reserved_slot
     # Modal must see the final module-level identity before decoration.
     _Engine.__name__ = class_name
     _Engine.__qualname__ = class_name
@@ -477,11 +459,7 @@ def _build_engine(
             "cpu": PROXY_CPU,
             "memory": 2048,
             "nonpreemptible": True,  # Modal supports this only for CPU workloads.
-            "secrets": (
-                [modal.Secret.from_name(reserved.SECRET_NAME)]
-                if provider == "reserved"
-                else lambda_proxy_secrets
-            ),
+            "secrets": lambda_proxy_secrets,
         }
     )
     engine = app.cls(
@@ -510,43 +488,10 @@ def _configured_engine(model, provider, suffix=""):
     )
 
 
-# In main, once its workers secret exists, 9B Base is served only by reserved H100 slots. A model
-# with preferred slots (reserved.PREFERRED_MODELS; none since 2026-11-29) keeps these on-demand
-# engines for whenever none of its slots is healthy; every other model uses only them.
-ENGINE_BY_MODEL: dict[str, Any] = {
-    bm: _configured_engine(bm, "lambda")
-    for bm in base_models()
-    if not reserved.enabled(bm, MODAL_ENVIRONMENT)
-}
+ENGINE_BY_MODEL: dict[str, Any] = {bm: _configured_engine(bm, "lambda") for bm in base_models()}
 MODAL_FALLBACK_BY_MODEL: dict[str, Any] = {
-    bm: _configured_engine(bm, "modal", "_ModalGPU")
-    for bm in base_models()
-    if not reserved.enabled(bm, MODAL_ENVIRONMENT)
+    bm: _configured_engine(bm, "modal", "_ModalGPU") for bm in base_models()
 }
-# Indexed by slot - 1; each slot's proxy carries its own model's name and concurrency.
-RESERVED_ENGINES = (
-    tuple(
-        _build_engine(
-            "H100",
-            model_engine_name(model) + f"_ReservedH100{slot}",
-            *_engine_concurrency(model),
-            provider="reserved",
-            max_capacity=1,
-            reserved_slot=slot,
-        )
-        for slot, model in reserved.SLOT_MODELS.items()
-    )
-    if reserved.active(MODAL_ENVIRONMENT)
-    else ()
-)
-if RESERVED_ENGINES:
-    reserved_watchdog.register_watchdog(app, lambda_controller_image, __name__)
-_acq = (app, lambda_controller_image, lambda_proxy_secrets, MODAL_ENVIRONMENT, __name__)
-reserved_acquire.register_acquire(*_acq)
-
-
-def _reserved(model: str) -> bool:
-    return bool(RESERVED_ENGINES) and reserved.enabled(model, MODAL_ENVIRONMENT)
 
 
 def _engine_cls_for(base_model: str) -> Any:
@@ -565,27 +510,15 @@ class _ModalEnginePool:
         from flash.serving.app.provider_selection import bind_lambda_control
 
         self._fleet, self._provider_selection = bind_lambda_control()
-        # Watchdog-quarantined reserved workers are skipped for routing and registration.
-        self._reserved_health = reserved_watchdog.HealthView.for_engines(RESERVED_ENGINES)
 
-    async def _each_reserved(self, model, label, call, *, record=None):
-        slots = await self._reserved_health.home(model, record)  # record: its home slots only
-        await reserved_watchdog.each_slot(RESERVED_ENGINES, model, slots, label, call)
-
-    async def _engine_for(self, model, record=None, *, slots=True):
-        return (await self._routed(model, record, slots=slots))[0]
-
-    async def _routed(self, model, record=None, *, slots=True, avoid=None):
-        """(engine, reserved slot or None, never ``avoid``'s); counts in flight on that slot."""
-        health = self._reserved_health if slots else None  # slots=False: the on-demand pool
-        if health and (slot := await health.route(model, record, avoid)):
-            return RESERVED_ENGINES[slot - 1](base_model=model), slot
+    async def _engine_for(self, model):
+        """The model's Modal fallback while the provider choice says so, else its Lambda pool."""
         if (
             model in MODAL_FALLBACK_BY_MODEL
             and await self._provider_selection.choose(model) == "modal"
         ):
-            return MODAL_FALLBACK_BY_MODEL[model](base_model=model), None
-        return _engine_cls_for(model)(base_model=model), None
+            return MODAL_FALLBACK_BY_MODEL[model](base_model=model)
+        return _engine_cls_for(model)(base_model=model)
 
     async def start(self):
         await self._fleet.activate.remote.aio(os.environ["FREESOLO_DEPLOYMENT_SHA"])
@@ -621,11 +554,8 @@ class _ModalEnginePool:
         if not generation_id:
             raise RuntimeError("generation id is required before modal dispatch")
         args = (internal_generation_payload(payload), self._record_payload(record))
-
-        def run(engine):  # retried once on another slot if the worker failed before any output
-            return engine.generate.remote.aio(*args, expected_checkpoint, generation_id)
-
-        return await retry.call(self._reserved_health, self._routed, base_model, record, run)
+        engine = await self._engine_for(base_model)
+        return await engine.generate.remote.aio(*args, expected_checkpoint, generation_id)
 
     async def stream_generate(
         self,
@@ -656,7 +586,7 @@ class _ModalEnginePool:
 
         deadline = time.time() + ROUTER_TIMEOUT_SECONDS
 
-        def channel(engine):  # a fresh channel per attempt (retried only before any event)
+        def channel(engine):
             return CancellableStreamChannel(
                 spawn_method=engine.stream_generate_call,
                 payload_dict=internal_generation_payload(payload),
@@ -667,7 +597,7 @@ class _ModalEnginePool:
                 invocation_nonce=uuid.uuid4().hex,
             )
 
-        stream = retry.stream(self._reserved_health, self._routed, base_model, record, channel)
+        stream = channel(await self._engine_for(base_model))
         try:
             async for event in stream:
                 yield event
@@ -678,15 +608,8 @@ class _ModalEnginePool:
         payload = self._record_payload(record)
         generation = getattr(record, "deployment_generation", None)
 
-        def call(engine):
-            return engine.register.remote.aio(payload, generation)
-
-        if _reserved(base_model):
-            await self._each_reserved(base_model, "register", call, record=record)
-        elif not await reserved_watchdog.register_preferred(  # preferred: healthy home slots
-            self._reserved_health, RESERVED_ENGINES, base_model, record, call
-        ):
-            await call(await self._engine_for(base_model, slots=False))
+        engine = await self._engine_for(base_model)
+        await engine.register.remote.aio(payload, generation)
 
     async def unregister(
         self,
@@ -698,12 +621,6 @@ class _ModalEnginePool:
         def evict(engine):
             return engine.unregister.remote.aio(org_id, model_id, expected_generation)
 
-        if _reserved(base_model):
-            await self._each_reserved(base_model, "unregister", evict)
-            return
-        await reserved_watchdog.unregister_preferred(  # a preferred model's slot copies too
-            self._reserved_health, RESERVED_ENGINES, base_model, evict
-        )
         if base_model in MODAL_FALLBACK_BY_MODEL:
             from flash.serving.app.provider_selection import unregister_active
 
@@ -982,9 +899,9 @@ def start_all(base_model: str | None = None) -> None:
     failures: list[str] = []
     models = [base_model] if base_model else list(base_models())
     for bm in models:
-        for name in reserved_watchdog.warm_names(bm, MODAL_ENVIRONMENT, model_engine_name(bm)):
-            instance = modal.Cls.from_name(APP_NAME, name)(base_model=bm)
-            started[name] = instance.health.spawn()
+        name = model_engine_name(bm)
+        instance = modal.Cls.from_name(APP_NAME, name)(base_model=bm)
+        started[name] = instance.health.spawn()
     for bm, handle in started.items():
         try:
             print(f"started {bm}: {handle.get(timeout=1800)}", flush=True)
