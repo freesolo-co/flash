@@ -9,69 +9,93 @@ from __future__ import annotations
 from flash.cost.analytical import (
     GRPO_CARD_STEP_SCALE,
     MOE_STEP_OVERHEAD_S,
-    STEP_FLOOR_BASE_SECONDS,
-    STEP_FLOOR_CARD_OFFSET_SECONDS,
+    STEP_FLOOR_SHARDED_FRACTION,
     _is_moe,
     compile_seconds,
-    first_update_seconds,
     method_card_speedup,
     required_save_overhead_seconds,
     sft_image_seconds,
     sft_seconds_for_tokens,
     sharded_step_seconds,
+    step_floor_seconds,
 )
+from flash.cost.facts import active_params_b, total_params_b
 from flash.cost.types import RunConfig
 
-# `total_usd` is the quote's CAP: the amount the affordability precheck authorizes against a
-# balance, and the bound the legacy quote-share and custom-session pricing scale. It deliberately
-# prices the worst case -- every grpo completion running to max_completion_tokens, a pessimistic
-# first update -- and is left exactly as it was. The EXPECTED charge reuses the same model with
-# those two pessimisms replaced by measured values. It is display-only: nothing authorizes, holds
-# or bills on it, and it is clamped to the cap so it can never read above the authorized amount.
+# `total_usd` is the quote's CAP: what the affordability precheck authorizes, priced at the worst
+# case (every grpo completion at max_completion_tokens, a pessimistic first update) and unchanged.
+# The EXPECTED charge is the same model with those pessimisms replaced by measured values. It is
+# display-only (nothing authorizes, holds or bills on it) and clamped to the cap.
 #
-# Fitted to the metered window (first optimizer update -> trainer exit) of the 2026-12-03 perf A/B
-# (branch ab/perf-experiments-20261203, docs/perf-ab-20261203; baseline arms only): Qwen3.5-4B/9B,
-# Qwen3.8-27B and Qwen3.6-35B-A3B on 1x H100/H200/B200/L40S. See docs/billing-calibration.md, "Expected charge vs cap".
-#
-# sft one-time work inside the meter: the measured `first_update` phase minus one steady step was
-# 76-94 s across 4B, 9B and 35B-A3B on H100, H200 and L40S, with no model-size trend. the cap's
-# 250 s + 5 s/B (295 s for a 9B) over-charges a 40-step 9B run by ~200 s, ~60% of its bill. it
-# also covers the moe compile, which the measured 35B-A3B first update (88-102 s) did not show.
-SFT_EXPECTED_FIRST_UPDATE_S = 85.0
-# sft recurring per-step work the flops term does not see (optimizer step, logging, dataloader,
-# micro-batch launch). 9B/4B steps ran 1.2-1.6 s above the flops term; tiny-token 60-step runs ran
-# ~3 s/step. kept at 1 s because an 800-step 9B production run billed ~2 s/step in total, which
-# bounds it from above; the expected figure is clamped to the cap for long runs either way.
-SFT_EXPECTED_STEP_FLOOR_SECONDS = 1.0
-# moe sft compute is priced on total params at MFU_SFT_TRAIN_MOE for the cap. the measured
-# 35B-A3B H200 steady step (7.7 s at ~23k tokens/step) ran 0.43x that term. UNVERIFIED beyond that
-# one configuration (~800-token rows); refit on longer-context moe runs.
-SFT_MOE_EXPECTED_COMPUTE_SCALE = 0.45
-# grpo: the realized share of the step's generated-token work (rollout decode, old/ref log-prob,
-# policy update, and the per-completion floor, which tracks completion length too). the cap prices
-# every completion at max_completion_tokens; most stop earlier. fitted on 4B/9B/27B at a 384-token
-# cap (512 completions, H100/B200): with 0.62, expected landed at 0.86-1.16x of each baseline arm.
-# it is a fitted fraction, NOT a measured mean completion length -- the control plane cannot run
-# the environment to sample one -- so a task whose answers are far shorter than the cap still
-# quotes high (a short-answer 9B run measured 64 s/step against 388 s capped, ~0.17).
-GRPO_EXPECTED_COMPLETION_FRACTION = 0.62
+# Fitted to metered windows (first optimizer update -> trainer exit) of the shipped training code:
+# 2026-12-04 dev-plane runs plus the 2026-12-03 perf A/B arms. Data, fits and per-run ratios:
+# docs/billing-calibration.md, "Expected charge vs cap" and "Expected charge refit 2026-12-04".
+
+# sft one-time work inside the meter: measured first update 60-101 s, no size or provider trend.
+SFT_EXPECTED_FIRST_UPDATE_S = 72.0
+# sft per-step work the flops term does not see (optimizer step, logging, micro-batch launch). the
+# flops term is held at 1.0 (3,400 production runs support it), so 27B sft reads ~0.8-0.9.
+SFT_EXPECTED_STEP_FLOOR_SECONDS = 0.49
+# moe sft realizes ~0.5 of the cap's total-param compute term (35B-A3B H200: 0.50 at ~23k tokens per
+# step, where the token budget stays at 1, and 0.53 at ~2k tokens per step with it at 4).
+SFT_MOE_EXPECTED_COMPUTE_SCALE = 0.52
+# grpo step = base + per active B + per completion + a share of the capped step's token work
+# (decode + update, the cap's per-completion floor excluded). reusing rollout log-probs removed
+# most of that floor, so one fraction of the capped step could not fit 16-512 completions. the
+# share is fitted, not a sampled completion length, so short-answer tasks still read high.
+GRPO_EXPECTED_STEP_BASE_S = 2.88
+GRPO_EXPECTED_STEP_S_PER_ACTIVE_B = 0.223
+GRPO_EXPECTED_STEP_S_PER_COMPLETION = 0.159
+GRPO_EXPECTED_COMPLETION_FRACTION = 0.216
+# grpo one-time work inside the meter: measured first update 83-179 s, growing with active params.
+GRPO_EXPECTED_FIRST_UPDATE_S = 90.0
+GRPO_EXPECTED_FIRST_UPDATE_S_PER_ACTIVE_B = 1.5
+
+
+def _sharded_floor_seconds(
+    config: RunConfig, gpu: str, gpu_count: int, provider: str = ""
+) -> float:
+    """The per-completion floor exactly as ``sharded_step_seconds`` carries it into the cap.
+
+    The cap's step holds the card-scaled floor; only STEP_FLOOR_SHARDED_FRACTION of the unscaled
+    floor is divided by the card speedup, the rest stays whole. Subtracting the single-card floor
+    instead would remove decode/update work on a multi-card shape.
+    """
+    n = config.normalized()
+    floor = step_floor_seconds(gpu, max(0, int(n.batch_size or 0) * int(n.group_size or 0)))
+    unsharded = floor * (1.0 - STEP_FLOOR_SHARDED_FRACTION)
+    speedup = method_card_speedup(config, gpu_count, gpu, provider)
+    return (floor * GRPO_CARD_STEP_SCALE.get(gpu, 1.0) - unsharded) / speedup + unsharded
 
 
 def _expected_rollout_step_seconds(
     config: RunConfig, gpu: str, gpu_count: int, provider: str = ""
 ) -> float:
-    """Typical wall seconds of one grpo step: the capped step with its token work scaled down.
+    """Typical wall seconds of one grpo step. Never above the capped step.
 
-    Only the parts of a step that do not grow with generated tokens -- the per-step base floor with
-    its card offset, and the moe dispatch overhead -- are kept whole. Never above the capped step.
+    A base that grows with active params, a small per-completion term, and a share of the capped
+    step's generated-token work (its decode and update, without the cap's per-completion floor).
     """
     capped = sharded_step_seconds(config, gpu, gpu_count, provider)
-    fixed = max(0.0, STEP_FLOOR_BASE_SECONDS + STEP_FLOOR_CARD_OFFSET_SECONDS.get(gpu, 0.0))
-    fixed *= GRPO_CARD_STEP_SCALE.get(gpu, 1.0)
+    n = config.normalized()
+    completions = max(0, int(n.batch_size or 0) * int(n.group_size or 0))
+    token_work = max(0.0, capped - _sharded_floor_seconds(config, gpu, gpu_count, provider))
+    active_b = active_params_b(config.model_id, config.model_revision)
+    step = (
+        GRPO_EXPECTED_STEP_BASE_S
+        + GRPO_EXPECTED_STEP_S_PER_ACTIVE_B * active_b
+        + GRPO_EXPECTED_STEP_S_PER_COMPLETION * completions
+        + GRPO_EXPECTED_COMPLETION_FRACTION * token_work
+    )
     if _is_moe(config.model_id):
-        fixed += MOE_STEP_OVERHEAD_S
-    fixed = min(fixed, capped)
-    return fixed + GRPO_EXPECTED_COMPLETION_FRACTION * (capped - fixed)
+        step += MOE_STEP_OVERHEAD_S
+    return min(step, capped)
+
+
+def expected_rollout_first_update_seconds(config: RunConfig) -> float:
+    """Typical one-time grpo first update; the whole expected figure is clamped to the cap later."""
+    active_b = active_params_b(config.model_id, config.model_revision)
+    return GRPO_EXPECTED_FIRST_UPDATE_S + GRPO_EXPECTED_FIRST_UPDATE_S_PER_ACTIVE_B * active_b
 
 
 def expected_train_seconds(
@@ -87,7 +111,7 @@ def expected_train_seconds(
     if config.has_rollout:
         step = _expected_rollout_step_seconds(config, gpu, gpu_count, provider)
         return (
-            first_update_seconds(config)
+            expected_rollout_first_update_seconds(config)
             + compile_seconds(config, gpu)
             + config.steps * step
             + required_save_s
@@ -108,6 +132,25 @@ def expected_train_seconds(
         + SFT_EXPECTED_STEP_FLOOR_SECONDS * max(0, config.steps)
         + required_save_s
     )
+
+
+# custom sessions bill measured session time, including the local controller's own work, which no
+# quote can know. this assumes a light controller (one forward_backward + optim_step per step);
+# measured: fixed 99-177 s growing with params, steps 4-6 s up to 9B, ~9 s 27B, ~12 s 35B-A3B.
+CUSTOM_EXPECTED_FIXED_S = 110.0
+CUSTOM_EXPECTED_FIXED_S_PER_B = 1.0
+CUSTOM_EXPECTED_STEP_S = 5.0
+CUSTOM_EXPECTED_STEP_S_PER_B_ABOVE_9B = 0.21
+
+
+def expected_custom_session_seconds(model_id: str, steps: int, revision: str = "") -> float:
+    """Typical custom session seconds for a light per-step controller; callers clamp to the cap."""
+    total_b = total_params_b(model_id, revision)
+    step = CUSTOM_EXPECTED_STEP_S + CUSTOM_EXPECTED_STEP_S_PER_B_ABOVE_9B * max(0.0, total_b - 9.0)
+    if _is_moe(model_id):
+        step += MOE_STEP_OVERHEAD_S
+    fixed = CUSTOM_EXPECTED_FIXED_S + CUSTOM_EXPECTED_FIXED_S_PER_B * total_b
+    return fixed + max(0, int(steps)) * step
 
 
 def expected_hourly_usd(gpu: str, provider: str, hourly: float, *, allocated: bool) -> float:
