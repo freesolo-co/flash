@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import socket
 import urllib.error
 from enum import Enum
@@ -284,16 +285,39 @@ def _charge_run(
     return _post_billing(token=internal_key, path=_COMPLETION_CHARGE_PATH, body=body)
 
 
-def charge_completed_run(*, internal_key: str, status) -> dict:
-    """Charge one run its ``cost_usd`` -- the flash.cost estimate we quoted it at.
+def _completed_charge(status) -> tuple[float, str, str]:
+    """``(total_usd, cost_basis, cost_source)`` for one terminal run.
 
-    ``cost_usd`` is the quote (planned steps) for a completed run, or the estimate at the steps
-    actually run for a run cancelled mid-training (set by deploy.cancel_run). Backend route is
-    idempotent by runId."""
+    ``cost_usd`` holds the realized charge: the metered training time at the rented shapes for a
+    completed run (lifecycle.cleanup), or the metered/estimated cost at the steps actually run for
+    a cancellation (deploy.cancel_run). A completed (``done``/``deployed``) non-custom run bills
+    ``max(submit-time quote, realized)``: the customer pays at least what they were quoted, and a run
+    that overran its quote is not billed below what it actually used. Cancellations and custom
+    sessions bill ``cost_usd`` as-is (the full-run quote would overcharge a partial run)."""
+    realized = float(status.cost_usd or 0.0)
+    spec = status.spec if isinstance(status.spec, dict) else {}
+    quote = getattr(status, "estimated_cost_usd", None)
+    try:
+        quote = float(quote) if quote is not None else None
+    except (TypeError, ValueError):
+        quote = None
+    if status.state not in ("done", "deployed") or spec.get("algorithm") == "custom":
+        return realized, "estimate", "run_status.cost_usd"
+    if quote is not None and math.isfinite(quote) and quote > realized:
+        return quote, "max_quote_realized", "run_status.estimated_cost_usd"
+    return realized, "max_quote_realized", "run_status.cost_usd"
+
+
+def charge_completed_run(*, internal_key: str, status) -> dict:
+    """Charge one terminal run ``max(quote, realized)`` (completed) or its ``cost_usd`` (cancelled).
+
+    See ``_completed_charge``. The amount is a pure function of the persisted status, so a retry
+    recomputes the same charge; the backend route is idempotent by runId."""
+    total_usd, cost_basis, cost_source = _completed_charge(status)
     return _charge_run(
         internal_key=internal_key,
         status=status,
-        total_usd=float(status.cost_usd or 0.0),
-        cost_basis="estimate",
-        cost_source="run_status.cost_usd",
+        total_usd=total_usd,
+        cost_basis=cost_basis,
+        cost_source=cost_source,
     )
