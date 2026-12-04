@@ -388,13 +388,17 @@ def test_packed_image_sft_pays_the_image_term_once_per_micro_batch(batch, steps,
 
 def test_batched_image_sft_quotes_less_training_time_for_the_same_tokens():
     """Same rows and tokens, fewer updates and image micro-batches: a cheaper, never costlier quote."""
-    from flash.cost.analytical import estimate_cost
+    from flash.cost.analytical import (
+        SFT_IMAGE_S_PER_MICRO_BATCH,
+        SFT_STEP_FLOOR_SECONDS,
+        estimate_cost,
+    )
 
     one = _image_run_config(sft_multimodal=True)
     batched = _image_run_config(steps=125, batch_size=8, sft_packed_blocks=125, sft_multimodal=True)
     saved = estimate_cost(one).train_seconds - estimate_cost(batched).train_seconds
     # 750 fewer image micro-batches and 875 fewer per-step floors; the token flops are unchanged.
-    assert saved == pytest.approx(750 * 0.41 + 875 * 0.10)
+    assert saved == pytest.approx(750 * SFT_IMAGE_S_PER_MICRO_BATCH + 875 * SFT_STEP_FLOOR_SECONDS)
 
 
 def test_batched_image_sft_sizes_vram_for_the_executed_micro_batch():
