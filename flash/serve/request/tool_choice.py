@@ -13,7 +13,14 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from flash.serve.request.text_scan import FUNCTION_START, TOOL_CALL_START
+from flash.serve.request.text_scan import (
+    FUNCTION_END,
+    FUNCTION_START,
+    PARAMETER_END,
+    PARAMETER_START,
+    TOOL_CALL_END,
+    TOOL_CALL_START,
+)
 
 ToolChoice = str | dict[str, Any]
 
@@ -91,38 +98,54 @@ def tool_choice_structured_outputs(
     names = forced_tool_names(tools, tool_choice)
     if not names:
         return None
-    alternatives = "|".join(names)
-    opening = rf"\s*{TOOL_CALL_START}\n{FUNCTION_START}({alternatives})>\n"
     if isinstance(tool_choice, Mapping):
-        # a named choice binds EVERY call, not just the first: after the forced opening, any
-        # further `<function=` must name the same function, so a parallel call to another declared
-        # tool cannot be generated (the parsers would otherwise return it as a real call).
-        return {"regex": opening + _only_calls_to(names[0])}
-    return {"regex": opening + r"[\s\S]*"}
+        return {"regex": _named_calls_only(names[0])}
+    alternatives = "|".join(names)
+    return {"regex": rf"\s*{TOOL_CALL_START}\n{FUNCTION_START}({alternatives})>\n[\s\S]*"}
 
 
-def _only_calls_to(name: str) -> str:
-    """Regex for any text in which every `<function=` occurrence is `<function={name}>`.
+def _named_calls_only(name: str) -> str:
+    """Regex for an answer made only of complete calls to ``name``, in the template's grammar.
 
-    The grammar backend has no lookahead, so "anything except `<function=` unless it names
-    `name`" is spelled out as the matching automaton. Outside a `<` text is free. A `<` starts
-    tracking `function=`: a partial match followed by another `<` restarts the tracking (`<` is
-    only the marker's first character), a partial match followed by any other mismatching
-    character returns to free text, and a completed `<function=` must continue with `{name}>`.
-    Every other byte -- including `<` in argument values, as in `a < b` or `</parameter>` --
-    stays allowed, and a trailing partial marker is accepted so the turn may end anywhere.
+    A named choice binds every call, so the answer is spelled out structurally -- one or more
+    ``<tool_call>\\n<function=NAME>\\n`` blocks of ``<parameter=P>\\nVALUE\\n</parameter>\\n``
+    entries closed by ``</function>\\n</tool_call>`` -- instead of scanning the raw text for
+    ``<function=``. That binds the name exactly at the call boundaries the parser splits on, while a
+    parameter value stays free text: a ``write_file`` call whose content quotes
+    ``<function=weather>`` is still generable and parses as one ``write_file`` call. The only text
+    a value cannot contain is the ``\\n</parameter>`` that closes it. Parameter names are left to
+    the parser's declaration check rather than escaped into the pattern.
+    """
+    value = _text_without(f"\n{PARAMETER_END}")
+    parameter = rf"{PARAMETER_START}[^>\n]+>\n{value}\n{PARAMETER_END}\n"
+    call = rf"{TOOL_CALL_START}\n{FUNCTION_START}{name}>\n({parameter})*{FUNCTION_END}\n{TOOL_CALL_END}"
+    return rf"\s*({call}\s*)+"
+
+
+def _text_without(marker: str) -> str:
+    """Regex for any text that does not contain ``marker``, without lookahead.
+
+    The grammar backend has none, so this is the matching automaton spelled out: outside the
+    marker's first character text is free; that character starts tracking the rest, a repeat of it
+    restarts the tracking (it occurs only first in the marker), any other mismatch returns to free
+    text, and completing the marker is the one thing not allowed. A trailing partial match is fine.
     """
 
-    marker = FUNCTION_START[1:]  # "function="; FUNCTION_START begins with the only "<"
-    if FUNCTION_START[0] != "<" or "<" in marker:
-        raise AssertionError("tool-call marker must start with its only '<'")
-    # a proper prefix of the marker (possibly empty), which a further "<" abandons.
+    first, rest = marker[0], marker[1:]
+    if first in rest or not rest:
+        raise AssertionError("marker must be longer than one character and start uniquely")
+
+    def literal(char: str) -> str:
+        if char in "]^\\-[":
+            raise AssertionError(f"unsupported marker character {char!r}")
+        return r"\n" if char == "\n" else char
+
+    head = literal(first)
     prefix = ""
-    for char in reversed(marker[:-1]):
-        prefix = f"({char}{prefix})?"
-    # the character that resolves the match: a mismatch, or the completed marker plus the name.
-    resolve = f"{name}>"
-    for char in reversed(marker):
-        resolve = f"([^<{char}]|{char}{resolve})"
-    restarts = f"({prefix}<)*"
-    return f"([^<]|<{restarts}{resolve})*(<{restarts}{prefix})?"
+    for char in reversed(rest[:-1]):
+        prefix = f"({literal(char)}{prefix})?"
+    resolve = f"[^{head}{literal(rest[-1])}]"
+    for char in reversed(rest[:-1]):
+        resolve = f"([^{head}{literal(char)}]|{literal(char)}{resolve})"
+    restarts = f"({prefix}{head})*"
+    return f"([^{head}]|{head}{restarts}{resolve})*({head}{restarts}{prefix})?"

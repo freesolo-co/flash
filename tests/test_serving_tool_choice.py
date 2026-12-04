@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import re
 from typing import Any
 
@@ -17,6 +18,7 @@ from flash.serve.request.tool_choice import (
     tool_choice_structured_outputs,
 )
 from flash.serve.runtime import GenerationRequest, RuntimeConfigurationError
+from flash.serve.runtime.tool_calls import parse_qwen3_coder_output
 
 NAMED = {"type": "function", "function": {"name": "search-web"}}
 
@@ -129,66 +131,68 @@ def test_forcing_regex_opens_a_declared_call() -> None:
     required = tool_choice_structured_outputs(tools, "required")
     named = tool_choice_structured_outputs(tools, NAMED)
     assert required == {"regex": r"\s*<tool_call>\n<function=(weather|search-web)>\n[\s\S]*"}
-    assert named["regex"].startswith(r"\s*<tool_call>\n<function=(search-web)>\n")
     call = "<tool_call>\n<function=search-web>\n<parameter=query>\nq\n</parameter>\n</function>\n"
     assert re.fullmatch(required["regex"], "\n\n" + call + "</tool_call>")
-    assert re.fullmatch(named["regex"], call + "</tool_call>\n" + call)
-    assert not re.fullmatch(named["regex"], call.replace("search-web", "weather"))
+    assert re.fullmatch(named["regex"], call + "</tool_call>\n" + call + "</tool_call>")
+    assert not re.fullmatch(named["regex"], call.replace("search-web", "weather") + "</tool_call>")
     assert not re.fullmatch(required["regex"], "I will search. " + call)
     # wire dicts, as the hosted envelope carries them, resolve the same names.
     assert tool_choice_structured_outputs(_tools(), "required") == required
 
 
-def _call(name: str, value: str) -> str:
+def _call(name: str, value: str, parameter: str = "query") -> str:
     return (
-        f"<tool_call>\n<function={name}>\n<parameter=query>\n{value}\n</parameter>\n"
+        f"<tool_call>\n<function={name}>\n<parameter={parameter}>\n{value}\n</parameter>\n"
         "</function>\n</tool_call>"
     )
 
 
-def test_named_choice_binds_every_call_not_only_the_first() -> None:
+def test_named_choice_binds_every_call_at_its_boundary() -> None:
     """A named choice must not let a later parallel call reach another declared tool.
 
-    `required` may call any declared tool, any number of times; a named choice may call only the
-    named one -- the opening alone left `[\\s\\S]*` free to add `<function=weather>` after it, and
-    both parsers would have returned that unselected call.
+    `required` may call any declared tool, any number of times; a named choice may only emit
+    whole calls to the named one, so a trailing `<function=weather>` call is ungenerable.
     """
     tools = _parse(tools=_tools()).tools
     named = re.compile(tool_choice_structured_outputs(tools, NAMED)["regex"])
     required = re.compile(tool_choice_structured_outputs(tools, "required")["regex"])
-    chosen, other = _call("search-web", "a"), _call("weather", "b")
+    chosen, other = _call("search-web", "a"), _call("weather", "b", "city")
 
     assert named.fullmatch(chosen)
-    assert named.fullmatch(chosen + "\n" + _call("search-web", "c"))
+    assert named.fullmatch("\n\n" + chosen + "\n" + _call("search-web", "c"))
     assert not named.fullmatch(chosen + "\n" + other)
-    assert not named.fullmatch(chosen + "\n" + other.replace("<tool_call>\n", ""))
+    assert not named.fullmatch(other)
+    assert not named.fullmatch("Sure. " + chosen)
     assert required.fullmatch(chosen + "\n" + other)
-    # `<` stays free in argument values: only a completed `<function=` is bound to the name.
-    assert named.fullmatch(_call("search-web", "a < b </p <functio <function"))
-    assert named.fullmatch(chosen + "\n<")
 
 
-def test_named_choice_regex_matches_its_rule_on_random_text() -> None:
-    """The lookahead-free automaton accepts exactly: every `<function=` is `<function=NAME>`."""
+def test_named_choice_leaves_argument_values_free() -> None:
+    """Only call boundaries are bound: a value may quote tool-call markup, `<`, or a lone `</p`."""
+    tools = _parse(tools=_tools()).tools
+    named = re.compile(tool_choice_structured_outputs(tools, NAMED)["regex"])
+    quoted = "see <function=weather> and <tool_call>\n<function=weather>\n x < y </parameter> z"
+    text = _call("search-web", quoted)
+    assert named.fullmatch(text)
+    calls = parse_qwen3_coder_output(text, tools).calls
+    assert [call.name for call in calls] == ["search-web"]
+    assert json.loads(calls[0].wire()["function"]["arguments"]) == {"query": quoted}
+    # the value's own closer is the one thing it cannot contain.
+    assert not named.fullmatch(_call("search-web", "a\n</parameter> b"))
+
+
+def test_text_without_matches_its_rule_on_random_text() -> None:
+    """The lookahead-free automaton accepts exactly the text that does not contain the marker."""
     import random
 
-    from flash.serve.request.tool_choice import _only_calls_to
+    from flash.serve.request.tool_choice import _text_without
 
-    body = re.compile(_only_calls_to("ab"))
-
-    def rule(text: str) -> bool:
-        at = text.find("<function=")
-        while at != -1:
-            if not text.startswith("ab>", at + len("<function=")):
-                return False
-            at = text.find("<function=", at + 1)
-        return True
-
-    pieces = [*"<functio=ab>x\n", "<function=", "<function=ab>", "<function=b>", "</parameter>"]
+    marker = "\n</parameter>"
+    body = re.compile(_text_without(marker))
+    pieces = [*"\n</parametrx", marker, "</parameter>", "\n</par", "\n\n</parameter"]
     rng = random.Random(0)
     for _ in range(20_000):
-        text = "".join(rng.choice(pieces) for _ in range(rng.randint(0, 14)))
-        assert bool(body.fullmatch(text)) == rule(text), text
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(0, 12)))
+        assert bool(body.fullmatch(text)) == (marker not in text), text
 
 
 def test_normalize_tool_choice_canonicalizes_the_named_form() -> None:
