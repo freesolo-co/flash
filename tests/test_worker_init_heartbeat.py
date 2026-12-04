@@ -912,6 +912,57 @@ def test_per_step_forcing_commits_at_most_once_per_force_floor(worker_context, m
     assert worker_context.heartbeat_state.last_committed_step == 4
 
 
+@pytest.mark.parametrize(
+    "stage", ["checkpoint_uploaded", "checkpoint_deployable", "sft_trained", "done"]
+)
+def test_every_payload_carries_the_step_history(worker_context, monkeypatch, stage):
+    """heartbeat.json keeps only the latest payload, so a checkpoint publication (or any other
+    stage) that omitted the step history would blank the console's metric chart until the next
+    step heartbeat landed. the wrapper fills it from the trainer-mirrored history."""
+    import json
+
+    uploads: list[dict] = []
+
+    def capture(local, *a, context=None, **k):
+        with open(local) as f:
+            uploads.append(json.load(f))
+        return True
+
+    monkeypatch.setattr(worker_hf, "upload_artifact_file", capture)
+    history = [{"step": 1, "loss": 2.0}, {"step": 2, "loss": 1.5}]
+    worker_context.heartbeat_state.metrics_last[:] = history
+    worker_context.heartbeat_state.last_upload = 0.0
+
+    worker_heartbeat.heartbeat(stage, step=2, context=worker_context)
+    assert uploads[-1]["metrics_last"] == history
+    # a copy, not the live list the trainer keeps writing.
+    worker_context.heartbeat_state.metrics_last.append({"step": 3, "loss": 1.0})
+    assert uploads[-1]["metrics_last"] == history
+
+    # an explicit history (a trainer's own, possibly newer) wins over the mirrored one.
+    worker_context.heartbeat_state.last_upload = 0.0
+    own = [{"step": 9, "loss": 0.1}]
+    worker_heartbeat.heartbeat(stage, step=9, metrics_last=own, context=worker_context)
+    assert uploads[-1]["metrics_last"] == own
+
+
+def test_payload_without_history_omits_metrics_last(worker_context, monkeypatch):
+    uploads: list[dict] = []
+
+    def capture(local, *a, context=None, **k):
+        import json
+
+        with open(local) as f:
+            uploads.append(json.load(f))
+        return True
+
+    monkeypatch.setattr(worker_hf, "upload_artifact_file", capture)
+    worker_context.heartbeat_state.metrics_last[:] = []
+    worker_context.heartbeat_state.last_upload = 0.0
+    worker_heartbeat.heartbeat("sft_model_load", context=worker_context)
+    assert "metrics_last" not in uploads[-1]
+
+
 def test_force_commit_via_regular_throttle_arms_the_floor(worker_context, monkeypatch):
     """Regression (heartbeat.py): a force=True heartbeat that commits because the regular
     throttle was ALREADY due (not because the force branch bypassed it) must STILL arm the forced-commit

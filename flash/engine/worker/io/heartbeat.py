@@ -252,6 +252,12 @@ def heartbeat(
     **kw,
 ):
     genuine_progress = not liveness
+    # heartbeat.json (and the console's stored run status) keeps only the latest payload, so a
+    # payload without the step history -- a checkpoint publication, a setup or terminal stage --
+    # would blank the run's metric chart until the next step heartbeat. every trainer mirrors its
+    # history into heartbeat_state.metrics_last (one slice assignment, so this copy is never torn).
+    if "metrics_last" not in kw and context.heartbeat_state.metrics_last:
+        kw["metrics_last"] = list(context.heartbeat_state.metrics_last)
     with context.heartbeat_state.lock:
         if stage == "checkpoint_upload_failed":
             failure = kw.get("checkpoint_failure")
