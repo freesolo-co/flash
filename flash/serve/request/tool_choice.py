@@ -108,15 +108,17 @@ def tool_choice_structured_outputs(
 
     the answer must be one or more complete `<tool_call>` blocks naming a forced function, with any
     leading whitespace (the reasoning parser hands over the text after `</think>`). declared names
-    are `[A-Za-z0-9_-]`, so they join into the alternation verbatim. a value is free text except
-    `</parameter>`: the parser treats any closer followed by the next opener as a boundary, so
-    excluding it keeps the grammar's boundaries and the parser's identical.
+    are `[A-Za-z0-9_-]`, so they join into the alternation verbatim. the parser reads a closer
+    followed (after whitespace) by the next opener as a boundary, so a value may only contain one
+    that is followed by text that cannot open anything (`</parameter> b`), which keeps the grammar's
+    boundaries and the parser's identical.
     """
 
     names = forced_tool_names(tools, tool_choice)
     if not names:
         return None
-    value = _text_without(PARAMETER_END)
+    text = _text_without(PARAMETER_END)
+    value = rf"{text}({PARAMETER_END}\s*[^\s<]{text})*"
     parameter = rf"{PARAMETER_START}[^>\n]+>\n{value}\n{PARAMETER_END}\n"
     call = (
         rf"{TOOL_CALL_START}\n{FUNCTION_START}({'|'.join(names)})>\n({parameter})*"

@@ -129,10 +129,12 @@ def test_only_forced_choices_add_a_constraint() -> None:
         ("<tool_call>\n<function=search-web>\n", False, False),
         ("<tool_call>\n<function=search-web>\nI cannot.", False, False),
         (_call("undeclared", "a"), False, False),
-        # a value may quote tool-call markup, but never a closer (the parser's boundary).
+        # a value may quote markup and inert closers, but not a closer that could be a boundary.
         (_call("search-web", "<tool_call>\n<function=weather> a < b </p"), True, True),
-        (_call("search-web", "a</parameter> b"), False, False),
-        (_call("search-web", "a\n</parameter> b"), False, False),
+        (_call("search-web", "a</parameter> b"), True, True),
+        (_call("search-web", "a\n</parameter>\n\tb"), True, True),
+        (_call("search-web", "a</parameter>\n<parameter=query>\nb"), False, False),
+        (_call("search-web", "a</parameter></function>"), False, False),
     ],
 )
 def test_forcing_grammar_admits_only_complete_calls(text: str, required: bool, named: bool) -> None:
@@ -140,8 +142,8 @@ def test_forcing_grammar_admits_only_complete_calls(text: str, required: bool, n
     assert bool(_regex(NAMED).fullmatch(text)) is named
 
 
-def test_quoted_markup_stays_the_chosen_calls_value() -> None:
-    quoted = "<tool_call>\n<function=weather> a < b </p"
+@pytest.mark.parametrize("quoted", ["<tool_call>\n<function=weather> a < b </p", "a</parameter> b"])
+def test_quoted_markup_stays_the_chosen_calls_value(quoted: str) -> None:
     calls = parse_qwen3_coder_output(_call("search-web", quoted), _parse(tools=TOOLS).tools).calls
     assert [(call.name, json.loads(call.arguments)) for call in calls] == [
         ("search-web", {"query": quoted})
