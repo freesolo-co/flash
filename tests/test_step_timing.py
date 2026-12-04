@@ -66,9 +66,10 @@ def test_overflowing_diagnostic_is_omitted_through_step_ingestion(
             context=worker_context,
         )
 
-    assert len(calls) == 1
-    assert "step_duration_s" not in calls[0][1]
-    assert "projected_remaining_s" not in calls[0][1]
+    assert len(calls) == 3
+    assert all(fields["force"] is True for _, fields in calls)
+    assert all("step_duration_s" not in fields for _, fields in calls)
+    assert all("projected_remaining_s" not in fields for _, fields in calls)
     assert (
         state.step_timing.heartbeat_fields(
             current_step=3,
@@ -164,11 +165,13 @@ def test_first_usable_pace_is_forced_after_first_metrics_commit(
     state.progress["step"] = 3
     _ingest_step_metrics(_line(3, 93.0), inp, state, observability, context=worker_context)
 
-    assert len(calls) == 2
-    assert calls[0][1]["force"] is True
+    # every step is forced (the wrapper's force floor rate-limits the commits); only the first
+    # usable pace asks for the floor bypass.
+    assert len(calls) == 3
+    assert all(fields["force"] is True for _, fields in calls)
     assert "step_duration_s" not in calls[0][1]
-    assert calls[1][1]["force"] is True
     assert calls[1][1]["step_duration_s"] == 92.0
+    assert [fields["first_timing"] for _, fields in calls] == [False, True, False]
     assert calls[1][1]["projected_remaining_s"] == pytest.approx(17296.0)
     assert state.sent_first_metrics is True
     assert state.sent_first_timing is True
@@ -240,7 +243,7 @@ def test_first_timing_bypasses_force_floor_and_retries_with_real_wrapper(
 
 def test_failed_first_timing_commit_retries_on_next_step(worker_context, monkeypatch) -> None:
     calls = []
-    outcomes = iter([True, False, True])
+    outcomes = iter([True, False, True, True])
 
     def heartbeat(stage, context=None, **fields):
         calls.append((stage, fields))
@@ -275,11 +278,12 @@ def test_failed_first_timing_commit_retries_on_next_step(worker_context, monkeyp
     state.progress["step"] = 4
     _ingest_step_metrics(_line(4, 94.0), inp, state, observability, context=worker_context)
 
-    assert len(calls) == 3
-    assert [fields["step"] for _, fields in calls] == [1, 2, 3]
+    assert [fields["step"] for _, fields in calls] == [1, 2, 3, 4]
     assert "step_duration_s" not in calls[0][1]
     assert calls[1][1]["step_duration_s"] == 92.0
     assert calls[2][1]["step_duration_s"] == 92.5
+    # the floor bypass is requested until the first timing payload commits, then never again.
+    assert [fields["first_timing"] for _, fields in calls] == [False, True, True, False]
 
 
 def test_forced_first_metrics_retry_carries_pace_once_available(
@@ -313,8 +317,8 @@ def test_forced_first_metrics_retry_carries_pace_once_available(
     state.progress["step"] = 3
     _ingest_step_metrics(_line(3, 93.0), inp, state, observability, context=worker_context)
 
-    assert len(calls) == 2
-    assert calls[0][1]["force"] is True
+    assert len(calls) == 3
+    assert all(fields["force"] is True for _, fields in calls)
     assert "step_duration_s" not in calls[0][1]
     assert calls[1][1]["reward_metrics"] == {"quality": 0.5}
     assert calls[1][1]["step_duration_s"] == 92.0

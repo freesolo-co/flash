@@ -873,6 +873,45 @@ def test_initial_rl_step_lock_timeout_is_retriable(worker_context, monkeypatch):
         worker_context.heartbeat_state.upload_lock.release()
 
 
+@pytest.mark.parametrize("stage", ["rl_step", "sft_step", "custom_step"])
+def test_per_step_forcing_commits_at_most_once_per_force_floor(worker_context, monkeypatch, stage):
+    """Every training step forces its metrics ping so the console chart tracks training live. The
+    force floor, not the 900s step throttle, is what bounds the commits: one per floor window, and
+    only for a step newer than the last committed one."""
+
+    now = {"t": 1000.0}
+    uploads: list = []
+    hbmod = importlib.import_module("flash.engine.worker.io.heartbeat")
+    monkeypatch.setattr(hbmod.time, "time", lambda: now["t"])
+    monkeypatch.setattr(worker_heartbeat, "_HB_MIN_INTERVAL_S", 900.0)
+    monkeypatch.setattr(worker_heartbeat, "_HB_FORCE_MIN_INTERVAL_S", 60.0)
+    monkeypatch.setattr(
+        worker_hf,
+        "upload_artifact_file",
+        lambda local, *a, context=None, **k: uploads.append(local),
+    )
+    # a setup-stage commit just landed, so the regular 900s throttle is armed.
+    worker_context.heartbeat_state.last_upload = 999.0
+    worker_context.heartbeat_state.last_forced_upload = 0.0
+    worker_context.heartbeat_state.last_committed_step = 0
+
+    def step(n: int) -> bool:
+        return worker_heartbeat.heartbeat(
+            stage, step=n, metrics_last=[{"step": n}], force=True, context=worker_context
+        )
+
+    assert step(1) is True  # the first step's metrics commit right away
+    now["t"] = 1030.0
+    assert step(2) is False  # inside the floor: coalesced
+    now["t"] = 1059.0
+    assert step(3) is False
+    now["t"] = 1061.0
+    assert step(4) is True  # floor elapsed: the newest step commits
+    assert step(4) is False  # same step again: nothing new to publish
+    assert len(uploads) == 2
+    assert worker_context.heartbeat_state.last_committed_step == 4
+
+
 def test_force_commit_via_regular_throttle_arms_the_floor(worker_context, monkeypatch):
     """Regression (heartbeat.py): a force=True heartbeat that commits because the regular
     throttle was ALREADY due (not because the force branch bypassed it) must STILL arm the forced-commit
