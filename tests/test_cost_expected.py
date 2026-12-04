@@ -47,6 +47,10 @@ MEASURED = [
 
 # L40S sft quotes were recorded before the measured L40S sft throughput cap (facts.py); that fix
 # deliberately raised their cap, which before it under-ran both metered L40S runs.
+# modal list $/GPU-hour when the MEASURED quotes were recorded (the table #1989 replaced); the
+# quoting rate adds a fixed per-hour cpu/memory charge on top.
+RECORDED_MODAL_LIST_RATES = {"L40S": 1.9512, "H100": 3.9492, "H200": 4.5396, "B200": 6.2496}
+
 L40S_SFT_REPRICED = {"sft9-l40s", "sft4-l40s", "t2-modal-sft"}
 
 
@@ -89,9 +93,17 @@ def test_cap_is_the_unchanged_quote_and_expected_never_exceeds_it(case):
     assert est.expected_train_seconds <= est.train_seconds
     # the recorded quote is the offline planned quote on the same (pinned or chosen) class at the
     # modal rate card; the cap must still be exactly that number.
+    # recorded quotes were priced at the modal rate card in effect on 2026-12-03 (before #1989
+    # refreshed it), so compare in that card's dollars: the check is about the time model.
+    from flash.providers.core.base import get_gpu_info
     from flash.providers.core.registry import get_provider
 
-    rate = get_provider("modal").hourly_rate(gpu)
+    # the quoting rate is the gpu list price plus a fixed cpu/memory add-on; swap in the old list price.
+    rate = (
+        get_provider("modal").hourly_rate(gpu)
+        - get_gpu_info(gpu).hourly_usd
+        + RECORDED_MODAL_LIST_RATES[gpu]
+    )
     if label in L40S_SFT_REPRICED:
         assert est.train_seconds / 3600 * rate > old_quote
         return
