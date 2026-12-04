@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from flash.serving.app import gpu_tiers
 from flash.serving.src.accounting.usage_outbox import DurableUsageOutbox, UsageOutboxError
 from flash.serving.src.engine import support as engine_support
 from flash.serving.src.store.settings import Settings
@@ -148,11 +149,18 @@ def test_lora_engine_uses_configured_capacity(modal_app_module):
             strict=True,
         )
     )
+    # Modal GPU engines hold their tier's cold-boot window; a Lambda proxy holds an hour-billed
+    # Lambda VM, so it releases it after the much shorter proxy window.
     assert all(
         kwargs["scaledown_window"]
-        == modal_app_module.scaledown_window_for(kwargs.get("gpu", ["H100"])[0])
+        == (
+            modal_app_module.scaledown_window_for(kwargs["gpu"][0])
+            if "gpu" in kwargs
+            else gpu_tiers.LAMBDA_PROXY_SCALEDOWN_SECONDS
+        )
         for kwargs in cls_calls
     )
+    assert gpu_tiers.LAMBDA_PROXY_SCALEDOWN_SECONDS == 600
 
     assert modal_app_module.app.function.call_count == 1
     assert modal_app_module.app.function.call_args.kwargs["min_containers"] == 1

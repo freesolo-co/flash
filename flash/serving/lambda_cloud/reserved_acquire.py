@@ -136,7 +136,7 @@ async def _launch(store, api, slot, revision, credentials, now):
         ],
         "name": instance_name(slot),
         "image": {"family": "gpu-base-24-04"},
-        "user_data": user_data(model, revision, credentials, tls),
+        "user_data": user_data(model, revision, credentials, tls, canary_lane=True),
         "tags": tags(slot),
     }
     await store.put(slot_key(slot), record)  # durable before the launch request

@@ -124,6 +124,7 @@ HOSTING_CACHE_MOUNT = "/vol/hosting-cache"
 from flash.serving.app.gpu_tiers import (  # noqa: E402, F401  (re-exported)
     SCALEDOWN_WINDOW_SECONDS_BY_GPU,
     SUPPORTED_GPUS,
+    engine_scaledown_window,
     scaledown_window_for,
 )
 
@@ -487,7 +488,7 @@ def _build_engine(
     engine = app.cls(
         **resources,
         region="us",
-        scaledown_window=scaledown_window_for(gpu[0] if isinstance(gpu, list) else gpu),
+        scaledown_window=engine_scaledown_window(provider, gpu),
         timeout=REQUEST_TIMEOUT_SECONDS,
         # Parameterized classes require a zero decorator floor. Apply the model
         # floor to its bound instance during router startup.

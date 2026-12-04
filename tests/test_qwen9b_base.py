@@ -54,7 +54,7 @@ def test_pretrained_serving_uses_its_own_weights_tokenizer_and_revision():
     # Hosted FP8 serving uses H100; the separate customer-owned BF16 profile stays on H100.
     assert gpu_for(BASE) == gpu_for(POST_TRAINED) == "H100"
     assert overrides["max_num_seqs"] == 64
-    assert "max_num_batched_tokens" not in overrides
+    assert overrides["max_num_batched_tokens"] == 8192
     assert tool_parser_for(BASE) == "qwen3_coder"
     # Existing instruction-tuned serving still uses its original FP8 checkpoint.
     assert serve_model_for(POST_TRAINED) == "Freesolo-Co/Qwen3.5-9B-FP8"
