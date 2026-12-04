@@ -123,13 +123,13 @@ def test_tool_choice_none_still_disables_tools_entirely() -> None:
     assert tool_choice_structured_outputs(request.tools, request.tool_choice) is None
 
 
-def test_forcing_regex_opens_a_declared_call_and_then_allows_anything() -> None:
+def test_forcing_regex_opens_a_declared_call() -> None:
     tools = _parse(tools=_tools()).tools
     assert tool_choice_structured_outputs(tools, "auto") is None
     required = tool_choice_structured_outputs(tools, "required")
     named = tool_choice_structured_outputs(tools, NAMED)
     assert required == {"regex": r"\s*<tool_call>\n<function=(weather|search-web)>\n[\s\S]*"}
-    assert named == {"regex": r"\s*<tool_call>\n<function=(search-web)>\n[\s\S]*"}
+    assert named["regex"].startswith(r"\s*<tool_call>\n<function=(search-web)>\n")
     call = "<tool_call>\n<function=search-web>\n<parameter=query>\nq\n</parameter>\n</function>\n"
     assert re.fullmatch(required["regex"], "\n\n" + call + "</tool_call>")
     assert re.fullmatch(named["regex"], call + "</tool_call>\n" + call)
@@ -137,6 +137,58 @@ def test_forcing_regex_opens_a_declared_call_and_then_allows_anything() -> None:
     assert not re.fullmatch(required["regex"], "I will search. " + call)
     # wire dicts, as the hosted envelope carries them, resolve the same names.
     assert tool_choice_structured_outputs(_tools(), "required") == required
+
+
+def _call(name: str, value: str) -> str:
+    return (
+        f"<tool_call>\n<function={name}>\n<parameter=query>\n{value}\n</parameter>\n"
+        "</function>\n</tool_call>"
+    )
+
+
+def test_named_choice_binds_every_call_not_only_the_first() -> None:
+    """A named choice must not let a later parallel call reach another declared tool.
+
+    `required` may call any declared tool, any number of times; a named choice may call only the
+    named one -- the opening alone left `[\\s\\S]*` free to add `<function=weather>` after it, and
+    both parsers would have returned that unselected call.
+    """
+    tools = _parse(tools=_tools()).tools
+    named = re.compile(tool_choice_structured_outputs(tools, NAMED)["regex"])
+    required = re.compile(tool_choice_structured_outputs(tools, "required")["regex"])
+    chosen, other = _call("search-web", "a"), _call("weather", "b")
+
+    assert named.fullmatch(chosen)
+    assert named.fullmatch(chosen + "\n" + _call("search-web", "c"))
+    assert not named.fullmatch(chosen + "\n" + other)
+    assert not named.fullmatch(chosen + "\n" + other.replace("<tool_call>\n", ""))
+    assert required.fullmatch(chosen + "\n" + other)
+    # `<` stays free in argument values: only a completed `<function=` is bound to the name.
+    assert named.fullmatch(_call("search-web", "a < b </p <functio <function"))
+    assert named.fullmatch(chosen + "\n<")
+
+
+def test_named_choice_regex_matches_its_rule_on_random_text() -> None:
+    """The lookahead-free automaton accepts exactly: every `<function=` is `<function=NAME>`."""
+    import random
+
+    from flash.serve.request.tool_choice import _only_calls_to
+
+    body = re.compile(_only_calls_to("ab"))
+
+    def rule(text: str) -> bool:
+        at = text.find("<function=")
+        while at != -1:
+            if not text.startswith("ab>", at + len("<function=")):
+                return False
+            at = text.find("<function=", at + 1)
+        return True
+
+    pieces = [*"<functio=ab>x\n", "<function=", "<function=ab>", "<function=b>", "</parameter>"]
+    rng = random.Random(0)
+    for _ in range(20_000):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(0, 14)))
+        assert bool(body.fullmatch(text)) == rule(text), text
 
 
 def test_normalize_tool_choice_canonicalizes_the_named_form() -> None:

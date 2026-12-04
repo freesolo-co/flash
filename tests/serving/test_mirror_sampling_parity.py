@@ -1111,7 +1111,10 @@ def test_hosted_forced_tool_choice_constrains_the_answer_opening(
     choice = asyncio.run(_hosted_tool_result(engine, payload, streaming))
 
     structured = vllm_engine.sampling_params.structured_outputs
-    assert structured.regex == rf"\s*<tool_call>\n<function=({alternatives})>\n[\s\S]*"
+    # the engine attaches the forcing spec: required leaves the rest free, a named choice binds
+    # every later call to the same function (its automaton is tested in test_serving_tool_choice).
+    assert structured.regex.startswith(rf"\s*<tool_call>\n<function=({alternatives})>\n")
+    assert structured.regex.endswith(r"[\s\S]*") == ("|" in alternatives)
     # with thinking on, the grammar waits for vllm's reasoning parser to see `</think>`.
     assert vllm_engine.kwargs["reasoning_ended"] is (not thinking)
     assert choice["finish_reason"] == "tool_calls"

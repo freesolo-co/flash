@@ -83,12 +83,46 @@ def tool_choice_structured_outputs(
     declared names are `[A-Za-z0-9_-]` identifiers, none of which is a regex metacharacter outside
     a character class, so they join into the alternation verbatim. leading whitespace is allowed
     because a reasoning parser hands the grammar the answer from the token after `</think>`, and
-    the model separates the two with newlines. `[\\s\\S]*` then accepts any remaining text,
-    including further parallel calls and the end of the turn.
+    the model separates the two with newlines. For `required`, `[\\s\\S]*` then accepts any
+    remaining text, including further parallel calls to any declared tool and the end of the turn;
+    a named choice instead constrains the rest so every further call names the same function.
     """
 
     names = forced_tool_names(tools, tool_choice)
     if not names:
         return None
     alternatives = "|".join(names)
-    return {"regex": rf"\s*{TOOL_CALL_START}\n{FUNCTION_START}({alternatives})>\n[\s\S]*"}
+    opening = rf"\s*{TOOL_CALL_START}\n{FUNCTION_START}({alternatives})>\n"
+    if isinstance(tool_choice, Mapping):
+        # a named choice binds EVERY call, not just the first: after the forced opening, any
+        # further `<function=` must name the same function, so a parallel call to another declared
+        # tool cannot be generated (the parsers would otherwise return it as a real call).
+        return {"regex": opening + _only_calls_to(names[0])}
+    return {"regex": opening + r"[\s\S]*"}
+
+
+def _only_calls_to(name: str) -> str:
+    """Regex for any text in which every `<function=` occurrence is `<function={name}>`.
+
+    The grammar backend has no lookahead, so "anything except `<function=` unless it names
+    `name`" is spelled out as the matching automaton. Outside a `<` text is free. A `<` starts
+    tracking `function=`: a partial match followed by another `<` restarts the tracking (`<` is
+    only the marker's first character), a partial match followed by any other mismatching
+    character returns to free text, and a completed `<function=` must continue with `{name}>`.
+    Every other byte -- including `<` in argument values, as in `a < b` or `</parameter>` --
+    stays allowed, and a trailing partial marker is accepted so the turn may end anywhere.
+    """
+
+    marker = FUNCTION_START[1:]  # "function="; FUNCTION_START begins with the only "<"
+    if FUNCTION_START[0] != "<" or "<" in marker:
+        raise AssertionError("tool-call marker must start with its only '<'")
+    # a proper prefix of the marker (possibly empty), which a further "<" abandons.
+    prefix = ""
+    for char in reversed(marker[:-1]):
+        prefix = f"({char}{prefix})?"
+    # the character that resolves the match: a mismatch, or the completed marker plus the name.
+    resolve = f"{name}>"
+    for char in reversed(marker):
+        resolve = f"([^<{char}]|{char}{resolve})"
+    restarts = f"({prefix}<)*"
+    return f"([^<]|<{restarts}{resolve})*(<{restarts}{prefix})?"

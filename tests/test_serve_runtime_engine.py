@@ -1510,7 +1510,10 @@ def test_forced_tool_choice_constrains_the_answer_to_open_a_declared_call(
 
     call = engine.generate_calls[0]
     regex = call["sampling"].kwargs["structured_outputs"].kwargs["regex"]
-    assert regex == rf"\s*<tool_call>\n<function=({alternatives})>\n[\s\S]*"
+    # the engine attaches the forcing spec: required leaves the rest free, a named choice binds
+    # every later call to the same function (its automaton is tested in test_serving_tool_choice).
+    assert regex.startswith(rf"\s*<tool_call>\n<function=({alternatives})>\n")
+    assert regex.endswith(r"[\s\S]*") == ("|" in alternatives)
     assert re.fullmatch(regex, FORCED_CALL)
     assert re.fullmatch(regex, "\n\n" + FORCED_CALL + "\n" + FORCED_CALL)
     assert not re.fullmatch(regex, "Sure. " + FORCED_CALL)
