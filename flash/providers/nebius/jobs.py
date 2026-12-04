@@ -25,7 +25,7 @@ from flash.providers.artifacts.channel import (
     make_artifact_text_reader,
 )
 from flash.providers.core.base import JobHandle, get_gpu_info
-from flash.providers.nebius import api, queue_board
+from flash.providers.nebius import api, queue_board, weight_cache
 from flash.providers.nebius.config import regions, scope_fingerprint
 from flash.providers.nebius.handles import SpotJobHandle, require_scope
 from flash.providers.nebius.pricing import hourly_rate
@@ -313,6 +313,7 @@ def submit_attempt(
         capsule=capsule,
         disk_gb=spec.gpu.disk_gb,
         deadline_at=deadline_at,
+        weight_cache=weight_cache.plan(spec, payload),
     )
     persisted = detached = False
     try:
