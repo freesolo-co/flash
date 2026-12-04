@@ -480,3 +480,90 @@ def test_a_declaration_nested_past_the_bound_is_a_request_error() -> None:
                 }
             ]
         )
+
+
+def test_quoted_text_under_a_nullable_string_keeps_its_quotes() -> None:
+    tools = _nullable_tools({"type": ["string", "null"]})
+    (call,) = parse_qwen3_coder_output(_call("lookup", x='"hello"'), tools).calls
+    assert json.loads(call.arguments)["x"] == '"hello"'
+
+    history = [
+        {"role": "user", "content": "go"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": json.dumps({"x": '"hello"'})},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+    ]
+    request = parse_chat_request(
+        {"model": "m", "messages": history, "tools": tools_wire(tools)},
+        require_model=True,
+        allow_managed_selectors=False,
+    )
+    assert request.tools[0].name == "lookup"
+
+
+@pytest.mark.parametrize(
+    "choice",
+    [
+        {"type": "allowed_tools", "allowed_tools": {"mode": [], "tools": [SUBMIT]}},
+        {"type": "allowed_tools", "allowed_tools": {"mode": {}, "tools": [SUBMIT]}},
+        {
+            "type": "allowed_tools",
+            "allowed_tools": {"mode": "auto", "tools": [{"type": [], "name": "submit"}]},
+        },
+    ],
+)
+def test_malformed_allowed_tools_is_a_request_error(choice: dict[str, Any]) -> None:
+    with pytest.raises(OpenAIRequestError, match="tool_choice must be"):
+        _parse(tool_choice=choice)
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        {"type": [], "function": {"name": "f"}},
+        {"type": "custom", "custom": {"name": "c", "format": {"type": []}}},
+        {
+            "type": "custom",
+            "custom": {
+                "name": "c",
+                "format": {"type": "grammar", "grammar": {"syntax": {}, "definition": "x"}},
+            },
+        },
+    ],
+    ids=["tool-type", "format-type", "grammar-syntax"],
+)
+def test_unhashable_tool_fields_are_request_errors(tool: dict[str, Any]) -> None:
+    with pytest.raises(OpenAIRequestError):
+        _parse(tools=[tool])
+
+
+@pytest.mark.parametrize("outer_type", [True, False], ids=["typed-object", "untyped"])
+def test_all_of_fields_survive_next_to_an_explicit_object_type(outer_type: bool) -> None:
+    parameters: dict[str, Any] = {
+        "allOf": [
+            {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            },
+            {"properties": {"limit": {"type": "integer"}}},
+        ]
+    }
+    if outer_type:
+        parameters["type"] = "object"
+    tools = normalize_tools(
+        [{"type": "function", "function": {"name": "find", "parameters": parameters}}]
+    )
+    assert tools[0].parameters["required"] == ["query"]
+    assert "properties" not in tools[0].declared or tools[0].declared["properties"] == {}
+    (call,) = parse_qwen3_coder_output(_call("find", limit="3", query="QAOA"), tools).calls
+    assert json.loads(call.arguments) == {"query": "QAOA", "limit": 3}

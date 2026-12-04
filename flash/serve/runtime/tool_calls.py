@@ -355,6 +355,9 @@ def _decode_any_value(raw: str, types: Sequence[str] | None = None) -> Any:
         decoded = _load_exact_json(raw)
     except (RecursionError, TypeError, ValueError):
         return raw
+    if type(decoded) is str:
+        # strings are written bare, so text that decodes to a string carried literal quotes.
+        return raw
     if types is not None and not _matches_type(decoded, types):
         return raw
     return decoded

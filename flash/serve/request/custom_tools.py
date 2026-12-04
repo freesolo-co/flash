@@ -34,14 +34,23 @@ def _normalize_custom_format(
 ) -> dict[str, Any] | None:
     if value is None:
         return None
-    if type(value) is not dict or value.get("type") not in {"text", "grammar"}:
+    if (
+        type(value) is not dict
+        or type(value.get("type")) is not str
+        or value["type"]
+        not in {
+            "text",
+            "grammar",
+        }
+    ):
         raise error_type(f"{path} must be a text or grammar format")
     if value["type"] == "text":
         return {"type": "text"}
     grammar = value.get("grammar")
     if (
         type(grammar) is not dict
-        or grammar.get("syntax") not in {"lark", "regex"}
+        or type(grammar.get("syntax")) is not str
+        or grammar["syntax"] not in {"lark", "regex"}
         or type(grammar.get("definition")) is not str
     ):
         raise error_type(f"{path}.grammar must have syntax lark or regex and a string definition")

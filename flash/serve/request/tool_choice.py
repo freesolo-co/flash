@@ -36,7 +36,7 @@ def tool_reference_name(value: object) -> str | None:
     if type(value) is not dict:
         return None
     kind = value.get("type")
-    if kind not in {"function", "custom"}:
+    if type(kind) is not str or kind not in {"function", "custom"}:
         return None
     if set(value) == {"type", "name"}:  # the flat form some openai clients send
         name = value["name"]
@@ -61,6 +61,7 @@ def allowed_tool_names(
         set(value) != {"type", "allowed_tools"}
         or type(allowed) is not dict
         or set(allowed) != {"mode", "tools"}
+        or type(allowed["mode"]) is not str
         or allowed["mode"] not in {"auto", "required"}
         or type(allowed["tools"]) is not list
         or not allowed["tools"]
