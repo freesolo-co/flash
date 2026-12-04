@@ -148,11 +148,18 @@ def test_lora_engine_uses_configured_capacity(modal_app_module):
             strict=True,
         )
     )
+    # Modal GPU engines hold their tier's cold-boot window; a Lambda proxy holds an hour-billed
+    # Lambda VM, so it releases it after the much shorter proxy window.
     assert all(
         kwargs["scaledown_window"]
-        == modal_app_module.scaledown_window_for(kwargs.get("gpu", ["H100"])[0])
+        == (
+            modal_app_module.scaledown_window_for(kwargs["gpu"][0])
+            if "gpu" in kwargs
+            else modal_app_module.LAMBDA_PROXY_SCALEDOWN_SECONDS
+        )
         for kwargs in cls_calls
     )
+    assert modal_app_module.LAMBDA_PROXY_SCALEDOWN_SECONDS == 600
 
     assert modal_app_module.app.function.call_count == 1
     assert modal_app_module.app.function.call_args.kwargs["min_containers"] == 1

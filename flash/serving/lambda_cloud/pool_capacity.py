@@ -19,6 +19,13 @@ HANDOFF_SURGE = 1
 # Routing waits this long for the serialized controller to recheck a pool, well
 # under the router's provider-selection timeout. A slower recheck keeps running.
 REFRESH_WAIT_SECONDS = 1
+# A request keeps a model's demand streak alive this long; a longer gap starts a new streak.
+DEMAND_WINDOW_SECONDS = 120
+# A Lambda H100 bills by the hour and, once launched, is held through its proxy's idle window
+# (LAMBDA_PROXY_SCALEDOWN_SECONDS), so a single request used to buy ~37 minutes of GPU. Launch
+# one only for demand that lasts: a streak of at least this long, or more concurrent work than one
+# engine holds. Sporadic requests stay on the Modal fallback, which scales down within a minute.
+SUSTAINED_DEMAND_SECONDS = 180
 
 
 def sequence_capacity(model):
@@ -120,15 +127,26 @@ class SharedCapacity:
         inputs = sum(s.num_running_inputs + s.backlog for s in (primary_stats, fallback_stats))
         # Remember short requests that finish between minute samples, so a
         # zero-floor model still moves to Lambda while requests keep arriving.
+        now = self.clock()
         last_request = await self.state.get("demand:" + model)
-        recent_demand = last_request is not None and self.clock() - last_request < 120
+        recent_demand = last_request is not None and now - last_request < DEMAND_WINDOW_SECONDS
+        streak_start = await self.state.get("demand_since:" + model)
+        sustained = (
+            recent_demand
+            and streak_start is not None
+            and now - streak_start >= SUSTAINED_DEMAND_SECONDS
+        )
+        # Ready workers stay while requests keep arriving; a new one needs lasting demand or a
+        # burst larger than one engine, so one-off requests never launch a GPU VM.
+        burst = inputs > sequence_capacity(model)
+        demand = (
+            max(int(recent_demand), math.ceil(inputs / sequence_capacity(model)))
+            if ready or sustained or burst
+            else 0
+        )
         desired = min(
             policy.max_capacity,
-            max(
-                minimum_for(model, self.fleet.environment),
-                int(recent_demand),
-                math.ceil(inputs / sequence_capacity(model)),
-            ),
+            max(minimum_for(model, self.fleet.environment), demand),
         )
         # Modal uses unoccupied slots until current-release Lambda workers
         # become healthy, then reduces its ceiling and drains idle GPUs.
@@ -187,7 +205,11 @@ class SharedCapacity:
             raise NoCapacityError("A Lambda replacement is already starting")
 
     async def choose(self, model):
-        await self.state.put("demand:" + model, self.clock())
+        now = self.clock()
+        last_request = await self.state.get("demand:" + model)
+        if last_request is None or now - last_request >= DEMAND_WINDOW_SECONDS:
+            await self.state.put("demand_since:" + model, now)
+        await self.state.put("demand:" + model, now)
         ready = await self.serving_ready_count(model)
         routing = await self.state.get(model)
         if routing is None:
