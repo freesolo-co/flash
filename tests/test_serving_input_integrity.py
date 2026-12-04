@@ -33,8 +33,18 @@ def test_image_detector_tolerates_unknown_type_shapes(value):
     )
 
 
-@pytest.mark.parametrize("value", [[], {}])
-def test_hosted_request_rejects_non_string_tool_choice(value):
+@pytest.mark.parametrize(
+    "value",
+    [
+        [],
+        {},
+        "any",
+        {"type": "function"},
+        {"type": "function", "function": {"name": "lookup", "extra": 1}},
+        {"type": "tool", "function": {"name": "lookup"}},
+    ],
+)
+def test_hosted_request_rejects_malformed_tool_choice(value):
     tool = {
         "type": "function",
         "function": {
@@ -42,7 +52,7 @@ def test_hosted_request_rejects_non_string_tool_choice(value):
             "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
         },
     }
-    with pytest.raises(ValidationError, match="tool_choice must be auto or none"):
+    with pytest.raises(ValidationError, match="tool_choice must be auto, none, required"):
         OpenAIGenerateRequest(
             model_id="model",
             messages=[{"role": "user", "content": "hello"}],

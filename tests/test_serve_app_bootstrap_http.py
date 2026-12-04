@@ -1025,6 +1025,31 @@ def test_packaged_route_treats_tool_choice_none_as_inactive() -> None:
 
 
 @pytest.mark.parametrize(
+    ("tool_choice", "status"),
+    [
+        ("required", 200),
+        ({"type": "function", "function": {"name": "weather"}}, 200),
+        # the packaged app reports request validation generically; vllm is never reached.
+        ({"type": "function", "function": {"name": "nope"}}, 422),
+    ],
+    ids=["required", "named", "undeclared"],
+)
+def test_packaged_route_accepts_forced_tool_choice_and_sdk_store(tool_choice, status) -> None:
+    owner, runtime = _published_owner(thinking_default=False)
+    weather = {"type": "object", "properties": {"city": {"type": "string"}}}
+    tools = [{"type": "function", "function": {"name": "weather", "parameters": weather}}]
+    body = _chat_body(tools=tools, tool_choice=tool_choice, store=True)
+    app = create_app(owner, bearer_token=AUTH_TOKEN)
+    response = asyncio.run(
+        _request(app, "POST", "/v1/chat/completions", headers=_auth(), json=body)
+    )
+
+    assert response.status_code == status, response.text
+    requests = runtime.generation_requests
+    assert (requests[-1].tool_choice == tool_choice) if status == 200 else requests == []
+
+
+@pytest.mark.parametrize(
     "body",
     [
         _raw_chat_body('"chat_template_kwargs": {"nested": NaN}'),

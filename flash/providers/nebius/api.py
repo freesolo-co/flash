@@ -22,6 +22,8 @@ _INSTANCE_ID = re.compile(r"computeinstance-[A-Za-z0-9_-]+")
 # A create waits for Nebius to provision the boot disk and VM, which can exceed a minute.
 CREATE_TIMEOUT_S = 300
 _STOPPED = frozenset({"STOPPED", "DELETING", "ERROR"})
+# The tag the weight-cache filesystem is attached under; the launcher mounts it by this tag.
+WEIGHT_CACHE_MOUNT_TAG = "flash-weights"
 
 
 def _owned(item, run_id=None):
@@ -301,13 +303,23 @@ def needs_public_ip(payload) -> bool:
 
 
 def _instance_body(
-    *, name, labels, config, platform, preset, disk_gb, policy_id, user_data, public_ip
+    *,
+    name,
+    labels,
+    config,
+    platform,
+    preset,
+    disk_gb,
+    policy_id,
+    user_data,
+    public_ip,
+    filesystem_id="",
 ):
     """The Nebius ``compute instance create`` body for one Spot attempt."""
     interface = {"name": "eth0", "subnet_id": config.subnet_id, "ip_address": {}}
     if public_ip:
         interface["public_ip_address"] = {}
-    return {
+    body = {
         "metadata": {"parent_id": config.project_id, "name": name, "labels": labels},
         "spec": {
             "resources": {"platform": platform, "preset": preset},
@@ -331,6 +343,36 @@ def _instance_body(
             "cloud_init_user_data": user_data,
         },
     }
+    if filesystem_id:
+        # the region's shared base-weight cache; the launcher mounts it by tag (weight_cache_host)
+        body["spec"]["filesystems"] = [
+            {
+                "attach_mode": "READ_WRITE",
+                "mount_tag": WEIGHT_CACHE_MOUNT_TAG,
+                "existing_filesystem": {"id": filesystem_id},
+            }
+        ]
+    return body
+
+
+def _without_filesystem(body):
+    spec = {key: value for key, value in body["spec"].items() if key != "filesystems"}
+    return {**body, "spec": spec}
+
+
+# A site whose create refused the attached weight-cache filesystem but accepted the same VM without
+# it (a deleted or misconfigured filesystem): create there without the cache for a while.
+FILESYSTEM_REFUSED_TTL_S = 1800
+_filesystem_refused = {}  # site key -> when
+
+
+def _weight_cache_filesystem(config, weight_cache):
+    if not weight_cache or not config.weight_cache_filesystem_id:
+        return ""
+    refused_at = _filesystem_refused.get(config.name)
+    if refused_at is not None and time.time() - refused_at < FILESYSTEM_REFUSED_TTL_S:
+        return ""
+    return config.weight_cache_filesystem_id
 
 
 def _reconcile_attempt(run_id, name, labels, dead, *, refused=False, deadline_at=None):
@@ -366,8 +408,72 @@ def _reconcile_attempt(run_id, name, labels, dead, *, refused=False, deadline_at
     return item["metadata"]["id"]
 
 
-def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, disk_gb, deadline_at):
+def _user_data(payload, capsule, image_reference, deadline_at, weight_cache, filesystem_id):
     from flash.providers.nebius.bootstrap import startup_script
+
+    cache = {**weight_cache, "mount_tag": WEIGHT_CACHE_MOUNT_TAG} if filesystem_id else None
+    return startup_script(
+        payload, capsule, image_reference, deadline_at=deadline_at, weight_cache=cache
+    )
+
+
+def _submit_create(body, config, deadline_at):
+    # The CLI waits for the create operation; give it room so the outcome is rarely unknown.
+    result = call(
+        "compute",
+        "instance",
+        "create",
+        body=body,
+        deadline_at=deadline_at,
+        timeout_s=CREATE_TIMEOUT_S,
+        profile=config.profile,
+    )
+    instance_id = result["metadata"]["id"]
+    if not isinstance(instance_id, str) or not _INSTANCE_ID.fullmatch(instance_id):
+        raise ValueError("invalid instance identity")
+    return instance_id
+
+
+def _create_without_filesystem(error, body, config, deadline_at, reconcile_refused):
+    """Retry a definitively refused create that attached the weight cache, once, without it.
+
+    The filesystem may be the cause (deleted, in another project), and the cache must never cost a
+    run its VM. Returns ``(instance id, None)``, or ``(None, error)`` for the caller's usual
+    refusal handling: the retry's own error, or the original one if the attempt could not be
+    reconciled (then nothing is retried, to never risk a second VM).
+    """
+    try:
+        existing = reconcile_refused()
+    except (NebiusApiError, TimeoutError):
+        return None, error
+    if existing:
+        return existing, None
+    try:
+        instance_id = _submit_create(_without_filesystem(body), config, deadline_at)
+    except (NebiusApiError, KeyError, TypeError, ValueError) as retry_error:
+        return None, retry_error
+    _filesystem_refused[config.name] = time.time()
+    return instance_id, None
+
+
+def create(
+    *,
+    name,
+    offer,
+    payload,
+    image_reference,
+    gpu,
+    gpu_count,
+    capsule,
+    disk_gb,
+    deadline_at,
+    weight_cache=None,
+):
+    """Create (or adopt) this attempt's VM.
+
+    ``weight_cache`` ({"model", "revision"}, see ``weight_cache.plan``) attaches the site's
+    weight-cache filesystem when it has one; the VM works the same without it.
+    """
 
     if offer.gpu != gpu or offer.count != gpu_count:
         raise ValueError("Nebius offer does not fit the requested GPU shape")
@@ -427,7 +533,7 @@ def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, di
             "Nebius Spot pricing policy unavailable; requeuing",
             cause="pricing policy unavailable",
         ) from None
-    user_data = startup_script(payload, capsule, image_reference, deadline_at=deadline_at)
+    filesystem_id = _weight_cache_filesystem(config, weight_cache)
     body = _instance_body(
         name=name,
         labels=labels,
@@ -436,26 +542,24 @@ def create(*, name, offer, payload, image_reference, gpu, gpu_count, capsule, di
         preset=shape.preset(gpu_count),
         disk_gb=disk_gb,
         policy_id=policy_id,
-        user_data=user_data,
+        user_data=_user_data(
+            payload, capsule, image_reference, deadline_at, weight_cache, filesystem_id
+        ),
         public_ip=needs_public_ip(payload),
+        filesystem_id=filesystem_id,
     )
     try:
-        # The CLI waits for the create operation; give it room so the outcome is rarely unknown.
-        result = call(
-            "compute",
-            "instance",
-            "create",
-            body=body,
-            deadline_at=deadline_at,
-            timeout_s=CREATE_TIMEOUT_S,
-            profile=config.profile,
-        )
-        instance_id = result["metadata"]["id"]
-        if not isinstance(instance_id, str) or not _INSTANCE_ID.fullmatch(instance_id):
-            raise ValueError("invalid instance identity")
-        return instance_id
+        return _submit_create(body, config, deadline_at)
     except (NebiusApiError, KeyError, TypeError, ValueError) as error:
         code = getattr(error, "code", "")
+        # a full GPU pool is not the filesystem's fault: no cacheless retry (or cacheless marking).
+        if code and filesystem_id and code not in CAPACITY_CODES:
+            existing, error = _create_without_filesystem(
+                error, body, config, deadline_at, lambda: reconcile(refused=True)
+            )
+            if existing:
+                return existing
+            code = getattr(error, "code", "")
         if code in CAPACITY_CODES:
             # "quota" lets the queue and requeue lines say the quota was full, not "capacity".
             cause = f"nebius {code}: preemptible VM or GPU quota full"

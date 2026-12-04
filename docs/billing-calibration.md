@@ -39,7 +39,7 @@ charge = billable_train_seconds / 3600 × rate-card $/hr for the rented card × 
   GPU sits reserved while the client script prepares data or waits for rewards.
 
 The quote shown by `flash train --cost` is the **estimate** of that charge. It is no longer the
-amount billed.
+amount billed. It has two figures; see [Expected charge vs cap](#expected-charge-vs-cap).
 
 ## Why
 
@@ -138,6 +138,88 @@ Per-run charged vs. actual training cost before this change (live runs):
 | SFT 0.8B | $0.30 | $0.42 | 0.72× (under) |
 | GRPO 9B on 2× H100 | $3.34 | $3.97 | 0.84× (under) |
 | SFT 9B cancelled at step 150/1500 | $1.02 | $0.66 | 1.55× |
+
+## Expected charge vs cap
+
+A quote carries two numbers:
+
+| field | meaning | used for |
+|---|---|---|
+| `estimated_cost_usd` (`CostEstimate.total_usd`) | **cap**: the worst case (every GRPO completion at `max_completion_tokens`, pessimistic first update, the costliest Spot class) | affordability precheck, legacy quote-share and custom-session pricing. Unchanged |
+| `expected_cost_usd` (`CostEstimate.expected_usd`) | **expected**: the typical metered charge, never above the cap | display only (`flash train --cost`, live-run cost) |
+
+The expected figure (`flash/cost/expected.py`) is the same model with the worst-case terms replaced
+by values fitted to the 2026-12-03 perf A/B baseline arms (metered window, exact phase timings):
+
+| term | cap | expected | evidence |
+|---|---|---|---|
+| SFT first update (one-time) | 250 s + 5 s/B | 85 s | measured first update minus one step: 76–94 s, no size trend |
+| SFT per-step floor | 0.10 s | 1.0 s | 9B/4B steps ran 1.2–1.6 s above the FLOPs term |
+| MoE SFT compute | MFU 0.45 on total params | × 0.45 | 35B-A3B H200 ran 0.43× the cap's term |
+| GRPO token work per step | `max_completion_tokens` | × 0.62 | 4B/9B/27B at a 384-token cap |
+| Spot rate | costliest class | planned class's tariff | settlement bills the class rented |
+
+Measured runs (dollars; expected/cap on the rented shape):
+
+| run | rented | old quote = cap | expected | actual |
+|---|---|---|---|---|
+| SFT 9B 40 steps | H100 | $0.53 | $0.31 | $0.330–0.347 |
+| SFT 4B 40 steps | H100 | $0.41 | $0.22 | $0.264 |
+| SFT 35B-A3B 15 steps | H200 | $0.83 | $0.32 | $0.315 |
+| SFT 9B 40 steps | L40S | $0.32 | $0.20 | $0.366 |
+| SFT 4B 40 steps | L40S | $0.24 | $0.14 | $0.262 |
+| GRPO 9B 15 steps | H100 | $5.94 | $3.76 | $3.236–3.254 |
+| GRPO 4B 15 steps | H100 | $5.21 | $3.29 | $3.676 |
+| GRPO 27B 10 steps | B200 | $8.54 | $5.50 | $6.357 |
+| GRPO 9B 3 steps | H100 | $1.30 | $0.87 | $0.870–0.928 |
+| GRPO 9B 12 steps (prod) | RTX Pro 6000 | $4.37 recorded ($4.65 reconstructed) | $2.94 | $0.842 |
+
+Known limits:
+- **L40S SFT** runs ~2.7× slower than its throughput figure, so both numbers under-run it (the cap
+  by up to 13%) until that figure is corrected.
+- **Short-answer GRPO** (the prod 9B run above: 64 s steps where the A/B ran 169 s on a faster card)
+  still reads ~3.5× high. The fraction is fitted, not a sampled completion length: the control
+  plane cannot run the environment to measure one.
+- The SFT per-step floor is bounded by a single 800-step run (~2 s/step total); long runs clamp to
+  the cap.
+
+## Expected charge refit 2026-12-04
+
+The A/B baseline arms above ran the old training code. The shipped code (SFT and RL token budgets,
+rollout log-probs reused as `old_log_prob`) is faster, so the expected terms were refit on it:
+33 live runs on the dev plane running this branch (Qwen3.5-0.8B-Base, 4B, 9B-Base, Qwen3.8-27B,
+Qwen3.6-35B-A3B; SFT, GRPO and custom; Modal and Spot), plus the A/B arms that ran shipped flags.
+Only single-attempt runs are scored (a Spot replacement repeats setup the expected figure does not
+model). The cap is unchanged and still bounds every run.
+
+| term | before | refit | evidence |
+|---|---|---|---|
+| SFT first update | 85 s | 72 s | median of 10 runs, 60–101 s, no size or provider trend |
+| SFT per-step floor | 1.0 s | 0.49 s | 288-step 9B runs read 1.6–2.0× at 1.0 s once rows pack per forward |
+| MoE SFT compute | × 0.45 | × 0.52 | 35B-A3B realized 0.50 (A/B, ~23k tokens/step, token budget 1 as shipped) and 0.53 (dev, ~2k tokens/step, budget 4) |
+| GRPO step | 0.62 × capped step | 2.88 s + 0.223 s/active B + 0.159 s/completion + 0.216 × token work | log-prob reuse removed most of the cap's 0.466 s/completion floor, so one fraction could not fit 16–512 completions |
+| GRPO first update | cap's 60 s + 6 s/B | 90 s + 1.5 s/active B | measured 83–151 s |
+| Custom session | none (cap = `max_wall_seconds`) | 110 s + 1 s/B fixed; 5 s/step + 0.21 s/B above 9B (+ MoE step overhead) | 9 DPO sessions, 30 steps |
+
+Expected / metered seconds:
+
+| method | runs | before | after |
+|---|---|---|---|
+| SFT (dev) | 10 | median 1.29, mean abs error 38% | median 0.94, 13% (27B reads 0.80–0.88) |
+| SFT (A/B shipped flags) | 4 | — | 0.78–1.03 |
+| GRPO (dev) | 8 | median 1.38, 50% | median 0.94, 12% (leave-one-out 19%) |
+| GRPO (A/B shipped flags) | 5 | — | 0.72–1.00 |
+| Custom (dev) | 9 | cap alone 4.5–15× | median 0.97, 10% (35B-A3B 0.65) |
+
+`tests/test_cost_expected.py` (`BRANCH_MEASURED`, `CUSTOM_MEASURED`) replays every run above offline:
+each must land within ±40%, the median within ±10%.
+
+Re-checked on e224b3a3 (11 runs): dense GRPO and SFT step times unchanged within noise (median +3%). 35B-A3B GRPO ran 15% slower (870 s vs 755 s) because MoE no longer reuses rollout log-probs; it reads 0.87 and replaces the older run in the tests.
+
+Not covered: L40S SFT (the planner no longer picks it for SFT); GRPO on 0.8B-Base and 4B Modal
+(those runs failed with ZeroLearningSignal); 35B-A3B GRPO on Spot (needs 183 GB); 35B custom on
+Modal (cancelled). The custom figure assumes a light controller with one `forward_backward` +
+`optim_step` per step; a heavier local script bills its own wait time.
 
 ## Re-running the calibration
 

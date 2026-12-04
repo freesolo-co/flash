@@ -515,28 +515,21 @@ def test_grpo_tool_resolution_refuses_shapes_that_cannot_match_serving():
     rows = env.dataset()
 
     def resolve(**overrides):
-        kwargs = {"multi_turn": True, "multimodal": False, "stop_sequences": ()}
+        kwargs = {"multi_turn": True, "stop_sequences": ()}
         kwargs.update(overrides)
         return _resolve_grpo_tools(env, rows, **kwargs)
 
     assert resolve() == WIRE
-    assert (
-        _resolve_grpo_tools(_adapter(), rows, multi_turn=True, multimodal=False, stop_sequences=())
-        is None
-    )
+    assert _resolve_grpo_tools(_adapter(), rows, multi_turn=True, stop_sequences=()) is None
     with pytest.raises(RuntimeError, match="only for multi-turn"):
         resolve(multi_turn=False)
-    with pytest.raises(RuntimeError, match="image-bearing"):
-        resolve(multimodal=True)
     with pytest.raises(ValueError, match="stop sequences cannot overlap"):
         resolve(stop_sequences=("</tool_call>",))
     mismatched = [dict(rows[0], tools=TOOLS[:1])]
     with pytest.raises(ValueError, match="differ from the environment"):
-        _resolve_grpo_tools(env, mismatched, multi_turn=True, multimodal=False, stop_sequences=())
+        _resolve_grpo_tools(env, mismatched, multi_turn=True, stop_sequences=())
     same = [dict(rows[0], tools=TOOLS)]
-    assert (
-        _resolve_grpo_tools(env, same, multi_turn=True, multimodal=False, stop_sequences=()) == WIRE
-    )
+    assert _resolve_grpo_tools(env, same, multi_turn=True, stop_sequences=()) == WIRE
 
 
 _LIVE = os.environ.get("FLASH_RL_TOOLS_TEMPLATE_LIVE") == "1"

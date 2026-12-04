@@ -14,7 +14,8 @@ from flash.serve.request.tool_calls import (
     validate_tool_history_replay,
     validate_tool_stop_sequences,
 )
-from flash.serve.request.validation import MAX_SOURCE_CHARS, has_image_blocks, normalize_messages
+from flash.serve.request.tool_choice import ToolChoice, normalize_tool_choice, tool_names
+from flash.serve.request.validation import MAX_SOURCE_CHARS, normalize_messages
 from flash.serve.runtime.sampling import (
     validate_choice_count,
     validate_logprob_token_ids,
@@ -38,7 +39,7 @@ class OpenAIGenerateRequest(GenerateRequest):
     top_logprobs: int = 0
     logprob_token_ids: list[int] | None = None
     tools: list[dict[str, Any]] | None = None
-    tool_choice: str | None = None
+    tool_choice: ToolChoice | None = None
     parallel_tool_calls: bool | None = None
 
     @field_validator("n", mode="before")
@@ -84,8 +85,9 @@ class OpenAIGenerateRequest(GenerateRequest):
         normalized = normalize_tools(value["tools"])
         updated = dict(value)
         updated["tools"] = tools_wire(normalized)
-        if updated.get("tool_choice") not in ("auto", "none"):
-            raise ValueError("tool_choice must be auto or none")
+        updated["tool_choice"] = normalize_tool_choice(
+            updated.get("tool_choice"), tool_names(normalized)
+        )
         if updated.get("parallel_tool_calls") is not True:
             raise ValueError("parallel_tool_calls must be true")
         return updated
@@ -120,8 +122,6 @@ class OpenAIGenerateRequest(GenerateRequest):
         if tools_active(self.tools, self.tool_choice):
             if self.messages is None:
                 raise ValueError("tools require chat messages")
-            if has_image_blocks(self.messages, sequence_types=list):
-                raise ValueError("tools cannot be combined with image messages")
             if self.logprobs or self.structured_outputs:
                 raise ValueError("tools cannot be combined with logprobs or structured outputs")
         validate_tool_stop_sequences(

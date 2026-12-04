@@ -419,6 +419,25 @@ class _LoraEngineImpl(TextPromptTokenizer):
             return None
         return entry.lora_request
 
+    def _loaded_lora_request_unlocked(self, forwarded: Any) -> tuple[Any, Any] | None:
+        """Lock-free steady-state hit, taken before the per-adapter lock.
+
+        Only when the forwarded record is exactly the registry's current ready checkpoint (so the
+        locked path's upsert would be a no-op) and vLLM already holds that source. The check has
+        no await, so it cannot interleave with an unregister or redeploy: those change the
+        registry or mark the entry unconfirmed synchronously under the lock before awaiting
+        anything, and the locked path never held the lock across generation either.
+        """
+        current = self.registry.get(*record_key(forwarded))
+        if current is None or current.status != "ready" or not current.is_checkpoint:
+            return None
+        if not forwarded.created_at:  # upsert keeps the existing created_at
+            forwarded = forwarded.model_copy(update={"created_at": current.created_at})
+        if forwarded != current:
+            return None
+        loaded = self._loaded_lora_request_locked(current)
+        return None if loaded is None else (loaded, current)
+
     async def _lora_request(
         self, model_id: str, record_dict: dict[str, Any] | None = None
     ) -> tuple[Any, Any]:
@@ -439,6 +458,8 @@ class _LoraEngineImpl(TextPromptTokenizer):
         if forwarded.serve_base_model:
             self.registry.upsert(forwarded)
             return None, forwarded
+        if (hit := self._loaded_lora_request_unlocked(forwarded)) is not None:
+            return hit
         adapter_key = record_key(forwarded)
         # lock across read + download so a concurrent unregister can't slip in between.
         lock = await self._adapter_lock(adapter_key)
@@ -461,24 +482,30 @@ class _LoraEngineImpl(TextPromptTokenizer):
             return lora_request, record
 
     def _structured_outputs_state(
-        self, payload: Any, record: Any, enable_thinking: bool
+        self,
+        payload: Any,
+        record: Any,
+        enable_thinking: bool,
+        *,
+        spec: dict[str, Any] | None = None,
     ) -> tuple[Any, bool | None, dict[str, Any] | None]:
-        """Resolve fresh request-local grammar params and reasoning state."""
-        request_spec = getattr(payload, "structured_outputs", None)
-        spec = request_spec if request_spec is not None else record.structured_outputs
+        """Resolve fresh request-local grammar params and reasoning state.
+
+        ``spec`` is a forced tool_choice's grammar, used in place of caller or adapter outputs.
+        """
+        subject = "a required or named tool_choice with thinking enabled requires"
+        if spec is None:
+            subject = "structured outputs with thinking enabled require"
+            request_spec = getattr(payload, "structured_outputs", None)
+            spec = request_spec if request_spec is not None else record.structured_outputs
         if not spec:
             return None, None, None
 
         if enable_thinking:
             if self.reasoning_parser is None:
-                raise ValueError(
-                    "structured outputs with thinking enabled require a parser-enabled base model"
-                )
+                raise ValueError(f"{subject} a parser-enabled base model")
             if not getattr(payload, "messages", None):
-                raise ValueError(
-                    "structured outputs with thinking enabled require messages; raw prompt reasoning "
-                    "state is ambiguous"
-                )
+                raise ValueError(f"{subject} messages; raw prompt reasoning state is ambiguous")
 
         from vllm.sampling_params import StructuredOutputsParams
 

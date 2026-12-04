@@ -29,6 +29,9 @@ def _metric_line(record: dict) -> str:
     step, data = record["step"], record["data"]
     if isinstance(step, bool) or not isinstance(step, int) or not isinstance(data, dict):
         raise ValueError("invalid GRPO metric journal record")
+    if data.get("actor/entropy") is None and data.get("actor/entropy_loss") is not None:
+        # bypass mode measures entropy during the update rather than an old-log-prob pass.
+        data = {**data, "actor/entropy": data["actor/entropy_loss"]}
     fields = [f"step:{step}"]
     fields.extend(
         f"{key}:{value!r}"

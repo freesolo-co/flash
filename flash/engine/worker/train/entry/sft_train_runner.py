@@ -27,6 +27,7 @@ from flash.engine.plan.steps import sft_data_parallel_cards
 from flash.engine.worker.io.heartbeat import append_step_metrics
 from flash.engine.worker.runtime.state import WorkerContext
 from flash.engine.worker.train.entry import sft_train as _sft_train
+from flash.engine.worker.train.entry.sft_token_budget import sft_token_budget_multiplier
 from flash.engine.worker.verl.parallelism import ULYSSES_SEQUENCE_PARALLEL_SIZE
 
 RECIPE = _sft_train.RECIPE
@@ -98,6 +99,9 @@ class _SftModelSetup:
     save_freq: int
     gradient_checkpointing: bool
     reentrant_gradient_checkpointing: bool
+    # planned micro-batches one forward may pack (scales verl's max_token_len_per_gpu); memory-checked
+    # at the planned micro-batch, which bounds the per-rank one.
+    token_budget_multiplier: int = 1
 
 
 @dataclass(frozen=True)
@@ -437,6 +441,18 @@ def _prepare_sft_model(
         gradient_checkpointing
         and _sft_train._resolve_sft_reentrant_gradient_checkpointing(options.model_id)
     )
+    token_budget_multiplier = sft_token_budget_multiplier(
+        options,
+        seq_len=data.realized_max_length,
+        micro_batch=micro_batch,
+        gradient_checkpointing=gradient_checkpointing,
+        card_vram_gb=card_vram_gb,
+        active_params_b=active_params_b,
+        lora_rank=lora_rank,
+        vocab=vocab_size,
+        fused_ce=fused_ce,
+        model_revision=getattr(options, "model_revision", "") or "",
+    )
     return _SftModelSetup(
         download_seconds=download_seconds,
         setup_seconds=setup_seconds,
@@ -453,6 +469,7 @@ def _prepare_sft_model(
         save_freq=save_freq,
         gradient_checkpointing=gradient_checkpointing,
         reentrant_gradient_checkpointing=reentrant_gradient_checkpointing,
+        token_budget_multiplier=token_budget_multiplier,
     )
 
 
@@ -618,7 +635,9 @@ def _prepare_sft_child(
         "train_batch_size": model.train_batch_size,
         "max_length": data.max_length,
         "micro_batch": micro_batch,
-        "max_token_len_per_gpu": data.realized_max_length * micro_batch,
+        "max_token_len_per_gpu": data.realized_max_length
+        * micro_batch
+        * model.token_budget_multiplier,
         "custom_dataset_path": custom_dataset_path,
         "model_path": model_path,
         "lora_rank": model.lora_rank,

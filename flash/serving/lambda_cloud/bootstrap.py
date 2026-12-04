@@ -54,7 +54,7 @@ def identity():
         }
 
 
-def user_data(model, revision, credentials, tls):
+def user_data(model, revision, credentials, tls, *, canary_lane=False):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("Lambda workers require an exact source commit")
     env = {name: credentials[name] for name in GPU_SECRET_NAMES if credentials.get(name)}
@@ -75,6 +75,9 @@ def user_data(model, revision, credentials, tls):
             "PYTHONPATH": "/app",
         }
     )
+    if canary_lane:
+        # Reserved workers keep a liveness-canary lane for the reserved watchdog (worker.py).
+        env["FLASH_LAMBDA_CANARY_LANE"] = "1"
     # Docker env files cannot encode embedded newlines safely.
     if any("\n" in value or "\r" in value for value in env.values()):
         raise ValueError("worker environment contains a newline")

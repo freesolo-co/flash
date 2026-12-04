@@ -36,7 +36,11 @@ def _launch_helpers(monkeypatch):
     monkeypatch.setattr(resources, "firewall", fake)
     monkeypatch.setattr(resources, "cache_filesystem", fake)
     monkeypatch.setattr(bootstrap, "identity", lambda: {"key": "K", **TLS})
-    monkeypatch.setattr(bootstrap, "user_data", lambda m, rev, c, tls: f"init {rev} {tls['key']}")
+    monkeypatch.setattr(
+        bootstrap,
+        "user_data",
+        lambda m, rev, c, tls, canary_lane=False: f"init {rev} {tls['key']} lane={canary_lane}",
+    )
 
 
 class Store(dict):
@@ -128,7 +132,7 @@ async def test_launch_one_per_cycle_then_qualify_and_publish():
     body = api.launches[0]
     assert body["name"] == "flash-h100-reservation-20261127-1"
     assert body["firewall_rulesets"] == [{"id": "main-us-west-3"}]
-    assert body["user_data"] == f"init {REV} K"
+    assert body["user_data"] == f"init {REV} K lane=True"  # reserved VMs keep the canary lane
     assert store["slot-1"]["tls"] == TLS  # never the private key
 
     await tick(store, api, now=1200)
@@ -314,7 +318,9 @@ async def test_targeted_27b_slot_launches_qualifies_and_publishes_as_27b(
 
     booted = []
     monkeypatch.setattr(
-        bootstrap, "user_data", lambda m, rev, c, tls: booted.append(m) or f"init {m}"
+        bootstrap,
+        "user_data",
+        lambda m, rev, c, tls, canary_lane=False: booted.append(m) or f"init {m}",
     )
 
     class Large(Transport):

@@ -197,7 +197,7 @@ def test_thinking_logprobs_guard_is_post_resolution_policy():
     ],
 )
 def test_canonical_active_tools_reject_stop_sequences_that_collide_with_qwen_grammar(stream, stop):
-    with pytest.raises(OpenAIRequestError, match=r"grammar markers.*tool_choice='auto'"):
+    with pytest.raises(OpenAIRequestError, match=r"grammar markers.*while tools are active"):
         parse_chat_request(
             _payload(tools=_tools(), stop=stop, stream=stream),
             require_model=True,

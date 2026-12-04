@@ -25,7 +25,7 @@ from flash.providers.artifacts.channel import (
     make_artifact_text_reader,
 )
 from flash.providers.core.base import JobHandle, get_gpu_info
-from flash.providers.nebius import api, queue_board
+from flash.providers.nebius import api, queue_board, weight_cache
 from flash.providers.nebius.config import regions, scope_fingerprint
 from flash.providers.nebius.handles import SpotJobHandle, require_scope
 from flash.providers.nebius.pricing import hourly_rate
@@ -224,6 +224,7 @@ def submit_attempt(
     runtime_secrets=None,
     source_snapshot=None,
     deadline_at=None,
+    admissible_gpus=(),
 ):
     from flash.core.spec import gpu_count_of
     from flash.runtime_capsule import build_capsule
@@ -234,12 +235,20 @@ def submit_attempt(
     if count > get_gpu_info(allocated).max_count:
         raise ValueError(f"Nebius Spot does not support {count} GPUs of class {allocated}")
     owner_scope = scope_fingerprint()  # fails before queueing when Spot is not configured
-    from flash.providers.nebius.pricing import interchangeable
+    # every Spot class the allocator kept for this attempt competes (it already applied the run's
+    # memory need, executed width and any retry vram floor); the queue picks the lowest job cost.
+    # without that list, only classes at least as large as the allocated one.
+    from flash.providers.nebius.pricing import SPOT_GPUS, interchangeable
     from flash.providers.nebius.queue import wait_for_price
 
-    # Wait for every Spot class that can host this plan and take whichever comes up first.
+    admitted = tuple(
+        name
+        for name in dict.fromkeys(admissible_gpus or ())
+        if count in getattr(SPOT_GPUS.get(name), "counts", ())
+    )
+    classes = admitted or interchangeable(allocated, count) or (allocated,)
     offer = wait_for_price(
-        interchangeable(allocated, count) or (allocated,),
+        classes,
         spec.run_id,
         gpu_count=count,
         deadline_at=deadline_at,
@@ -282,6 +291,7 @@ def submit_attempt(
         capsule=capsule,
         disk_gb=spec.gpu.disk_gb,
         deadline_at=deadline_at,
+        weight_cache=weight_cache.plan(spec, payload),
     )
     persisted = detached = False
     try:

@@ -61,7 +61,7 @@ def test_worker_auth_lifecycle_and_exact_payload_forwarding():
         headers = {"Authorization": "Bearer private"}
         health = client.get("/health", headers=headers).json()
         assert health["base_model"] == MODEL
-        assert health["canary_lane"] is True
+        assert health["canary_lane"] is False  # pool workers: only reserved workers get the lane
         client.post("/lease", json={"generation_id": "g1"}, headers=headers)
         assert client.post("/generate", json=body, headers=headers).json() == {"text": "ok"}
         engine._generate.assert_awaited_once_with(
@@ -102,8 +102,62 @@ def test_bootstrap_forwards_only_gpu_credentials_and_pins_source(tls):
     assert "@sha256:" in content
     assert "a" * 40 in content
     assert "python -m flash.serving.lambda_cloud.worker" in content
+    assert "FLASH_LAMBDA_CANARY_LANE" not in files["/opt/flash/worker.env"]
+    reserved = json.loads(user_data(MODEL, "a" * 40, {}, tls, canary_lane=True).split("\n", 1)[1])
+    reserved_env = next(
+        base64.b64decode(item["content"]).decode()
+        for item in reserved["write_files"]
+        if item["path"] == "/opt/flash/worker.env"
+    )
+    assert "FLASH_LAMBDA_CANARY_LANE=1\n" in reserved_env
     with pytest.raises(ValueError, match="exact source"):
         user_data(MODEL, "main", {}, tls)
+
+
+def test_worker_reads_the_canary_lane_from_its_env(monkeypatch):
+    import flash.serving.lambda_cloud.worker as worker
+
+    monkeypatch.setattr(worker, "engine_overrides_for", lambda model: {"max_num_seqs": 8})
+    headers = {"Authorization": "Bearer private"}
+    monkeypatch.setenv(worker.CANARY_LANE_ENV, "1")
+    with TestClient(create_app(fake_engine(), "private")) as client:
+        health = client.get("/health", headers=headers).json()
+        assert (health["canary_lane"], health["capacity"]) == (True, 8)  # 7 users + 1 canary
+    monkeypatch.delenv(worker.CANARY_LANE_ENV)
+    with TestClient(create_app(fake_engine(), "private")) as client:
+        health = client.get("/health", headers=headers).json()
+        assert (health["canary_lane"], health["capacity"]) == (False, 8)  # 8 users
+
+
+@pytest.mark.anyio
+async def test_pool_worker_admits_users_on_every_engine_sequence(monkeypatch):
+    import flash.serving.lambda_cloud.worker as worker
+
+    monkeypatch.setattr(worker, "engine_overrides_for", lambda model: {"max_num_seqs": 2})
+    engine = fake_engine()
+    release = asyncio.Event()
+    started = []
+
+    async def generate(payload, record, expected, generation_id):
+        started.append(generation_id)
+        await release.wait()
+        return {"request_id": generation_id}
+
+    engine._generate = generate
+    app = create_app(engine, "private", canary_lane=False)
+    headers = {"Authorization": "Bearer private"}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://worker"
+    ) as client:
+        tasks = []
+        for generation_id in ("a", "b"):
+            app.state.generation_leases.renew(generation_id)
+            body = {"payload": {}, "record": {}, "generation_id": generation_id}
+            tasks.append(asyncio.create_task(client.post("/generate", json=body, headers=headers)))
+        await asyncio.sleep(0.1)
+        assert sorted(started) == ["a", "b"]  # both engine sequences admitted at once
+        release.set()
+        assert [(await t).status_code for t in tasks] == [200, 200]
 
 
 @pytest.mark.anyio
@@ -265,7 +319,7 @@ async def test_canary_lane_answers_while_regular_admission_is_full(monkeypatch):
         return {"request_id": generation_id}
 
     engine._generate = generate
-    app = create_app(engine, "private")
+    app = create_app(engine, "private", canary_lane=True)
     headers = {"Authorization": "Bearer private"}
 
     def body(generation_id, *, canary=False):
@@ -365,7 +419,7 @@ async def test_slow_lease_renewal_still_renews_on_its_own_pool(tls):
     async def handler(request):
         body = json.loads(request.content)
         if request.url.path == "/lease":
-            await asyncio.sleep(1.2 if renewed else 0)
+            await asyncio.sleep(1.1 if renewed else 0)
             renewed.append(body["generation_id"])
             return httpx.Response(200, json={"ok": True})
         await asyncio.sleep(4.0)
@@ -378,7 +432,7 @@ async def test_slow_lease_renewal_still_renews_on_its_own_pool(tls):
         assert transport.lease_client is not transport.client
         result = await transport.call("/generate", {"generation_id": "g-slow"})
         assert result["request_id"] == "g-slow"
-        # the initial lease plus at least one slow (1.2 s) renewal that completed
+        # the initial lease plus at least one slow (1.1 s) renewal that completed
         assert len(renewed) >= 2
     finally:
         await transport.aclose()
@@ -436,7 +490,7 @@ def test_worker_health_reports_admission_load():
         assert {k: idle[k] for k in ("running", "waiting", "in_flight")} == dict.fromkeys(
             ("running", "waiting", "in_flight"), 0
         )
-        assert idle["capacity"] == 64  # 63 request slots + the canary lane
+        assert idle["capacity"] == 64  # a pool worker admits users on all 64 sequences
         assert idle["engine_unfinished"] is None  # the fake engine has no vLLM output processor
         body = {"payload": {}, "record": {}, "generation_id": "g-load"}
         client.post("/lease", json={"generation_id": "g-load"}, headers=headers)

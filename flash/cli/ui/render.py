@@ -627,25 +627,51 @@ def exported(result: dict) -> str:
 
 
 def server_cost_panel(
-    rows: list[tuple[str, str | None]], total_usd: float, description: str
+    rows: list[tuple[str, str | None]],
+    total_usd: float,
+    description: str,
+    *,
+    expected_usd: float | None = None,
 ) -> str:
-    """Server-prepared quote with no invented local hardware or timing details."""
+    """Server-prepared quote with no invented local hardware or timing details.
+
+    ``expected_usd`` is the typical charge; when present the total is labelled as the estimate the
+    balance is checked against. neither is a limit: the final charge is metered training time.
+    """
     panel = _format_key_value_pairs(
         [(key, _paint(value, _ACCENT2) if key == "run" else value) for key, value in rows]
     )
-    total = (
-        f"  {_paint('TOTAL'.ljust(8), _GRAY, '1')} {_paint(_glyph('·', '-'), _FAINT)} "
+    sep = _paint(_glyph("·", "-"), _FAINT)
+    lines = []
+    if expected_usd is not None:
+        lines.append(
+            f"  {_paint('EXPECTED'.ljust(8), _GRAY, '1')} {sep} "
+            f"{_paint(format_usd(expected_usd), _TEAL, '1')} "
+            f"{_dim('typical charge; billed on metered training time')}"
+        )
+    lines.append(
+        f"  {_paint('TOTAL'.ljust(8), _GRAY, '1')} {sep} "
         f"{_paint(format_usd(total_usd), _TEAL, '1')}"
+        + (
+            f" {_dim('estimate your balance is checked against; final charge is metered')}"
+            if expected_usd is not None
+            else ""
+        )
     )
+    total = "\n".join(lines)
     return _stdout_encodable_text(f"{header('train', description)}\n{panel}\n{_rule()}\n{total}")
 
 
-def sft_cost_panel(rows: list[tuple[str, str | None]], total_usd: float) -> str:
+def sft_cost_panel(
+    rows: list[tuple[str, str | None]], total_usd: float, *, expected_usd: float | None = None
+) -> str:
     """Profile-backed cost estimate (sft), whose inputs are measured rather than modelled.
 
     The quote is frozen server-side; render only the rows supplied by its measured profile.
     """
-    return server_cost_panel(rows, total_usd, "cost estimate (packaged dataset rows)")
+    return server_cost_panel(
+        rows, total_usd, "cost estimate (packaged dataset rows)", expected_usd=expected_usd
+    )
 
 
 def project_created(project_id: str, name: str) -> str:

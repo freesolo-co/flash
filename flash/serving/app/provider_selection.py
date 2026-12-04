@@ -13,19 +13,23 @@ PROVIDERS = frozenset({"lambda", "modal"})
 DEFAULT_PROVIDER = "modal"
 FRESH_SECONDS = 1
 TIMEOUT_SECONDS = 5
-# Requests arriving this soon after a refresh starts wait for it (the normal,
-# fast path then routes on the fresh choice); later ones keep the stale choice.
-REVALIDATE_SECONDS = 2
+# How long a request holding a stale choice waits for the refresh it triggered. Zero:
+# revalidation runs in the background (stale-while-revalidate), so a routine refresh never
+# adds a control-plane round trip to a request. Only a model with no choice yet waits.
+REVALIDATE_SECONDS = 0
 LOG_EVERY_SECONDS = 60
 
 
 class ProviderSelection:
     """Per-model provider choice that never fails or queues a request on the decision.
 
-    A fresh choice is reused for one second. After that one refresh runs per model;
-    requests wait for it only within REVALIDATE_SECONDS of its start and otherwise
-    keep the previous choice. A slow or failing decision keeps the last choice (or
-    DEFAULT_PROVIDER before the first one) and is logged once per model per minute.
+    A fresh choice is reused for one second. After that one background refresh runs
+    per model while requests keep the previous choice (waiting at most
+    REVALIDATE_SECONDS for it); only the first decision for a model blocks, bounded by
+    the timeout. ``invalidate`` expires a choice early (e.g. after its provider failed)
+    so the next request starts a refresh. A slow or failing decision keeps the last
+    choice (or DEFAULT_PROVIDER before the first one) and is logged once per model per
+    minute.
     """
 
     def __init__(
@@ -59,6 +63,11 @@ class ProviderSelection:
         if remaining > 0:
             await asyncio.wait({task}, timeout=remaining)  # Never cancels the refresh.
         return self._choices.get(model, (choice or DEFAULT_PROVIDER, 0))[0]
+
+    def invalidate(self, model):
+        """Expire the current choice so the next request refreshes it in the background."""
+        if model in self._choices:
+            self._choices[model] = self._choices[model][0], 0
 
     async def _refresh(self, model):
         try:

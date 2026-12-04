@@ -66,7 +66,36 @@ async def test_selects_by_capacity_and_caches_concurrent_lookups():
     capacity.return_value = "modal"
     assert await selection.choose("model") == "lambda"
     now += 2
+    # A stale choice is served at once while the refresh runs in the background.
+    assert await selection.choose("model") == "lambda"
+    await asyncio.sleep(0)
     assert await selection.choose("model") == "modal"
+    assert capacity.await_count == 2
+
+
+@pytest.mark.anyio
+async def test_stale_choice_never_waits_and_invalidate_triggers_refresh():
+    now = 100
+    release = asyncio.Event()
+    capacity = AsyncMock(return_value="lambda")
+    selection = ProviderSelection(capacity, clock=lambda: now)
+    assert await selection.choose("model") == "lambda"
+
+    async def slow(model):
+        await release.wait()
+        return "modal"
+
+    capacity.side_effect = slow
+    selection.invalidate("model")  # e.g. the chosen provider just failed
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    assert await asyncio.gather(*(selection.choose("model") for _ in range(20))) == ["lambda"] * 20
+    assert loop.time() - started < 0.05
+    assert capacity.await_count == 2
+    release.set()
+    await asyncio.sleep(0.01)
+    assert await selection.choose("model") == "modal"
+    selection.invalidate("unknown")  # no choice yet: nothing to expire
 
 
 @pytest.mark.anyio

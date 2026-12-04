@@ -784,6 +784,35 @@ def rollout_max_num_seqs(rollout_batch: int) -> int:
     return max(_MIN_ROLLOUT_MAX_NUM_SEQS, int(rollout_batch))
 
 
+_VLLM_MAX_CUDAGRAPH_CAPTURE_SIZE = 512
+
+
+def rollout_cudagraph_capture_sizes(max_num_seqs: int) -> list[int]:
+    """the cuda-graph capture ladder for a rollout engine provisioned for ``max_num_seqs``.
+
+    vllm 0.19.1's default ladder (``_set_cudagraph_sizes``, see ``rollout_max_num_seqs``) runs to
+    ``min(2 * max_num_seqs, 512)``. the doubling exists for mixed prefill/decode batches and
+    speculative decoding. a grpo rollout uses neither in a way graphs help: the scheduler never
+    runs more than ``max_num_seqs`` decode tokens at once, prefill submits the whole group at once
+    (prompt tokens times sequences, past the ceiling for any real prompt), and no draft model is
+    configured. the top half of the
+    ladder is therefore captured and never replayed, and a lora run pays for it twice
+    (``cudagraph_specialize_lora``). this keeps vllm's rung shape -- ``1, 2, 4``, multiples of 8
+    below 256, multiples of 16 from 256 -- but stops at ``max_num_seqs`` itself, appended as the
+    last rung when it is not already one so a full decode batch still replays a graph. graphs stay
+    enabled; a batch above the last rung runs the piecewise-compiled model without a graph, exactly
+    as vllm does for any batch above its own ceiling.
+    """
+    if max_num_seqs <= 0:
+        raise ValueError("max_num_seqs must be positive")
+    ceiling = min(int(max_num_seqs), _VLLM_MAX_CUDAGRAPH_CAPTURE_SIZE)
+    sizes = {size for size in (1, 2, 4) if size <= ceiling}
+    sizes.update(range(8, min(ceiling + 1, 256), 8))
+    sizes.update(range(256, ceiling + 1, 16))
+    sizes.add(ceiling)
+    return sorted(sizes)
+
+
 def rollout_resident_overrides(sleep_unsupported: bool) -> list[str]:
     """verl overrides that pin the rollout engine resident, or ``[]`` to keep verl's default.
 

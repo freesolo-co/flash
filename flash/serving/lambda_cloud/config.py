@@ -11,6 +11,10 @@ LEDGER_NAME = "freesolo-lambda-serving-leases"
 SSH_KEY_NAME = "freesolo-serving"
 SERVER_NAME = "lambda-worker.internal"
 PORT = 8443
+# The worker's uvicorn keeps an idle keep-alive connection open this long (uvicorn's default is
+# 5 s). The proxy retires idle connections well before (transport.KEEPALIVE_EXPIRY_SECONDS), so it
+# never reuses one just as the worker closes it.
+WORKER_KEEPALIVE_SECONDS = 75
 HEARTBEAT_SECONDS = 30
 # An orphan cannot be reaped before the full startup + request budget expires.
 LEASE_SECONDS = 45 * 60 + 15 * 60 + 300

@@ -15,11 +15,11 @@ from flash.serve.request.tool_calls import (
     validate_tool_request_contract,
     validate_tool_stop_sequences,
 )
+from flash.serve.request.tool_choice import ToolChoice, normalize_tool_choice, tool_names
 from flash.serve.request.validation import (
     MAX_COMPRESSED_BYTES,
     MAX_SOURCE_CHARS,
     detached_messages,
-    has_image_blocks,
     normalize_messages,
     normalize_structured_outputs,
 )
@@ -43,6 +43,7 @@ _ALLOWED_REQUEST_KEYS = frozenset(
         "logprobs",
         "max_tokens",
         "messages",
+        "metadata",
         "model",
         "n",
         "parallel_tool_calls",
@@ -50,6 +51,7 @@ _ALLOWED_REQUEST_KEYS = frozenset(
         "response_format",
         "seed",
         "stop",
+        "store",
         "stream",
         "stream_options",
         "structured_outputs",
@@ -104,7 +106,7 @@ class NormalizedChatRequest:
     chat_template_kwargs: dict[str, Any]
     structured_outputs: dict[str, Any] | None
     tools: tuple[FunctionTool, ...] | None
-    tool_choice: str | None
+    tool_choice: ToolChoice | None
     parallel_tool_calls: bool | None
     stream: bool
     stream_options: dict[str, bool] | None
@@ -137,6 +139,7 @@ def parse_chat_request(
     stream = payload.get("stream", False)
     if type(stream) is not bool:
         raise OpenAIRequestError("stream must be a boolean")
+    _validate_ignored_bookkeeping(payload)
     temperature = _temperature(payload.get("temperature", 0.0))
     max_tokens = _max_tokens(payload.get("max_tokens", DEFAULT_MAX_TOKENS))
     top_p = _top_p(payload.get("top_p", 0.95))
@@ -180,8 +183,6 @@ def parse_chat_request(
         response_format = payload.get("response_format")
         if response_format is not None and response_format != {"type": "text"}:
             raise OpenAIRequestError("tools require a text response_format")
-        if has_image_blocks(messages, sequence_types=list):
-            raise OpenAIRequestError("tools cannot be combined with image messages")
 
     return NormalizedChatRequest(
         model=model,
@@ -217,7 +218,7 @@ def reject_thinking_logprobs(*, thinking: bool, logprobs: bool) -> None:
 def reject_tool_capability(
     *,
     tools: tuple[FunctionTool, ...] | None,
-    tool_choice: str | None,
+    tool_choice: ToolChoice | None,
     thinking: bool,
     tool_parser: str | None,
 ) -> None:
@@ -408,7 +409,7 @@ def _response_format(value: object) -> object:
 
 def _tool_controls(
     payload: dict[str, Any],
-) -> tuple[tuple[FunctionTool, ...] | None, str | None, bool | None]:
+) -> tuple[tuple[FunctionTool, ...] | None, ToolChoice | None, bool | None]:
     has_tools = "tools" in payload
     has_choice = "tool_choice" in payload
     has_parallel = "parallel_tool_calls" in payload
@@ -417,13 +418,31 @@ def _tool_controls(
             raise OpenAIRequestError("tool_choice and parallel_tool_calls require tools")
         return None, None, None
     tools = normalize_tools(payload["tools"], error_type=OpenAIRequestError)
-    choice = payload.get("tool_choice", "auto")
-    if type(choice) is not str or choice not in {"auto", "none"}:
-        raise OpenAIRequestError("tool_choice must be auto or none")
+    choice = normalize_tool_choice(
+        payload.get("tool_choice", "auto"), tool_names(tools), error_type=OpenAIRequestError
+    )
     parallel = payload.get("parallel_tool_calls", True)
     if parallel is not True:
         raise OpenAIRequestError("parallel_tool_calls must be true")
     return tools, choice, True
+
+
+def _validate_ignored_bookkeeping(payload: dict[str, Any]) -> None:
+    """accept openai's stored-completion bookkeeping, which has no effect on generation.
+
+    the official sdk sends `store` on every call. flash keeps no stored completions, so both
+    fields are validated for shape and then dropped rather than rejected as unknown.
+    """
+
+    store = payload.get("store")
+    if store is not None and type(store) is not bool:
+        raise OpenAIRequestError("store must be a boolean")
+    metadata = payload.get("metadata")
+    if metadata is not None and (
+        type(metadata) is not dict
+        or any(type(key) is not str or type(value) is not str for key, value in metadata.items())
+    ):
+        raise OpenAIRequestError("metadata must be an object of string values")
 
 
 def _stream_options(value: object, stream: bool) -> dict[str, bool] | None:

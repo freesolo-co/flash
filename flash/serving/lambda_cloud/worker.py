@@ -14,7 +14,7 @@ from flash.serving.app.timeouts import REQUEST_TIMEOUT_SECONDS
 from flash.serving.src.engine.lora_engine import _LoraEngineImpl
 from flash.serving.src.engine.model_config import engine_overrides_for
 
-from .config import PORT, validate_gpu
+from .config import PORT, WORKER_KEEPALIVE_SECONDS, validate_gpu
 from .leases import GenerationLeases
 from .profiles import engine_profile
 
@@ -36,6 +36,10 @@ class LambdaWorker(_LoraEngineImpl):
         if self._engine_dead():
             # Docker restarts the same worker; other models and replicas are isolated.
             os._exit(1)
+
+
+# Set to "1" in the worker env of reserved workers only (bootstrap.user_data(canary_lane=True)).
+CANARY_LANE_ENV = "FLASH_LAMBDA_CANARY_LANE"
 
 
 def _is_canary(body):
@@ -82,19 +86,29 @@ async def _acquire(lane, waiting):
         waiting[0] -= 1
 
 
-def create_app(engine, token):
+def _admission_lanes(max_num_seqs, canary_lane):
+    """``(user_capacity, user_slots, canary_slots)`` for a worker's ``max_num_seqs`` sequences.
+
+    A reserved worker holds one engine sequence back for the watchdog's liveness canary, so a
+    worker saturated by long, healthy generations still answers it promptly and only a hung
+    engine fails the probe. On-demand pool workers are never probed (only the reserved watchdog
+    sends canaries), so they admit user traffic on every engine sequence, canaries included.
+    """
+    user_capacity = max(1, max_num_seqs - 1) if canary_lane else max_num_seqs
+    slots = asyncio.Semaphore(user_capacity)
+    return user_capacity, slots, asyncio.Semaphore(1) if canary_lane else slots
+
+
+def create_app(engine, token, *, canary_lane=None):
     if not token:
         raise ValueError("worker bearer token is required")
+    if canary_lane is None:
+        canary_lane = os.environ.get(CANARY_LANE_ENV) == "1"
     max_num_seqs = int(engine_overrides_for(engine.base_model).get("max_num_seqs", 64))
-    # Hold one engine sequence back for the liveness canary so a worker saturated by long,
-    # healthy generations still answers it promptly; only a hung engine fails the probe.
-    slots = asyncio.Semaphore(max(1, max_num_seqs - 1))
-    canary_slots = asyncio.Semaphore(1)
+    user_capacity, slots, canary_slots = _admission_lanes(max_num_seqs, canary_lane)
     active = set()
     waiting = [0]  # generations queued for an admission slot
-    leases = GenerationLeases(
-        2 * int(engine_overrides_for(engine.base_model).get("max_num_seqs", 64))
-    )
+    leases = GenerationLeases(2 * max_num_seqs)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -128,8 +142,8 @@ def create_app(engine, token):
             **engine._health(),
             "deployment_sha": os.environ.get("FREESOLO_DEPLOYMENT_SHA", ""),
             # The watchdog judges a canary timeout as a hang only on workers with this lane.
-            "canary_lane": True,
-            **_load(engine, active, waiting, max(1, max_num_seqs - 1) + 1),
+            "canary_lane": canary_lane,
+            **_load(engine, active, waiting, user_capacity + int(canary_lane)),
         }
 
     @app.post("/register")
@@ -247,6 +261,7 @@ def main():
         ssl_keyfile="/run/flash/key.pem",
         ssl_certfile="/run/flash/cert.pem",
         access_log=False,
+        timeout_keep_alive=WORKER_KEEPALIVE_SECONDS,
         timeout_graceful_shutdown=REQUEST_TIMEOUT_SECONDS,
     )
 

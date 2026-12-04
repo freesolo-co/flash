@@ -14,6 +14,9 @@ from flash.providers.core.allocation_ranking import (  # re-exported: callers im
 from flash.providers.core.allocation_ranking import (
     allocation_summary as allocation_summary,
 )
+from flash.providers.core.allocation_ranking import (
+    single_card_when_one_fits,
+)
 from flash.providers.core.base import (
     GPU_INFO,
     Allocation,
@@ -52,34 +55,12 @@ from flash.providers.core.sharding import (
     SHARD_VRAM_EFFICIENCY,
     combined_vram_gb,
 )
+from flash.providers.core.vram_sizing import (  # noqa: F401  (re-exported)
+    required_vram_gb,
+    vram_headroom,
+)
 
 logger = get_logger(__name__)
-
-
-def vram_headroom() -> float:
-    """Sizing headroom multiplier; shared by submit-time allocator and parse-time provisional_gpu."""
-    return 1.1
-
-
-def required_vram_gb(
-    model_id: str,
-    algorithm: str,
-    *,
-    train=None,
-    thinking: bool = False,
-    model_revision: str = "",
-) -> int:
-    """VRAM required for the full run, sized to actual knobs via model_required_vram_gb."""
-    from flash.engine.plan.vram import model_required_vram_gb
-
-    return model_required_vram_gb(
-        model_id,
-        algorithm,
-        train=train,
-        thinking=thinking,
-        headroom=vram_headroom(),
-        model_revision=model_revision,
-    )
 
 
 # RunConfig field -> the `train` knob holding the same quantity. The two vocabularies differ, so
@@ -848,6 +829,44 @@ def _reject_pinned_misfit(available, need, executed_width, model_id, algorithm) 
             raise UnsupportedGpuError(lambda_unsupported_message(model_id, algorithm, need))
 
 
+def _resolve_providers(
+    provider: str, providers: tuple[str, ...]
+) -> tuple[str, tuple[str, ...], tuple[str, ...], tuple[str, ...] | None]:
+    """``(provider, providers, available, unpinned)`` for one allocation.
+
+    Normalizes and validates the pin and the preference order, drops the opt-in providers a run
+    did not pin, and narrows ``available`` to a pinned provider. ``unpinned`` keeps the set before
+    that narrowing so a rejection can ask what dropping the pin would restore.
+    """
+    provider = (provider or "").strip().lower()
+    if provider and provider not in PROVIDER_NAMES:
+        raise UnsupportedGpuError(
+            f"unknown provider {provider!r}; known providers: {', '.join(PROVIDER_NAMES)}"
+        )
+    try:
+        providers = validated_provider_preferences(
+            providers, allow_empty=isinstance(providers, tuple)
+        )
+    except (TypeError, ValueError) as exc:
+        raise UnsupportedGpuError(str(exc)) from exc
+    if provider and providers:
+        raise UnsupportedGpuError("provider and providers cannot both be set")
+    available = available_providers()
+    if providers in (("spot",), ("lambda",)):
+        provider = providers[0]
+    # Spot and Lambda are opt-in: only a run that pins one ever allocates on it.
+    available = tuple(
+        name for name in available if name not in PINNED_ONLY_PROVIDERS or name == provider
+    )
+    unpinned = None
+    if provider:
+        if provider not in available:
+            raise UnsupportedGpuError(f"requested provider {provider!r} is not configured")
+        unpinned = available
+        available = (provider,)
+    return provider, providers, available, unpinned
+
+
 def allocate(
     model_id: str,
     algorithm: str,
@@ -875,6 +894,8 @@ def allocate(
     # the authored request. an exact-unpacked run executes batch 1 at the measured length, so sizing
     # off the authored batch over-reserves (4 GB on a 4B at batch 8 / 4096) and can reject a card the
     # run would have fit on. `_fits` reads it too, so the requirement and the fit cannot disagree.
+    # read before allocation_shape turns an absent count into the two-card sharding ceiling.
+    custom_auto_sized = algorithm == "custom" and max_gpu_count is None
     if algorithm == "custom":
         provider, gpu_type, gpu_type_fallbacks, max_gpu_count = allocation_shape(
             model_id, provider, providers, gpu_type, gpu_type_fallbacks, max_gpu_count
@@ -892,33 +913,7 @@ def allocate(
         thinking=thinking,
         model_revision=model_revision,
     )
-    provider = (provider or "").strip().lower()
-    if provider and provider not in PROVIDER_NAMES:
-        raise UnsupportedGpuError(
-            f"unknown provider {provider!r}; known providers: {', '.join(PROVIDER_NAMES)}"
-        )
-    try:
-        providers = validated_provider_preferences(
-            providers, allow_empty=isinstance(providers, tuple)
-        )
-    except (TypeError, ValueError) as exc:
-        raise UnsupportedGpuError(str(exc)) from exc
-    if provider and providers:
-        raise UnsupportedGpuError("provider and providers cannot both be set")
-    available = available_providers()
-    if providers in (("spot",), ("lambda",)):
-        provider = providers[0]
-    # Spot and Lambda are opt-in: only a run that pins one ever allocates on it.
-    available = tuple(
-        name for name in available if name not in PINNED_ONLY_PROVIDERS or name == provider
-    )
-    # kept across the narrowing below so a rejection can ask what dropping the pin would restore.
-    unpinned = None
-    if provider:
-        if provider not in available:
-            raise UnsupportedGpuError(f"requested provider {provider!r} is not configured")
-        unpinned = available
-        available = (provider,)
+    provider, providers, available, unpinned = _resolve_providers(provider, providers)
     _reject_pinned_misfit(available, need, executed_width, model_id, algorithm)
 
     # allocate() is reachable directly, bypassing the parse gate entirely, so it resolves the
@@ -974,6 +969,8 @@ def allocate(
     candidates = _fitting_candidates(candidates, need, executed_width)
     if algorithm == "custom":
         candidates = fitting_candidates(candidates, model_id, sized_train, total_need=need)
+        if custom_auto_sized:
+            candidates = single_card_when_one_fits(candidates)
     supported_available = tuple(name for name in available if name not in structurally_unsupported)
     if not candidates:
         _raise_no_candidate_error(
@@ -994,7 +991,7 @@ def allocate(
     return _cheapest_allocation(
         candidates,
         need=need,
-        cost_per_step=None if provider == "spot" else cost_per_step,
+        cost_per_step=cost_per_step,
         provider_rank=provider_rank,
         preferred_width=preferred_width,
     )

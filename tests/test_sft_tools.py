@@ -181,12 +181,16 @@ def test_malformed_tools_fail_the_profile(tools) -> None:
         _prepare([_row(tools=tools)])
 
 
-def test_tools_on_an_image_row_are_refused(monkeypatch) -> None:
+def test_malformed_tools_on_an_image_row_fail_before_any_processor_is_resolved(
+    monkeypatch,
+) -> None:
+    # image rows accept tools now (tests/test_image_tool_rendering.py); a malformed declaration
+    # still fails with its own message while rows are collected, not as a processor error.
     import flash.content.multimodal as multimodal
 
     monkeypatch.setattr(multimodal, "record_has_images", lambda *_: True)
-    with pytest.raises(ValueError, match="not supported on image-bearing rows"):
-        _prepare([_row(tools=TOOLS)])
+    with pytest.raises(ValueError, match="sft tools"):
+        _prepare([_row(tools=[{"type": "function"}])])
 
 
 @pytest.mark.skipif(

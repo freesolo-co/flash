@@ -19,6 +19,10 @@ BOOT_TIMEOUT_FAILURE = "boot_timeout"
 # A VM reached running but its worker never showed liveness (e.g. a stuck image pull): also a fault
 # of that machine, so retry the same shape rather than raising the usable-VRAM floor.
 BOOT_STALL_FAILURE = "boot_stalled"
+# The provider refused the create because the account's GPU quota is full (Modal
+# ResourceExhaustedError) and nothing was provisioned. A larger GPU hits the same quota, so the run
+# requeues the same shape, bounded by cancellation and the run deadline, not the failure budget.
+QUOTA_EXHAUSTED_FAILURE = "quota_exhausted"
 # The provider may have accepted a create whose outcome cannot be reconciled. Never retried (a
 # second create could run beside an unseen first one), but the provider failed, not the run.
 UNRECONCILED_CREATE_FAILURE = "unreconciled_create"
@@ -26,6 +30,7 @@ UNRECONCILED_CREATE_FAILURE = "unreconciled_create"
 # refused). Never retried: the run fails saying there is no Spot capacity.
 SPOT_CAPACITY_EXHAUSTED_FAILURE = "spot_capacity_exhausted"
 CANDIDATE_RETRY_FAILURES = INFRA_RETRY_FAILURES | {
+    QUOTA_EXHAUSTED_FAILURE,
     "oom",
     "job_preempted",
     WORKER_RETRIABLE_FAILURE,
@@ -39,6 +44,7 @@ CACHE_FALLBACK_FAILURES = frozenset({"no_capacity", "poll_error"})
 INFRA_FAILURE_CLASS_FAILURES = INFRA_RETRY_FAILURES | {
     "job_preempted",
     UNRECONCILED_CREATE_FAILURE,
+    QUOTA_EXHAUSTED_FAILURE,
     SPOT_CAPACITY_EXHAUSTED_FAILURE,
     WORKER_RETRIABLE_FAILURE,
     BOOT_TIMEOUT_FAILURE,
@@ -338,6 +344,24 @@ def _finish(
     ), plan
 
 
+def _finish_requeue(
+    state: RetryState,
+    plan: RetryPlan,
+    observation: FailureObservation,
+    attempt: int,
+) -> tuple[RetryState, RetryPlan]:
+    """``_finish`` for a requeue that provisioned nothing, keeping a consumed stall retry visible.
+
+    The stall check reads only the previous decision; recording a quota or capacity requeue in its
+    place would let the next stall retry again. Such a requeue inherits ``stalled`` instead, so
+    stall -> requeue(s) -> stall still stops (no new snapshot field, so older planes read it).
+    """
+    prior = state.last_decision
+    if prior is not None and prior.failure == "stalled" and prior.plan.retry:
+        observation = replace(observation, failure="stalled")
+    return _finish(state, plan, observation, attempt)
+
+
 def _spot_preemption_plan(state: RetryState, chosen) -> tuple[RetryState, RetryPlan]:
     if chosen is None or chosen.provider != "spot":
         return state, RetryPlan(False, "not retrying")
@@ -396,9 +420,16 @@ def transition_failure(
         # Spot or Lambda refused the create for quota/capacity before provisioning anything. Like
         # an eviction, wait for the same shape: cancellation and the run deadline bound it, not the
         # failure budget, and a larger (pricier) GPU is never substituted.
-        return _finish(
+        return _finish_requeue(
             replace(state, cache_retry_shape=None),
             RetryPlan(True, f"requeuing {chosen.provider} capacity (provider refused the create)"),
+            observation,
+            attempt,
+        )
+    if failure == QUOTA_EXHAUSTED_FAILURE and chosen is not None:
+        return _finish_requeue(
+            replace(state, cache_retry_shape=None),
+            RetryPlan(True, f"requeuing {chosen.provider} capacity (GPU quota is full)"),
             observation,
             attempt,
         )
@@ -411,12 +442,30 @@ def transition_failure(
         # A submit that timed out or errored before any GPU was assigned is queue time, not a
         # failed training attempt: requeue like a refused create, bounded by cancellation and the
         # run deadline rather than the failure budget (custom runs have none).
-        return _finish(
+        return _finish_requeue(
             replace(state, cache_retry_shape=None),
             RetryPlan(True, f"requeuing {chosen.provider} capacity (submit failed before a GPU)"),
             observation,
             attempt,
         )
+    if failure == "stalled" and chosen is not None:
+        # a stall (worker went silent) says nothing about memory, so retry once on the SAME shape
+        # from the last checkpoint. climbing to larger GPUs only re-runs a deterministic hang on
+        # pricier hardware: replayed 2026-12-03, a 9B sft hang went L40S->A100->RTX Pro->H200->B200
+        # for $12.05 / ~2.9 h; one same-shape retry stops at 2 attempts, $2.83 / ~70 min.
+        prior = state.last_decision
+        repeated = prior is not None and prior.failure == "stalled" and prior.plan.retry
+        if repeated or state.infra_used >= state.infra_retries:
+            plan = RetryPlan(False, "not retrying: the same-shape stall retry also stalled")
+        else:
+            state = replace(state, infra_used=state.infra_used + 1, cache_retry_shape=None)
+            plan = RetryPlan(
+                True,
+                f"retrying stall on the same {chosen.gpu} @ {chosen.provider} "
+                "(resume from last checkpoint)",
+                state.infra_used,
+            )
+        return _finish(state, plan, observation, attempt)
     if failure not in CANDIDATE_RETRY_FAILURES:
         return _finish(state, RetryPlan(False, "not retrying"), observation, attempt)
     if chosen is None:

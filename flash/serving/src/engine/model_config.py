@@ -160,6 +160,10 @@ SERVING_MODELS: list[dict[str, Any]] = [
             "max_model_len": 262144,
             # Keep Modal admission aligned with this per-container scheduler capacity.
             "max_num_seqs": 64,
+            # Same prefill chunk as the 9B instruct (H100 trials: larger prefill batches improve
+            # throughput for concurrent long prompts). vLLM's 2048 default needs 12 steps to
+            # prefill a 24k prompt and caps one-token scoring, which is pure prefill.
+            "max_num_batched_tokens": 8192,
             "enforce_eager": False,
             "reasoning_parser": "qwen3",
         },
@@ -230,6 +234,9 @@ SERVING_MODELS: list[dict[str, Any]] = [
             "max_lora_rank": 64,
             "max_model_len": 262144,
             "max_num_seqs": 8,
+            # Larger prefill chunks than vLLM's 2048 default, as on the 9B tiers; needs a real-GPU
+            # boot on H100 to confirm graph capture and the KV budget before it deploys.
+            "max_num_batched_tokens": 8192,
             "enforce_eager": False,
             "reasoning_parser": "qwen3",
         },
