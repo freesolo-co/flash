@@ -331,20 +331,27 @@ def _run_cost_key(
 
 
 def custom_gpu_shape(model_id, provider, gpu_types, count):
-    """Custom training runs on exactly one GPU: one managed Modal GPU or one Spot GPU.
+    """Bound custom layer sharding to validated one/two-GPU Modal shapes or one Spot GPU.
 
-    An absent count means one card; any other count is rejected rather than layer-sharded. A Spot
-    custom session is reached directly over TLS instead of a provider tunnel.
+    Spot presets are 1 or 8 GPUs and custom sharding stops at two, so a Spot custom
+    session is exactly one card, reached directly over TLS instead of a provider tunnel.
     """
     from flash.core.catalog import validate_model_for_algorithm
 
     validate_model_for_algorithm(model_id, "custom")
-    if provider not in {"", "modal", "spot"}:
-        raise ValueError("custom training supports one managed Modal GPU or one Spot GPU")
-    if count is not None and (type(count) is not int or count != 1):
-        raise ValueError("custom training runs on exactly one GPU")
+    valid_count = count is None or type(count) is int
+    if provider == "spot":
+        if not valid_count or (count or 1) != 1:
+            raise ValueError("custom training on Spot supports exactly one GPU")
+    elif provider not in {"", "modal"} or not valid_count or (count or 1) not in (1, 2):
+        raise ValueError("custom training supports one or two managed Modal GPUs or one Spot GPU")
     allowed = tuple(gpu_types)
-    return provider or "modal", allowed[0] if allowed else "", allowed[1:], 1
+    if count is None:
+        # auto-size: Spot custom sessions are one card; Modal may layer-shard across two.
+        from flash.custom.placement import MAX_GPUS
+
+        count = 1 if provider == "spot" else MAX_GPUS
+    return provider or "modal", allowed[0] if allowed else "", allowed[1:], count
 
 
 def authored_gpu_ceiling(gpu_type: str, gpu_count: int | None) -> int | None:

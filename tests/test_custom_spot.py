@@ -54,13 +54,11 @@ def test_custom_gpu_shape_keeps_modal_default_and_allows_one_spot_gpu():
     from flash.providers.core.base import custom_gpu_shape
 
     assert custom_gpu_shape("Qwen/Qwen3.5-9B", "", ("H100",), None)[0] == "modal"
-    assert custom_gpu_shape("Qwen/Qwen3.5-9B", "modal", ("H100",), None)[3] == 1
-    with pytest.raises(ValueError, match="exactly one GPU"):
-        custom_gpu_shape("Qwen/Qwen3.5-9B", "modal", ("H100",), 2)
+    assert custom_gpu_shape("Qwen/Qwen3.5-9B", "modal", ("H100",), 2)[3] == 2
     assert custom_gpu_shape("Qwen/Qwen3.5-9B", "spot", ("H100",), None) == ("spot", "H100", (), 1)
     with pytest.raises(ValueError, match="exactly one GPU"):
         custom_gpu_shape("Qwen/Qwen3.5-9B", "spot", ("H100",), 2)
-    with pytest.raises(ValueError, match="one managed Modal GPU or one Spot GPU"):
+    with pytest.raises(ValueError, match="managed Modal GPUs or one Spot GPU"):
         custom_gpu_shape("Qwen/Qwen3.5-9B", "lambda", ("H100",), 1)
 
 
