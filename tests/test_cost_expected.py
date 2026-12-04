@@ -92,7 +92,7 @@ BRANCH_MEASURED = [
     _grpo(Q9B, "RTX Pro 6000", "modal", 30, 522.983, batch_size=8),
     _grpo(Q9B, "H100", "spot", 30, 464.766, batch_size=8),
     _grpo(Q9B, "H100", "spot", 30, 369.010, batch_size=2),
-    _grpo(Q35, "H200", "modal", 30, 755.002, cards=2, batch_size=4),
+    _grpo(Q35, "H200", "modal", 30, 870.5, cards=2, batch_size=4),  # no log-prob reuse (moe)
     _grpo(Q27, "B200", "modal", 30, 672.187, batch_size=4),
     _grpo(Q27, "B200", "spot", 30, 632.055, batch_size=4),
     _sft(Q08B, "H100", "modal", 144, 135.666, batch_size=8),

@@ -214,6 +214,8 @@ Expected / metered seconds:
 `tests/test_cost_expected.py` (`BRANCH_MEASURED`, `CUSTOM_MEASURED`) replays every run above offline:
 each must land within ±40%, the median within ±10%.
 
+Re-checked on e224b3a3 (11 runs): dense GRPO and SFT step times unchanged within noise (median +3%). 35B-A3B GRPO ran 15% slower (870 s vs 755 s) because MoE no longer reuses rollout log-probs; it reads 0.87 and replaces the older run in the tests.
+
 Not covered: L40S SFT (the planner no longer picks it for SFT); GRPO on 0.8B-Base and 4B Modal
 (those runs failed with ZeroLearningSignal); 35B-A3B GRPO on Spot (needs 183 GB); 35B custom on
 Modal (cancelled). The custom figure assumes a light controller with one `forward_backward` +
