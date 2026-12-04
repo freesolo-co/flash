@@ -16,6 +16,12 @@ from flash.content.stop_tokens import chat_stop_token_ids
 from flash.content.structured_options import vllm_structured_kwargs
 from flash.serve.request.runtime_support import argument_names, reasoning_compatibility_guard
 from flash.serve.request.tool_calls import tools_active
+from flash.serve.request.tool_choice import (
+    forced_tool_names,
+    parse_tools,
+    require_tool_call,
+    tool_choice_structured_outputs,
+)
 
 from .adapters import AdapterBinding, AdapterManager
 from .errors import (
@@ -83,14 +89,22 @@ class _StreamState:
     prompt_tokens: int | None = None
     cached_tokens: int = 0
     cached_reported: bool = False
+    forced: bool = False
 
     @classmethod
     def create(
-        cls, n: int, top_logprobs: int, tools: Any = None, *, thinking: bool = False
+        cls,
+        n: int,
+        top_logprobs: int,
+        tools: Any = None,
+        *,
+        thinking: bool = False,
+        forced: bool = False,
     ) -> _StreamState:
         return cls(
             n=n,
             top_logprobs=top_logprobs,
+            forced=forced,
             choices={
                 index: _ChoiceStreamState(
                     token_ids=[],
@@ -146,6 +160,7 @@ class _StreamState:
                 elif parsed.content:
                     choice.text += parsed.content
                     events.append((StreamDelta(index=index, text=parsed.content), None))
+            require_tool_call(self.forced, finish_reason, error_type=ServingRuntimeError)
             choice.finish_reason = finish_reason
             choice.tool_calls = tool_calls
             events.append(
@@ -168,8 +183,26 @@ class _StreamState:
             raise RuntimeNotReadyError("vllm ended with unterminated output choices")
 
 
+def _parse_tools(request: GenerationRequest) -> Any:
+    """the declarations the answer is parsed against; a named choice keeps only its own."""
+
+    if not tools_active(request.tools, request.tool_choice):
+        return None
+    return parse_tools(request.tools, request.tool_choice)
+
+
+def _forced(request: GenerationRequest) -> bool:
+    return bool(forced_tool_names(request.tools, request.tool_choice))
+
+
 def _generation_choice(
-    index: int, output: Any, *, top_logprobs: int, tools: Any = None, thinking: bool = False
+    index: int,
+    output: Any,
+    *,
+    top_logprobs: int,
+    tools: Any = None,
+    thinking: bool = False,
+    forced: bool = False,
 ) -> GenerationChoice:
     token_ids = tuple(int(value) for value in (getattr(output, "token_ids", None) or []))
     finish_reason = getattr(output, "finish_reason", None)
@@ -183,6 +216,7 @@ def _generation_choice(
             text = parsed.content or ""
             tool_calls = parsed.calls
             finish_reason = "tool_calls"
+    require_tool_call(forced, finish_reason, error_type=ServingRuntimeError)
     return GenerationChoice(
         index=index,
         text=text,
@@ -349,7 +383,6 @@ class VllmLoraRuntime:
                 raise PromptError("logprobs are not supported for thinking-enabled generation")
             self._validate_tools(request, thinking)
             structured = self._structured_state(request, adapter, thinking)
-            self._reject_tools_with_structured_outputs(request, structured)
             sampling = self._sampling_params(request, structured, streaming=False)
             prompt = await self._prepare_prompt(request, thinking)
             final_output = None
@@ -377,8 +410,9 @@ class VllmLoraRuntime:
                 top_logprobs=response_logprob_width(
                     request.top_logprobs, request.logprob_token_ids
                 ),
-                tools=request.tools if tools_active(request.tools, request.tool_choice) else None,
+                tools=_parse_tools(request),
                 thinking=bool(thinking),
+                forced=_forced(request),
             )
             for index, output in sorted(complete_indexed_outputs(final_output, n=request.n).items())
         )
@@ -407,7 +441,6 @@ class VllmLoraRuntime:
                 raise PromptError("logprobs are not supported for thinking-enabled generation")
             self._validate_tools(request, thinking)
             structured = self._structured_state(request, adapter, thinking)
-            self._reject_tools_with_structured_outputs(request, structured)
             sampling = self._sampling_params(request, structured, streaming=True)
             prompt = await self._prepare_prompt(request, thinking)
             output_stream = self._generate_stream(
@@ -430,8 +463,9 @@ class VllmLoraRuntime:
                 state = _StreamState.create(
                     request.n,
                     response_logprob_width(request.top_logprobs, request.logprob_token_ids),
-                    request.tools if tools_active(request.tools, request.tool_choice) else None,
+                    _parse_tools(request),
                     thinking=bool(thinking),
+                    forced=_forced(request),
                 )
                 output = first_output
                 while True:
@@ -603,14 +637,6 @@ class VllmLoraRuntime:
         if self.config.tool_parser != "qwen3_coder":
             raise PromptError("this serving engine is not qualified for tool calling")
 
-    @staticmethod
-    def _reject_tools_with_structured_outputs(
-        request: GenerationRequest,
-        structured: _StructuredState,
-    ) -> None:
-        if tools_active(request.tools, request.tool_choice) and structured.params is not None:
-            raise PromptError("tools cannot be combined with logprobs or structured outputs")
-
     def _structured_state(
         self,
         request: GenerationRequest,
@@ -623,15 +649,21 @@ class VllmLoraRuntime:
             if request_spec is not None
             else getattr(adapter, "structured_outputs", None)
         )
+        constraint = "structured outputs with thinking require"
+        if spec and tools_active(request.tools, request.tool_choice):
+            raise PromptError("tools cannot be combined with logprobs or structured outputs")
+        if not spec:
+            # a forced tool_choice is enforced through the same grammar path, so it inherits the
+            # reasoning parser's handoff: with thinking on, the constraint starts after `</think>`.
+            spec = tool_choice_structured_outputs(request.tools, request.tool_choice)
+            constraint = "a required or named tool_choice with thinking requires"
         if not spec:
             return _StructuredState()
         if thinking:
             if self.config.reasoning_parser is None:
-                raise PromptError(
-                    "structured outputs with thinking require a configured reasoning parser"
-                )
+                raise PromptError(f"{constraint} a configured reasoning parser")
             if request.messages is None:
-                raise PromptError("structured outputs with thinking require chat messages")
+                raise PromptError(f"{constraint} chat messages")
         from vllm.sampling_params import StructuredOutputsParams
 
         try:

@@ -93,7 +93,32 @@ def _reference_turns(messages: list[dict]) -> list[str]:
     assistant = [m for m in messages if m["role"].strip().lower() == "assistant"]
     # assistant turns only (a gold with no assistant message must echo, not replay user/system);
     # keep text-free turns positionally (empty string) so multi-turn replay stays aligned.
-    return [_message_text(m["content"]) for m in assistant]
+    return [_message_text(m["content"]) + _tool_call_text(m) for m in assistant]
+
+
+def _tool_call_text(message: dict) -> str:
+    """A gold turn's native `tool_calls`, as the raw text the policy model would emit for them.
+
+    The replayed string goes through `record_model_turn`, which parses raw model text into
+    `tool_calls` exactly as serving does. A gold turn in the structured OpenAI form -- `content`
+    null and the calls in `tool_calls`, the documented SFT target -- carries no text, so without
+    this the replay sent an empty turn: no call was parsed, the episode ended on turn one and a
+    correct tool environment failed the gate. Rendering with the serving grammar means the parser
+    recovers the same calls, so `step_episode` sees them and runs the tools. A call that cannot
+    be rendered is left out, so the env sees the malformed turn the replay really produced.
+    """
+    calls = message.get("tool_calls")
+    if not isinstance(calls, list) or not calls:
+        return ""
+    from flash.serve.request.tool_call_text import render_tool_call_text
+
+    rendered = []
+    for call in calls:
+        try:
+            rendered.append(render_tool_call_text(call))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return "".join(rendered)
 
 
 def _resolve_policy(reference_turns: list[str]) -> str:

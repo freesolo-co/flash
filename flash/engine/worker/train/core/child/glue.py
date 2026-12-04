@@ -25,9 +25,6 @@ from flash.engine.worker.train.core.child.tool_messages import (
 )
 
 _ALLOWED_MESSAGE_KEYS = frozenset({"role", "content", "reasoning_content"})
-# the processor glue path renders without tools, and a tool environment's images would need it to
-# render with them; refuse rather than glue a reply whose declarations silently disappeared.
-_TOOL_IMAGE_REPLY_ERROR = "environment replies with images are not supported for tool environments"
 _PROBE_PREFIX = "flash-env-glue-probe"
 # the media block types verl's own dataset parser substitutes for a placeholder, and the exact set
 # it then extracts (rl_dataset.py `_build_messages`: `<image>`/`<video>`/`<audio>` become blocks of
@@ -558,15 +555,26 @@ def _processor_glue_ids(
     *,
     apply_chat_template_kwargs: dict,
     mm_processor_kwargs: dict,
+    tools: list[dict] | None = None,
 ) -> list[int]:
-    """derive exact append-only glue with the processor that expands the new images."""
-    structured = validate_structured_messages(messages, source="environment reply")
+    """derive exact append-only glue with the processor that expands the new images.
+
+    a tool environment's declarations reach this render as ``tools=``, exactly as they reach the
+    text glue (``EnvGlueTokenizer``), so an image-bearing reply glues the same way serving renders
+    the conversation; tool-call arguments are decoded for the template the same way too.
+    """
+    structured = validate_structured_messages(
+        messages, source="environment reply", tools=tools is not None
+    )
     probe = _unique_glue_probe(structured)
+    template_kwargs = dict(apply_chat_template_kwargs)
+    if tools is not None:
+        template_kwargs["tools"] = tools
     rendered = processor.apply_chat_template(
-        _glue_conversation(probe, structured),
+        template_tool_messages(_glue_conversation(probe, structured)),
         tokenize=False,
         add_generation_prompt=True,
-        **apply_chat_template_kwargs,
+        **template_kwargs,
     )
     first = rendered.find(probe)
     if first < 0 or rendered.find(probe, first + len(probe)) >= 0:
@@ -622,8 +630,6 @@ def parent_environment_glue(
             tools=tools is not None,
         )
         return EnvGlueTokenizer(tokenizer, thinking=thinking, tools=tools)(transcript), []
-    if tools is not None:
-        raise ValueError(_TOOL_IMAGE_REPLY_ERROR)
     if processor is None:
         raise ValueError("environment reply carries images but the parent has no processor")
     from flash.content.multimodal import decode_image_descriptors
@@ -639,6 +645,7 @@ def parent_environment_glue(
                 "preserve_thinking": False,
             },
             mm_processor_kwargs={},
+            tools=tools,
         )
         return token_ids, processor_image_digests(processor, images)
     finally:
@@ -685,8 +692,6 @@ class EnvGlueProcessor:
                 tools=tools,
             )
             return EnvironmentReplyGlue(self.text(text_messages), [], [])
-        if tools:
-            raise ValueError(_TOOL_IMAGE_REPLY_ERROR)
         processor = getattr(self.loop_self, "processor", None)
         if processor is None:
             raise ValueError("environment reply carries images but the rollout has no processor")
@@ -699,6 +704,7 @@ class EnvGlueProcessor:
                 images,
                 apply_chat_template_kwargs=self.apply_chat_template_kwargs,
                 mm_processor_kwargs=mm_processor_kwargs,
+                tools=self.tools,
             )
             return EnvironmentReplyGlue(
                 token_ids, images, processor_image_digests(processor, images)

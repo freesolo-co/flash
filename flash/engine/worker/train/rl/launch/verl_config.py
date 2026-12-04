@@ -17,6 +17,7 @@ from flash.content.image_descriptors import MAX_IMAGES_PER_CONVERSATION
 from flash.content.multimodal import messages_with_decoded_images
 from flash.content.structured_outputs import reasoning_parser_for
 from flash.content.thinking import messages_for_chat_template
+from flash.content.training_template import training_template_kwargs
 from flash.engine.worker.runtime.state import WorkerContext
 from flash.engine.worker.train.entry.backend_common import (
     actor_fsdp_strategy_overrides,
@@ -122,11 +123,14 @@ def _processor_expanded_prompt(
     package_root: str | None,
     *,
     enable_thinking: bool,
+    tools: list[dict] | None = None,
 ) -> tuple[list[int], str]:
     """count a multimodal prompt after processor image-token expansion.
 
     a bare tokenizer undercounts image rows and can admit prompts the engine rejects. returns the
     expanded ids and rendered text so the caller can also inspect the chat template's think span.
+    ``tools`` render as ``tools=``, as verl's VL continuous-token builder renders the child's first
+    prompt, so the frozen ids the bridge authenticates match the ids the child generates from.
     """
     from flash.content.multimodal import decode_image_descriptors
 
@@ -136,8 +140,7 @@ def _processor_expanded_prompt(
         messages_for_chat_template(prepared),
         tokenize=False,
         add_generation_prompt=True,
-        enable_thinking=enable_thinking,
-        preserve_thinking=False,
+        **training_template_kwargs(enable_thinking, tools),
     )
     model_inputs = processor(
         text=[rendered], images=images or None, videos=None, return_tensors="pt"

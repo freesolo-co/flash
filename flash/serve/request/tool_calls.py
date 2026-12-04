@@ -113,13 +113,14 @@ def tools_wire(tools: Sequence[FunctionTool] | None) -> list[dict[str, Any]] | N
     return None if tools is None else [tool.wire() for tool in tools]
 
 
-def tools_active(tools: object, tool_choice: str | None) -> bool:
-    return tools is not None and tool_choice == "auto"
+def tools_active(tools: object, tool_choice: object) -> bool:
+    """declared tools reach the template and parser unless the caller chose `none`."""
+    return tools is not None and tool_choice is not None and tool_choice != "none"
 
 
 def validate_tool_control_presence(
     tools: object,
-    tool_choice: str | None,
+    tool_choice: object,
     parallel_tool_calls: bool | None,
     *,
     error_type: type[Exception] = ValueError,
@@ -131,7 +132,7 @@ def validate_tool_control_presence(
 def validate_tool_request_contract(
     *,
     tools: Sequence[FunctionTool] | None,
-    tool_choice: str | None,
+    tool_choice: object,
     thinking: bool,
     tool_parser: str | None,
     error_type: type[Exception] = ValueError,
@@ -148,7 +149,7 @@ def validate_tool_stop_sequences(
     stop: Sequence[str],
     *,
     tools: Sequence[FunctionTool] | None,
-    tool_choice: str | None,
+    tool_choice: object,
     error_type: type[Exception] = ValueError,
 ) -> None:
     if not tools_active(tools, tool_choice):
@@ -171,7 +172,7 @@ def validate_tool_stop_sequences(
     ):
         raise error_type(
             "stop sequences cannot overlap qwen tool-call grammar markers or whitespace separators "
-            "when tool_choice='auto'"
+            "while tools are active (tool_choice other than 'none')"
         )
 
 

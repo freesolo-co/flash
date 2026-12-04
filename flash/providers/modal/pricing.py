@@ -1,6 +1,7 @@
-"""Modal reservations and list-price estimates, retrieved 2026-10-18.
+"""Modal reservations and list-price estimates, retrieved 2026-12-03.
 
-https://modal.com/pricing lists Sandbox CPU/memory separately from Function compute.
+https://modal.com/pricing lists Sandbox CPU/memory separately from Function compute: Sandboxes are
+billed at the non-preemptible rate (3x list) for CPU and memory, and at standard GPU rates.
 These are estimates, not an invoice: CPU/RAM bursts, storage and network usage are not attributed to a run.
 """
 

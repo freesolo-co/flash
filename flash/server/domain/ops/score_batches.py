@@ -34,6 +34,16 @@ from fastapi import HTTPException
 from flash._internal.paths import data_dir
 from flash.server.platform import db
 
+# Re-exported: callers and tests use these as score_batches attributes.
+from .score_batch_admission import (  # noqa: F401
+    SHORT_ITEMS_PER_SLOT,
+    SHORT_MAX_PROMPT_CHARS,
+    SHORT_MAX_TOKENS,
+    WeightedSemaphore,
+    is_short_request,
+    request_units,
+)
+
 logger = logging.getLogger(__name__)
 
 MAX_REQUESTS = 20_000
@@ -51,13 +61,19 @@ PROBE_RETRY_SECONDS = 60
 ITEM_ATTEMPTS = 6
 ITEM_BACKOFF_SECONDS = 5
 ITEM_MAX_BACKOFF_SECONDS = 60
-# Generations in flight across every batch on this plane.
+# Generation slots in flight across every batch on this plane.
 MAX_INFLIGHT_ENV = "FLASH_SCORE_BATCH_MAX_INFLIGHT"
 # 5 reserved 9B-Base H100s (reserved.SLOT_COUNT) x 48 sequences, under each engine's 64-sequence
 # limit; a test keeps it in step with the fleet. At 32 per worker the 8-H100 fleet already logged
 # engine timeouts under 16k-token generations, so do not raise the per-worker share. 27B has no
-# reserved slot (it is served by its on-demand pool), so it adds nothing here.
+# reserved slot (it is served by its on-demand pool), so it adds nothing here. The budget counts
+# slots: a long request holds one, a short one (see SHORT_MAX_TOKENS) 1/SHORT_ITEMS_PER_SLOT of
+# one, so logprob scoring (max_tokens=1) runs many more requests at once without adding
+# long-generation load.
 DEFAULT_MAX_INFLIGHT = 240
+# Threads (requests in flight) one batch may use at most; a batch of short requests uses up to
+# concurrency * SHORT_ITEMS_PER_SLOT of them, a batch of long ones `concurrency`.
+MAX_BATCH_THREADS = 256
 # Batches this plane runs at once; the rest wait queued. Every running batch still shares the
 # MAX_INFLIGHT generation budget above, so raising this lets small batches start without adding
 # GPU load. Each running batch holds up to its `concurrency` mostly idle threads.
@@ -556,6 +572,8 @@ class _Batch:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.stop_at: float | None = None
+        # `concurrency` counts slots: long requests take a whole one, short ones a fraction.
+        self.budget = WeightedSemaphore(int(row["concurrency"]) * SHORT_ITEMS_PER_SLOT)
 
     # persistence -----------------------------------------------------------------------------
 
@@ -597,7 +615,10 @@ class _Batch:
         return {"id": self.row["key_id"], "auth_kind": self.row["auth_kind"]}
 
     def send(self, request: dict) -> dict:
-        with self.runner.inflight:
+        units = request_units(request)
+        # The batch's own budget first, then the plane-wide one; every sender takes them in this
+        # order, so neither wait can deadlock the other.
+        with self.budget.hold(units), self.runner.inflight.hold(units):
             # The slot may have been a long wait; never start a generation for a dead batch
             # or one past its deadline.
             self._check_live()
@@ -719,13 +740,20 @@ class _Batch:
                         unfinished=True,
                     )
 
-        workers = min(self.row["concurrency"], len(pending))
+        workers = min(self._threads(requests, pending), len(pending))
         with concurrent.futures.ThreadPoolExecutor(
             max_workers=workers, thread_name_prefix=f"score-{self.batch_id[-6:]}"
         ) as pool:
             futures = [pool.submit(worker) for _ in range(workers)]
             for future in futures:
                 future.result()
+
+    def _threads(self, requests: list, pending: list[int]) -> int:
+        """Threads to fan out on: enough to fill the batch's slot budget with its requests."""
+        concurrency = int(self.row["concurrency"])
+        if any(is_short_request(requests[index]["request"]) for index in pending):
+            return min(MAX_BATCH_THREADS, max(concurrency, concurrency * SHORT_ITEMS_PER_SLOT))
+        return concurrency
 
     def _run_item(self, index: int, entry: dict) -> None:
         last: BaseException | None = None
@@ -827,7 +855,8 @@ class ScoreBatchRunner:
         self.capacity_wait = capacity_wait_seconds() if capacity_wait is None else capacity_wait
         self.max_active = _max_active()
         self.stopping = threading.Event()
-        self.inflight = threading.BoundedSemaphore(_max_inflight())
+        # Slot budget for every batch on this plane, in units (SHORT_ITEMS_PER_SLOT per slot).
+        self.inflight = WeightedSemaphore(_max_inflight() * SHORT_ITEMS_PER_SLOT)
         self.active: dict[str, tuple[_Batch, threading.Thread]] = {}
         self._thread: threading.Thread | None = None
         self._last_cleanup = 0.0

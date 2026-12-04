@@ -1154,7 +1154,7 @@ def test_packaged_generation_request_rejects_active_tool_whitespace_stop() -> No
         )
 
 
-def test_generation_request_revalidates_tools_and_rejects_tool_images() -> None:
+def test_generation_request_revalidates_tools_and_accepts_tool_images() -> None:
     with pytest.raises(RuntimeConfigurationError, match="tools must be a nonempty array"):
         GenerationRequest(
             messages=[{"role": "user", "content": "weather"}],
@@ -1180,19 +1180,19 @@ def test_generation_request_revalidates_tools_and_rejects_tool_images() -> None:
             tool_choice="auto",
             parallel_tool_calls=True,
         )
-    with pytest.raises(RuntimeConfigurationError, match="image messages"):
-        GenerationRequest(
-            messages=[
-                {
-                    "role": "user",
-                    "content": [{"type": "image", "image": _data_uri()}],
-                }
-            ],
-            tools=_runtime_tools(),
-            tool_choice="auto",
-            parallel_tool_calls=True,
-        )
-    with pytest.raises(RuntimeConfigurationError, match=r"grammar markers.*tool_choice='auto'"):
+    image_request = GenerationRequest(
+        messages=[
+            {
+                "role": "user",
+                "content": [{"type": "image", "image": _data_uri()}],
+            }
+        ],
+        tools=_runtime_tools(),
+        tool_choice="auto",
+        parallel_tool_calls=True,
+    )
+    assert image_request.tool_choice == "auto"
+    with pytest.raises(RuntimeConfigurationError, match=r"grammar markers.*while tools are active"):
         GenerationRequest(
             messages=[{"role": "user", "content": "weather"}],
             tools=_runtime_tools(),
