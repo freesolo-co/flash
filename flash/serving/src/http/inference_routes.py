@@ -153,13 +153,10 @@ def _openai_model_id(payload: dict[str, Any]) -> str:
     return model_id.strip()
 
 
-@inference_router.post("/v1/chat/completions", tags=["openai"])
-async def chat_completions(payload: dict[str, Any], request: Request) -> Any:
-    context = ServingContext.of(request)
-    model_id = _openai_model_id(payload)
-    authorization = await context.authorize_inference(request, model_id)
+def parse_chat_payload(payload: dict[str, Any]) -> Any:
+    """Parse an OpenAI chat body, mapping request errors to their HTTP status."""
     try:
-        normalized = parse_chat_request(
+        return parse_chat_request(
             payload,
             require_model=True,
             allow_managed_selectors=False,
@@ -171,10 +168,10 @@ async def chat_completions(payload: dict[str, Any], request: Request) -> Any:
             else status.HTTP_422_UNPROCESSABLE_ENTITY
         )
         raise HTTPException(request_status, str(exc)) from exc
-    requested, target = await context.lookup.resolve(
-        model_id, org_id=_authorization_org_id(authorization)
-    )
-    traffic = require_attributed_traffic(authorization, target)
+
+
+def chat_generate_request(normalized: Any, model_id: str, target: Any) -> Any:
+    """The engine request for a parsed chat body against its resolved target."""
     effective_thinking = target.thinking
     if target.serve_base_model:
         override = normalized.chat_template_kwargs.get("enable_thinking")
@@ -195,7 +192,47 @@ async def chat_completions(payload: dict[str, Any], request: Request) -> Any:
         **normalized.chat_template_kwargs,
         "enable_thinking": effective_thinking,
     }
-    req = _parse_openai_generate(generate_fields)
+    return _parse_openai_generate(generate_fields)
+
+
+def chat_completion_response(
+    generation: dict[str, Any],
+    target: Any,
+    *,
+    completion_id: str,
+    created: int,
+    model_id: str,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """The OpenAI chat completion body and provenance headers for one finished generation."""
+    # already attested in `generate_once`, before usage was metered; this only strips the field
+    # off the body so it does not leak into the OpenAI-shaped response.
+    lora_request_adapter = generation.pop("lora_request_adapter", None)
+    active_checkpoint = generation.get("checkpoint")
+    provenance = _checkpoint_provenance(target, active_checkpoint)
+    response = openai_chat_completion(
+        completion_id=completion_id,
+        created=created,
+        model_id=model_id,
+        generation=generation,
+        provenance=provenance,
+    )
+    response_headers = _provenance_headers(provenance, active_checkpoint)
+    if target.is_checkpoint:
+        response_headers["X-Freesolo-LoRA-Request-Adapter"] = lora_request_adapter
+    return response, response_headers
+
+
+@inference_router.post("/v1/chat/completions", tags=["openai"])
+async def chat_completions(payload: dict[str, Any], request: Request) -> Any:
+    context = ServingContext.of(request)
+    model_id = _openai_model_id(payload)
+    authorization = await context.authorize_inference(request, model_id)
+    normalized = parse_chat_payload(payload)
+    requested, target = await context.lookup.resolve(
+        model_id, org_id=_authorization_org_id(authorization)
+    )
+    traffic = require_attributed_traffic(authorization, target)
+    req = chat_generate_request(normalized, model_id, target)
     stream = normalized.stream
     include_usage = normalized.include_usage
     await _await_until_disconnect(request, context.admit_inference(traffic, req, target))
@@ -237,21 +274,9 @@ async def chat_completions(payload: dict[str, Any], request: Request) -> Any:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "durable serving accounting unavailable"
         ) from exc
-    # already attested in `generate_once`, before usage was metered; this only strips the field
-    # off the body so it does not leak into the OpenAI-shaped response.
-    lora_request_adapter = generation.pop("lora_request_adapter", None)
-    active_checkpoint = generation.get("checkpoint")
-    provenance = _checkpoint_provenance(target, active_checkpoint)
-    response = openai_chat_completion(
-        completion_id=completion_id,
-        created=created,
-        model_id=model_id,
-        generation=generation,
-        provenance=provenance,
+    response, response_headers = chat_completion_response(
+        generation, target, completion_id=completion_id, created=created, model_id=model_id
     )
-    response_headers = _provenance_headers(provenance, active_checkpoint)
-    if target.is_checkpoint:
-        response_headers["X-Freesolo-LoRA-Request-Adapter"] = lora_request_adapter
     return JSONResponse(response, headers=response_headers)
 
 

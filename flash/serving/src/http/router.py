@@ -25,6 +25,7 @@ from flash.serve.contract.protocol import (
 from flash.serving.src.accounting.usage import AuthorizedTraffic
 from flash.serving.src.accounting.usage_outbox import OfflineUsageStore, UsageStore
 from flash.serving.src.http.adapter_routes import adapter_router
+from flash.serving.src.http.batch_routes import BATCH_CAPABILITY, batch_router
 from flash.serving.src.http.body_limit import RequestBodyLimitMiddleware
 from flash.serving.src.http.context import APP_STATE_ATTR, ServingContext
 from flash.serving.src.http.inference_routes import inference_router
@@ -39,6 +40,7 @@ _CLEANUP_TIMEOUT_SECONDS = 10.0
 _CAPABILITIES = (
     *sorted(REQUIRED_SERVING_CAPABILITIES),
     THINKING_STRUCTURED_OUTPUTS_DEFERRED_CAPABILITY,
+    BATCH_CAPABILITY,
 )
 
 
@@ -137,6 +139,7 @@ def build_serving_app(
 
     api.include_router(adapter_router)
     api.include_router(inference_router)
+    api.include_router(batch_router)
     return api
 
 
