@@ -166,6 +166,18 @@ MFU 0.85 -> 0.96 and attention coefficient 2.0 -> 1.77 (holdout MAPE 21% -> 17%)
 | Nebius SFT | 30 | 1.42 | — | 1.11 | 19% / 67% |
 | Spot GRPO (all) | 886 | 0.64 | 65% / 17% | 0.67 | 65% / 17% |
 
+Live arms (9B-Base, `testv10/manual/unit-conversion`, class picked by Flash):
+
+| run | provider / card | metered s | before | after |
+|---|---|---|---|---|
+| SFT 450 steps | Spot H200 | 246 | 1.43 | 0.95 |
+| SFT 450 steps | Modal L40S | 297 | 1.20 | 0.80 |
+| GRPO 30 steps, 64 completions × 384 | Modal RTX Pro 6000 | 397 | 4.20 | 4.31 |
+| GRPO 30 steps, 64 completions × 384 | Spot RTX Pro 6000 | 456 | 3.65 | 3.75 |
+
+Both GRPO arms (and 10 Nebius RTX Pro 6000 production runs at 2.3×) over-quote: the environment's
+completions stop far below the 384-token cap. Spot and Modal agree with each other on the same card.
+
 GRPO was **not** refit. A four-term production fit (floor, per-completion, per-token decode latency,
 batched FLOPs) did not beat the current model on an environment holdout (MAPE 76% → 88%). Metered
 GRPO time is dominated by each environment's reward latency and realized completion length, neither
