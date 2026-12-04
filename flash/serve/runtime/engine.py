@@ -16,7 +16,7 @@ from flash.content.stop_tokens import chat_stop_token_ids
 from flash.content.structured_options import vllm_structured_kwargs
 from flash.serve.request.runtime_support import argument_names, reasoning_compatibility_guard
 from flash.serve.request.tool_calls import tools_active
-from flash.serve.request.tool_choice import tool_choice_structured_outputs
+from flash.serve.request.tool_choice import parse_tools, tool_choice_structured_outputs
 
 from .adapters import AdapterBinding, AdapterManager
 from .errors import (
@@ -167,6 +167,14 @@ class _StreamState:
             raise RuntimeNotReadyError("vllm did not report the expanded prompt token count")
         if any(choice.finish_reason is None for choice in self.choices.values()):
             raise RuntimeNotReadyError("vllm ended with unterminated output choices")
+
+
+def _parse_tools(request: GenerationRequest) -> Any:
+    """the declarations the answer is parsed against; a named choice keeps only its own."""
+
+    if not tools_active(request.tools, request.tool_choice):
+        return None
+    return parse_tools(request.tools, request.tool_choice)
 
 
 def _generation_choice(
@@ -377,7 +385,7 @@ class VllmLoraRuntime:
                 top_logprobs=response_logprob_width(
                     request.top_logprobs, request.logprob_token_ids
                 ),
-                tools=request.tools if tools_active(request.tools, request.tool_choice) else None,
+                tools=_parse_tools(request),
                 thinking=bool(thinking),
             )
             for index, output in sorted(complete_indexed_outputs(final_output, n=request.n).items())
@@ -429,7 +437,7 @@ class VllmLoraRuntime:
                 state = _StreamState.create(
                     request.n,
                     response_logprob_width(request.top_logprobs, request.logprob_token_ids),
-                    request.tools if tools_active(request.tools, request.tool_choice) else None,
+                    _parse_tools(request),
                     thinking=bool(thinking),
                 )
                 output = first_output

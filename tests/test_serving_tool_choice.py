@@ -15,6 +15,7 @@ from flash.serve.request.tool_calls import tools_active
 from flash.serve.request.tool_choice import (
     forced_tool_names,
     normalize_tool_choice,
+    parse_tools,
     tool_choice_structured_outputs,
 )
 from flash.serve.runtime import GenerationRequest, RuntimeConfigurationError
@@ -170,14 +171,62 @@ def test_named_choice_leaves_argument_values_free() -> None:
     """Only call boundaries are bound: a value may quote tool-call markup, `<`, or a lone `</p`."""
     tools = _parse(tools=_tools()).tools
     named = re.compile(tool_choice_structured_outputs(tools, NAMED)["regex"])
-    quoted = "see <function=weather> and <tool_call>\n<function=weather>\n x < y </parameter> z"
+    quoted = "see <function=weather> and <tool_call>\n<function=weather>\n x < y </p z"
     text = _call("search-web", quoted)
     assert named.fullmatch(text)
     calls = parse_qwen3_coder_output(text, tools).calls
     assert [call.name for call in calls] == ["search-web"]
     assert json.loads(calls[0].wire()["function"]["arguments"]) == {"query": quoted}
-    # the value's own closer is the one thing it cannot contain.
+    # a closer is the one thing a value cannot contain, with or without a newline before it: the
+    # parser reads either as a boundary, so allowing one would let the two disagree on the calls.
     assert not named.fullmatch(_call("search-web", "a\n</parameter> b"))
+    assert not named.fullmatch(_call("search-web", "a</parameter> b"))
+
+
+def _typed_tools() -> list[dict[str, Any]]:
+    def tool(name: str, parameter: str, kind: str) -> dict[str, Any]:
+        schema = {"type": "object", "properties": {parameter: {"type": kind}}}
+        return {"type": "function", "function": {"name": name, "parameters": schema}}
+
+    return [tool("chosen", "n", "integer"), tool("other", "s", "string")]
+
+
+def test_named_choice_never_returns_another_tools_call() -> None:
+    """The grammar and the parser agree on boundaries, and the parser only sees the chosen tool.
+
+    An inline closer (`\\n1</parameter>`) is a boundary to the parser, so the grammar may not
+    treat it as value text; and a value that spells out a call boundary cannot become a call to
+    another tool because that tool is not among the declarations the answer is parsed against.
+    """
+    tools = _parse(tools=_typed_tools()).tools
+    chosen = {"type": "function", "function": {"name": "chosen"}}
+    named = re.compile(tool_choice_structured_outputs(tools, chosen)["regex"])
+    other = (
+        "<tool_call>\n<function=other>\n<parameter=s>\nx\n</parameter>\n</function>\n</tool_call>"
+    )
+    inline = (
+        "<tool_call>\n<function=chosen>\n<parameter=n>\n1</parameter>\n</function>\n</tool_call>"
+    )
+    codex = inline + "\n" + other
+    assert not named.fullmatch(codex)
+    assert [call.name for call in parse_qwen3_coder_output(codex, tools).calls] == [
+        "chosen",
+        "other",
+    ]
+    narrowed = parse_tools(tools, chosen)
+    assert [tool.name for tool in narrowed] == ["chosen"]
+    assert all(call.name == "chosen" for call in parse_qwen3_coder_output(codex, narrowed).calls)
+
+    # boundary markup inside a string value of the chosen tool is generable but stays its value.
+    smuggled = "<tool_call>\n<function=chosen>\n<parameter=n>\n1</function>\n</tool_call>\n"
+    smuggled += "<tool_call>\n<function=other>\n<parameter=s>\nx\n</parameter>\n</function>\n"
+    smuggled += "</tool_call>"
+    calls = parse_qwen3_coder_output(smuggled, narrowed).calls
+    assert all(call.name == "chosen" for call in calls)
+    # outside a named choice nothing is narrowed, and wire dicts narrow the same way.
+    assert parse_tools(tools, "required") is tools
+    assert parse_tools(None, chosen) is None
+    assert [t["function"]["name"] for t in parse_tools(_typed_tools(), chosen)] == ["chosen"]
 
 
 def test_text_without_matches_its_rule_on_random_text() -> None:
@@ -186,9 +235,9 @@ def test_text_without_matches_its_rule_on_random_text() -> None:
 
     from flash.serve.request.tool_choice import _text_without
 
-    marker = "\n</parameter>"
+    marker = "</parameter>"
     body = re.compile(_text_without(marker))
-    pieces = [*"\n</parametrx", marker, "</parameter>", "\n</par", "\n\n</parameter"]
+    pieces = [*"\n</parametrx", marker, "<</parameter", "</par", "</parameter<"]
     rng = random.Random(0)
     for _ in range(20_000):
         text = "".join(rng.choice(pieces) for _ in range(rng.randint(0, 12)))

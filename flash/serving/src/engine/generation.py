@@ -16,7 +16,7 @@ from flash.serve.request.tool_calls import (
     tools_active,
     validate_tool_request_contract,
 )
-from flash.serve.request.tool_choice import tool_choice_structured_outputs
+from flash.serve.request.tool_choice import parse_tools, tool_choice_structured_outputs
 from flash.serve.runtime.sampling import (
     complete_indexed_outputs,
     indexed_outputs,
@@ -144,7 +144,8 @@ def _active_tools(payload: OpenAIGenerateRequest) -> Any:
     if not tools_active(payload.tools, payload.tool_choice):
         return None
     assert payload.tools is not None
-    return normalize_tools(payload.tools)
+    # a named choice parses against its own declaration only, so no other tool's call is returned.
+    return parse_tools(normalize_tools(payload.tools), payload.tool_choice)
 
 
 def _structured_state(

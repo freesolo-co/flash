@@ -82,6 +82,22 @@ def forced_tool_names(tools: Sequence[Any] | None, tool_choice: object) -> tuple
     return None
 
 
+def parse_tools(tools: Sequence[Any] | None, tool_choice: object) -> Sequence[Any] | None:
+    """the declarations the answer is parsed against: only the named one under a named choice.
+
+    the prompt still shows every declared tool, but a named choice must never return a call to
+    another one. the decoding constraint steers generation toward that, and parsing against the
+    chosen declaration alone is what guarantees it: whatever the text, the parser cannot emit a
+    call to a name it was not given.
+    """
+
+    if tools is None or not isinstance(tool_choice, Mapping):
+        return tools
+    chosen = tool_choice["function"]["name"]
+    names = tool_names(tools) or ()
+    return [tool for tool, name in zip(tools, names, strict=True) if name == chosen]
+
+
 def tool_choice_structured_outputs(
     tools: Sequence[Any] | None, tool_choice: object
 ) -> dict[str, Any] | None:
@@ -110,13 +126,14 @@ def _named_calls_only(name: str) -> str:
     A named choice binds every call, so the answer is spelled out structurally -- one or more
     ``<tool_call>\\n<function=NAME>\\n`` blocks of ``<parameter=P>\\nVALUE\\n</parameter>\\n``
     entries closed by ``</function>\\n</tool_call>`` -- instead of scanning the raw text for
-    ``<function=``. That binds the name exactly at the call boundaries the parser splits on, while a
-    parameter value stays free text: a ``write_file`` call whose content quotes
-    ``<function=weather>`` is still generable and parses as one ``write_file`` call. The only text
-    a value cannot contain is the ``\\n</parameter>`` that closes it. Parameter names are left to
-    the parser's declaration check rather than escaped into the pattern.
+    ``<function=``. A parameter value stays free text, so a ``write_file`` call whose content quotes
+    ``<function=weather>`` is still generable and parses as one ``write_file`` call, except that it
+    cannot contain ``</parameter>``: the parser treats any such closer followed by the next opener
+    as a real boundary, newline or not, so the only closers in a constrained answer are the
+    structural ones and the two read the same calls. Parameter names are left to the parser's
+    declaration check, and ``parse_tools`` keeps the parser to the chosen declaration regardless.
     """
-    value = _text_without(f"\n{PARAMETER_END}")
+    value = _text_without(PARAMETER_END)
     parameter = rf"{PARAMETER_START}[^>\n]+>\n{value}\n{PARAMETER_END}\n"
     call = rf"{TOOL_CALL_START}\n{FUNCTION_START}{name}>\n({parameter})*{FUNCTION_END}\n{TOOL_CALL_END}"
     return rf"\s*({call}\s*)+"

@@ -1531,6 +1531,46 @@ def test_forced_tool_choice_constrains_the_answer_to_open_a_declared_call(
 
 
 @pytest.mark.parametrize("streaming", [False, True], ids=["buffered", "streaming"])
+@pytest.mark.parametrize(
+    ("tool_choice", "names"),
+    [
+        ("required", ["weather", "search-web"]),
+        ({"type": "function", "function": {"name": "weather"}}, ["weather"]),
+    ],
+    ids=["required", "named"],
+)
+def test_named_tool_choice_never_returns_another_tools_call(streaming, tool_choice, names) -> None:
+    """even if the text holds a call to another declared tool, a named choice returns none of it."""
+    runtime = VllmLoraRuntime(EngineConfig(model="model", tool_parser="qwen3_coder"))
+    asyncio.run(runtime.start())
+    engine = _Engine.latest
+    assert engine is not None
+    stray = (
+        "<tool_call>\n<function=search-web>\n<parameter=query>\nq\n</parameter>\n</function>\n"
+        "</tool_call>"
+    )
+    engine.responses.append([_output(FORCED_CALL + "\n" + stray, [1, 2])])
+    request = GenerationRequest(
+        messages=[{"role": "user", "content": "weather in paris?"}],
+        tools=FORCED_TOOLS,
+        tool_choice=tool_choice,
+        parallel_tool_calls=True,
+    )
+
+    result = _run_tool_request(runtime, request, streaming)
+
+    returned = [call.name for call in result.choices[0].tool_calls]
+    if tool_choice == "required":
+        assert returned == names
+    else:
+        # the grammar no longer admits this text; if it appears anyway the stray call names a tool
+        # the parser was not given, so the answer fails closed as content, never as that call.
+        assert returned == []
+        assert "search-web" in result.choices[0].text
+    asyncio.run(runtime.close())
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["buffered", "streaming"])
 def test_forced_tool_choice_with_thinking_defers_the_constraint_past_reasoning(streaming) -> None:
     runtime = VllmLoraRuntime(
         EngineConfig(model="model", tool_parser="qwen3_coder", reasoning_parser="qwen3")

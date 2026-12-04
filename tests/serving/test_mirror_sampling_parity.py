@@ -1127,6 +1127,25 @@ def test_hosted_forced_tool_choice_constrains_the_answer_opening(
     }
 
 
+def test_hosted_named_tool_choice_parses_against_the_chosen_declaration_only() -> None:
+    from flash.serving.src.engine.generation import _active_tools, _payload
+
+    def parse_names(tool_choice: Any) -> list[str]:
+        payload, _ = _payload(
+            {
+                "model_id": "adapter",
+                "messages": [{"role": "user", "content": "weather in paris?"}],
+                "tools": _forced_tool_payload(),
+                "tool_choice": tool_choice,
+                "parallel_tool_calls": True,
+            }
+        )
+        return [tool.name for tool in _active_tools(payload)]
+
+    assert parse_names("required") == ["weather", "search-web"]
+    assert parse_names({"type": "function", "function": {"name": "search-web"}}) == ["search-web"]
+
+
 @pytest.mark.parametrize("streaming", [False, True], ids=["buffered", "streaming"])
 def test_hosted_forced_tool_choice_rejects_persisted_structured_default(streaming: bool) -> None:
     vllm_engine = _RecordingToolEngine()
