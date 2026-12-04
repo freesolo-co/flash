@@ -291,7 +291,6 @@ def test_openai_platform_fields_are_accepted_and_ignored() -> None:
         prompt_cache_key="k",
         safety_identifier="s",
         verbosity="low",
-        logit_bias={"50256": -100},
         modalities=["text"],
         store=False,
         metadata={"job": "x"},
@@ -593,3 +592,36 @@ def test_a_surrogate_in_a_custom_grammar_is_a_request_error() -> None:
     }
     with pytest.raises(OpenAIRequestError, match="unpaired surrogate"):
         _parse(tools=[bad])
+
+
+def test_a_union_with_an_enum_branch_keeps_digit_text_a_string() -> None:
+    tools = _nullable_tools({"anyOf": [{"type": "string", "enum": ["123"]}, {"type": "boolean"}]})
+    (call,) = parse_qwen3_coder_output(_call("lookup", x="123"), tools).calls
+    assert json.loads(call.arguments)["x"] == "123"
+
+
+@pytest.mark.parametrize("extra", [{"required": 1}, {"properties": 1}])
+def test_malformed_fields_beside_all_of_do_not_crash(extra: dict[str, Any]) -> None:
+    """a malformed keyword is shown to the model like any other, never a server error."""
+
+    parameters = {"type": "object", "allOf": [{"type": "object"}], **extra}
+    request = _parse(
+        tools=[{"type": "function", "function": {"name": "f", "parameters": parameters}}]
+    )
+    assert request.tools[0].name == "f"
+
+
+@pytest.mark.parametrize(
+    ("fields", "match"),
+    [
+        ({"logit_bias": {"50256": -100}}, "unsupported chat request field"),
+        ({"audio": {"voice": "alloy", "format": "wav"}}, "unsupported chat request field"),
+        ({"web_search_options": {}}, "unsupported chat request field"),
+        ({"modalities": ["text", "audio"]}, "flash returns text only"),
+    ],
+)
+def test_fields_that_would_change_the_output_are_not_silently_ignored(
+    fields: dict[str, Any], match: str
+) -> None:
+    with pytest.raises(OpenAIRequestError, match=match):
+        _parse(**fields)

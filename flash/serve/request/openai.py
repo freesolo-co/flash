@@ -71,23 +71,19 @@ _ALLOWED_REQUEST_KEYS = frozenset(
         "reasoning_effort",
     }
 )
-# openai fields that only steer openai's own platform (caching, routing, abuse attribution, audio,
-# hosted search, predicted outputs, token biasing). they are accepted and dropped, so an unmodified
-# openai client request is served instead of rejected.
-_IGNORED_OPENAI_KEYS = frozenset(
-    {
-        "audio",
-        "logit_bias",
-        "modalities",
-        "prediction",
-        "prompt_cache_key",
-        "safety_identifier",
-        "service_tier",
-        "user",
-        "verbosity",
-        "web_search_options",
-    }
-)
+# openai fields that only steer openai's own platform (caching, routing, abuse attribution,
+# predicted outputs, output hints), with the json type a client sends. they are type-checked and
+# dropped, so an unmodified openai client request is served instead of rejected. fields that change
+# what comes back (logit_bias, audio, web_search_options) stay unsupported rather than ignored.
+_IGNORED_OPENAI_FIELDS: dict[str, type] = {
+    "modalities": list,
+    "prediction": dict,
+    "prompt_cache_key": str,
+    "safety_identifier": str,
+    "service_tier": str,
+    "user": str,
+    "verbosity": str,
+}
 # `none` and `minimal` ask for no reasoning; every other effort asks for thinking.
 _REASONING_EFFORTS = {
     "none": False,
@@ -162,7 +158,7 @@ def parse_chat_request(
 
     if type(payload) is not dict:
         raise OpenAIRequestError("request body must be a json object")
-    allowed = _ALLOWED_REQUEST_KEYS | _IGNORED_OPENAI_KEYS
+    allowed = _ALLOWED_REQUEST_KEYS | set(_IGNORED_OPENAI_FIELDS)
     if not allow_managed_selectors:
         allowed = allowed - {"checkpoint_id"}
     deprecated = sorted({"functions", "function_call"} & set(payload))
@@ -488,8 +484,14 @@ def _openai_aliases(payload: dict[str, Any]) -> dict[str, Any]:
     """
 
     rewritten = {key: value for key, value in payload.items() if value is not None}
-    for key in _IGNORED_OPENAI_KEYS & set(rewritten):
-        _validate_ignored_field(key, rewritten.pop(key))
+    for key in set(_IGNORED_OPENAI_FIELDS) & set(rewritten):
+        value = rewritten.pop(key)
+        expected = _IGNORED_OPENAI_FIELDS[key]
+        if type(value) is not expected:
+            kind = {dict: "an object", list: "an array", str: "a string"}[expected]
+            raise OpenAIRequestError(f"{key} must be {kind}")
+        if key == "modalities" and value != ["text"]:
+            raise OpenAIRequestError('modalities must be ["text"]; flash returns text only')
     if "max_completion_tokens" in rewritten:
         value = rewritten.pop("max_completion_tokens")
         if "max_tokens" in rewritten and rewritten["max_tokens"] != value:
@@ -510,26 +512,6 @@ def _openai_aliases(payload: dict[str, Any]) -> dict[str, Any]:
         elif "chat_template_kwargs" not in rewritten:
             rewritten["chat_template_kwargs"] = {"enable_thinking": _REASONING_EFFORTS[effort]}
     return rewritten
-
-
-def _validate_ignored_field(key: str, value: object) -> None:
-    """reject only a value no openai client could send; the field is then dropped."""
-
-    expected: dict[str, tuple[type, ...]] = {
-        "audio": (dict,),
-        "logit_bias": (dict,),
-        "modalities": (list,),
-        "prediction": (dict,),
-        "prompt_cache_key": (str,),
-        "safety_identifier": (str,),
-        "service_tier": (str,),
-        "user": (str,),
-        "verbosity": (str,),
-        "web_search_options": (dict,),
-    }
-    if type(value) not in expected[key]:
-        kind = {dict: "an object", list: "an array", str: "a string"}[expected[key][0]]
-        raise OpenAIRequestError(f"{key} must be {kind}")
 
 
 def _validate_ignored_bookkeeping(payload: dict[str, Any]) -> None:

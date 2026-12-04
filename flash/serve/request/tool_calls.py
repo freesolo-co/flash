@@ -737,12 +737,9 @@ def _composed_schema(
         containers = any(member in {"array", "object"} for member in types)
         if containers or any("enum" in branch for branch in reduced):
             # a member's own shape cannot be enforced across branches, only the union of types.
-            return None if "string" in types else _json_value_schema(types)
+            return _any_schema(types) if "string" in types else _json_value_schema(types)
         return types
-    branches = raw.get("allOf")
-    if type(branches) is list and len(branches) == 1 and type(branches[0]) is dict:
-        merged = {**branches[0], **{k: v for k, v in raw.items() if k != "allOf"}}
-        return _normalize_schema(merged, path, depth=depth, refs=refs, **nested)
+    # `allOf` was already folded into the node by `_merge_all_of` where that is exact.
     return None
 
 

@@ -47,6 +47,8 @@ def _merge_all_of(raw: Mapping[str, Any], defs: Mapping[str, Any]) -> dict[str, 
     branches = raw.get("allOf")
     if type(branches) is not list or not branches:
         return None
+    if type(raw.get("properties", {})) is not dict or type(raw.get("required", [])) is not list:
+        return None
     resolved = []
     for branch in branches:
         if type(branch) is dict and type(branch.get("$ref")) is str:
