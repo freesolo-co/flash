@@ -69,250 +69,72 @@ def _on_rented(config, gpu):
 
 
 Q08B, Q9B = "Qwen/Qwen3.5-0.8B-Base", "Qwen/Qwen3.5-9B-Base"
-_DEV_GRPO = {"seq_len": 768, "group_size": 8, "completion_len": 384, "lora_rank": 16}
-_DEV_SFT = {"seq_len": 1024, "train_tokens": 298_088, "lora_rank": 16}
-_AB_GRPO = {"seq_len": 1024, "completion_len": 384, "lora_rank": 32}
 
-# what the expected figure is fitted to: the shipped training code (sft and rl token budgets,
-# rollout log-probs reused as old_log_prob). first the single-attempt dev-plane runs of 2026-12-04
-# (short-answer logic env), then the 2026-12-03 A/B arms that ran shipped flags (sft_tok; rl_tok
-# alone or all four rl flags). label, model, method, steps, rented gpu, cards, provider, RunConfig
-# kwargs, metered billable seconds. docs/billing-calibration.md, "Expected charge refit 2026-12-04".
+
+def _grpo(model, gpu, provider, steps, actual_s, cards=1, **kwargs):
+    kwargs = {"seq_len": 768, "group_size": 8, "lora_rank": 16, **kwargs}
+    return (model, "grpo", steps, gpu, cards, provider, {"completion_len": 384, **kwargs}, actual_s)
+
+
+def _sft(model, gpu, provider, steps, actual_s, **kwargs):
+    kwargs = {"seq_len": 1024, "train_tokens": 298_088, "lora_rank": 16, **kwargs}
+    return (model, "sft", steps, gpu, 1, provider, kwargs, actual_s)
+
+
+_AB = {"seq_len": 1024, "lora_rank": 32}
+# the shipped training code (sft/rl token budgets, rollout log-probs reused as old_log_prob):
+# single-attempt dev-plane runs of 2026-12-04, then the 2026-12-03 A/B arms that ran shipped flags.
+# (model, method, steps, rented gpu, cards, provider, RunConfig kwargs, metered billable seconds);
+# see docs/billing-calibration.md, "Expected charge refit 2026-12-04".
 BRANCH_MEASURED = [
-    ("dev-grpo-4b-spot", Q4, "grpo", 30, "H100", 1, "spot", dict(_DEV_GRPO, batch_size=4), 409.454),
-    (
-        "dev-grpo-9bb-modal-16",
-        Q9B,
-        "grpo",
-        30,
-        "RTX Pro 6000",
-        1,
-        "modal",
-        dict(_DEV_GRPO, batch_size=2),
-        390.624,
-    ),
-    (
-        "dev-grpo-9bb-modal-64",
-        Q9B,
-        "grpo",
-        30,
-        "RTX Pro 6000",
-        1,
-        "modal",
-        dict(_DEV_GRPO, batch_size=8),
-        522.983,
-    ),
-    (
-        "dev-grpo-9bb-spot-64",
-        Q9B,
-        "grpo",
-        30,
-        "H100",
-        1,
-        "spot",
-        dict(_DEV_GRPO, batch_size=8),
-        464.766,
-    ),
-    (
-        "dev-grpo-9bb-spot-16",
-        Q9B,
-        "grpo",
-        30,
-        "H100",
-        1,
-        "spot",
-        dict(_DEV_GRPO, batch_size=2),
-        369.010,
-    ),
-    (
-        "dev-grpo-35b-modal",
-        Q35,
-        "grpo",
-        30,
-        "H200",
-        2,
-        "modal",
-        dict(_DEV_GRPO, batch_size=4),
-        755.002,
-    ),
-    (
-        "dev-grpo-27b-modal",
-        Q27,
-        "grpo",
-        30,
-        "B200",
-        1,
-        "modal",
-        dict(_DEV_GRPO, batch_size=4),
-        672.187,
-    ),
-    (
-        "dev-grpo-27b-spot",
-        Q27,
-        "grpo",
-        30,
-        "B200",
-        1,
-        "spot",
-        dict(_DEV_GRPO, batch_size=4),
-        632.055,
-    ),
-    (
-        "dev-sft-08bb-modal",
-        Q08B,
-        "sft",
-        144,
-        "H100",
-        1,
-        "modal",
-        dict(_DEV_SFT, batch_size=8),
-        135.666,
-    ),
-    (
-        "dev-sft-08bb-spot",
-        Q08B,
-        "sft",
-        144,
-        "H200",
-        1,
-        "spot",
-        dict(_DEV_SFT, batch_size=8),
-        142.732,
-    ),
-    ("dev-sft-4b-modal", Q4, "sft", 144, "H100", 1, "modal", dict(_DEV_SFT, batch_size=8), 186.046),
-    (
-        "dev-sft-9bb-modal-72",
-        Q9B,
-        "sft",
-        72,
-        "H100",
-        1,
-        "modal",
-        dict(_DEV_SFT, batch_size=16),
-        199.298,
-    ),
-    (
-        "dev-sft-9bb-modal-288",
-        Q9B,
-        "sft",
-        288,
-        "H100",
-        1,
-        "modal",
-        dict(_DEV_SFT, batch_size=4),
-        236.848,
-    ),
-    (
-        "dev-sft-9bb-spot-72",
-        Q9B,
-        "sft",
-        72,
-        "H200",
-        1,
-        "spot",
-        dict(_DEV_SFT, batch_size=16),
-        164.693,
-    ),
-    (
-        "dev-sft-9bb-spot-288",
-        Q9B,
-        "sft",
-        288,
-        "H200",
-        1,
-        "spot",
-        dict(_DEV_SFT, batch_size=4),
-        187.324,
-    ),
-    (
-        "dev-sft-35b-modal",
-        Q35,
-        "sft",
-        144,
-        "H200",
-        1,
-        "modal",
-        dict(_DEV_SFT, batch_size=8),
-        278.229,
-    ),
-    (
-        "dev-sft-27b-modal",
-        Q27,
-        "sft",
-        144,
-        "H100",
-        1,
-        "modal",
-        dict(_DEV_SFT, batch_size=8),
-        327.253,
-    ),
-    ("dev-sft-27b-spot", Q27, "sft", 144, "H200", 1, "spot", dict(_DEV_SFT, batch_size=8), 285.880),
-    (
-        "ab-sft9-tok4",
-        Q9,
-        "sft",
-        40,
-        "H100",
-        1,
-        "modal",
-        {"seq_len": 1024, "batch_size": 32, "train_tokens": 906_341, "lora_rank": 32},
-        235.859,
-    ),
-    (
-        "ab-sft9-tok4-r2",
-        Q9,
-        "sft",
-        40,
-        "H100",
-        1,
-        "modal",
-        {"seq_len": 1024, "batch_size": 32, "train_tokens": 906_341, "lora_rank": 32},
-        224.002,
-    ),
-    (
-        "ab-sft4-tok4",
-        Q4,
-        "sft",
-        40,
-        "H100",
-        1,
-        "modal",
-        {"seq_len": 1024, "batch_size": 32, "train_tokens": 827_314, "lora_rank": 32},
-        189.988,
-    ),
-    (
-        "ab-sft35-tok4",
-        Q35,
-        "sft",
-        15,
-        "H200",
-        1,
-        "modal",
-        {"seq_len": 1024, "batch_size": 32, "train_tokens": 340_175, "lora_rank": 32},
-        158.97,
-    ),
-    ("ab-grpo9-tok4", Q9, "grpo", 15, "H100", 1, "modal", _AB_GRPO, 2214.853),
-    ("ab-grpo9-all", Q9, "grpo", 15, "H100", 1, "modal", _AB_GRPO, 1791.811),
-    ("ab-grpo4-tok4", Q4, "grpo", 15, "H100", 1, "modal", _AB_GRPO, 1584.519),
-    ("ab-grpo4-all", Q4, "grpo", 15, "H100", 1, "modal", _AB_GRPO, 1483.194),
-    ("ab-grpo27-all", Q27, "grpo", 10, "B200", 1, "modal", _AB_GRPO, 1466.287),
+    _grpo(Q4, "H100", "spot", 30, 409.454, batch_size=4),
+    _grpo(Q9B, "RTX Pro 6000", "modal", 30, 390.624, batch_size=2),
+    _grpo(Q9B, "RTX Pro 6000", "modal", 30, 522.983, batch_size=8),
+    _grpo(Q9B, "H100", "spot", 30, 464.766, batch_size=8),
+    _grpo(Q9B, "H100", "spot", 30, 369.010, batch_size=2),
+    _grpo(Q35, "H200", "modal", 30, 755.002, cards=2, batch_size=4),
+    _grpo(Q27, "B200", "modal", 30, 672.187, batch_size=4),
+    _grpo(Q27, "B200", "spot", 30, 632.055, batch_size=4),
+    _sft(Q08B, "H100", "modal", 144, 135.666, batch_size=8),
+    _sft(Q08B, "H200", "spot", 144, 142.732, batch_size=8),
+    _sft(Q4, "H100", "modal", 144, 186.046, batch_size=8),
+    _sft(Q9B, "H100", "modal", 72, 199.298, batch_size=16),
+    _sft(Q9B, "H100", "modal", 288, 236.848, batch_size=4),
+    _sft(Q9B, "H200", "spot", 72, 164.693, batch_size=16),
+    _sft(Q9B, "H200", "spot", 288, 187.324, batch_size=4),
+    _sft(Q35, "H200", "modal", 144, 278.229, batch_size=8),
+    _sft(Q27, "H100", "modal", 144, 327.253, batch_size=8),
+    _sft(Q27, "H200", "spot", 144, 285.880, batch_size=8),
+    _sft(Q9, "H100", "modal", 40, 235.859, batch_size=32, train_tokens=906_341, lora_rank=32),
+    _sft(Q9, "H100", "modal", 40, 224.002, batch_size=32, train_tokens=906_341, lora_rank=32),
+    _sft(Q4, "H100", "modal", 40, 189.988, batch_size=32, train_tokens=827_314, lora_rank=32),
+    _sft(Q35, "H200", "modal", 15, 158.97, batch_size=32, train_tokens=340_175, lora_rank=32),
+    _grpo(Q9, "H100", "modal", 15, 2214.853, **_AB),
+    _grpo(Q9, "H100", "modal", 15, 1791.811, **_AB),
+    _grpo(Q4, "H100", "modal", 15, 1584.519, **_AB),
+    _grpo(Q4, "H100", "modal", 15, 1483.194, **_AB),
+    _grpo(Q27, "B200", "modal", 10, 1466.287, **_AB),
+]
+_IDS = [
+    f"{c[1]}-{c[0].split('/')[-1]}-{c[5]}-{c[3]}-{c[2]}st-{i}"
+    for i, c in enumerate(BRANCH_MEASURED)
 ]
 
 
 def _branch_estimate(case):
-    _, model, method, steps, gpu, cards, provider, kwargs, _ = case
+    model, method, steps, gpu, cards, provider, kwargs, _ = case
     rented = SimpleNamespace(
         gpu=gpu, provider=provider, gpu_count=cards, hourly_usd=1.0, min_vram_gb=0
     )
     return estimate_cost(RunConfig(model, method, steps, **kwargs), allocation=rented)
 
 
-@pytest.mark.parametrize("case", BRANCH_MEASURED, ids=[case[0] for case in BRANCH_MEASURED])
+@pytest.mark.parametrize("case", BRANCH_MEASURED, ids=_IDS)
 def test_expected_lands_within_forty_percent_of_the_metered_charge(case):
     est = _branch_estimate(case)
     assert est.expected_train_seconds is not None
     ratio = est.expected_train_seconds / case[-1]
-    assert 0.6 <= ratio <= 1.4, f"{case[0]}: expected/actual {ratio:.2f}"
+    assert 0.6 <= ratio <= 1.4, f"expected/actual {ratio:.2f}"
 
 
 def test_expected_is_centred_on_the_metered_charge():
@@ -323,10 +145,10 @@ def test_expected_is_centred_on_the_metered_charge():
     assert statistics.mean(abs(r - 1) for r in ratios) < 0.2
 
 
-@pytest.mark.parametrize("case", BRANCH_MEASURED, ids=[case[0] for case in BRANCH_MEASURED])
+@pytest.mark.parametrize("case", BRANCH_MEASURED, ids=_IDS)
 def test_cap_bounds_the_shipped_code_metered_charge(case):
     est = _branch_estimate(case)
-    assert est.train_seconds >= case[-1], f"{case[0]}: cap {est.train_seconds:.0f}s"
+    assert est.train_seconds >= case[-1], f"cap {est.train_seconds:.0f}s"
     assert est.expected_train_seconds <= est.train_seconds
 
 
