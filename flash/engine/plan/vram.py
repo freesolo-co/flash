@@ -396,6 +396,14 @@ def sft_gc_on_peak_gb(
 # activations alone. The run evidence, the unit trap, and the reason the naive
 # "allocated minus resident" subtraction is wrong all live in the test that pins this boundary,
 # test_moe_activation_constant_matches_the_live_b200_peak.
+# headroom a gc-off sft step must leave on the card. a sparse MoE's fused-expert LoRA holds
+# per-expert state for every layer that this activation model does not see, roughly whatever the
+# token count: prod 2026-12-04, Qwen3.6-35B-A3B rank 32 on 38-token rows (batch 4) peaked at 135.8 GB
+# and OOMed a 139.8 GB H200 where the estimate read 109.4 GB (>= 31 GB short). 50 GB refuses that run
+# and still lets the measured rank-8, 711-token B200 run (estimate 104.6 GB) train without
+# checkpointing.
+SFT_GC_OFF_MARGIN_GB_DENSE = 8.0
+SFT_GC_OFF_MARGIN_GB_MOE = 50.0
 _GC_OFF_ACT_K_DENSE = 65.0
 _GC_OFF_ACT_K_MOE = 196.9
 
@@ -454,11 +462,11 @@ def sft_grad_checkpoint_can_disable(
     """True when a dense-logit-free LoRA SFT step fits a card WITHOUT gradient checkpointing.
 
     Unknown geometry or insufficient headroom keeps checkpointing on. Dense workloads reserve
-    8 GB beyond the estimated peak; MoE retains its 18 GB margin calibrated against live OOMs.
+    8 GB beyond the estimated peak; MoE reserves 50 GB (SFT_GC_OFF_MARGIN_GB_MOE), calibrated against live OOMs.
     These margins depend on the activation model, not a model ID, revision, or GPU family.
     """
     if margin_gb is None:
-        margin_gb = 18.0 if active_params_b else 8.0
+        margin_gb = SFT_GC_OFF_MARGIN_GB_MOE if active_params_b else SFT_GC_OFF_MARGIN_GB_DENSE
     if not math.isfinite(card_vram_gb) or card_vram_gb <= 0:
         return False
     if not math.isfinite(margin_gb) or margin_gb < 0:

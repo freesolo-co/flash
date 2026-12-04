@@ -217,3 +217,28 @@ def test_explicit_retriable_worker_evidence_overrides_process_exit(monkeypatch, 
         ),
     )
     assert jobs.poll(handle, spec, deadline_at=10000).failure == "worker_retriable"
+
+
+@pytest.mark.parametrize(("oom", "failure"), [(True, "oom"), (False, "job_failed")])
+def test_a_worker_flagged_cuda_oom_retries_larger(monkeypatch, polling, oom, failure):
+    """The worker stamps `oom` on its error heartbeat; since the Modal migration (#1406) nothing
+    read it, so prod 2026-12-04's 35B-A3B H200 OOM failed as a job error instead of moving to a
+    B200."""
+    _, _, _, handle, spec = polling
+    monkeypatch.setattr(
+        api, "get_instance", lambda *_a, **_k: {"status": "terminated", "returncode": 1}
+    )
+    monkeypatch.setattr(
+        jobs,
+        "heartbeat_reader_for",
+        lambda *_a, **_k: (
+            lambda **_kw: {
+                "stage": "error_sft",
+                "ts": 100,
+                "attempt": 0,
+                "retriable": False,
+                "oom": oom,
+            }
+        ),
+    )
+    assert jobs.poll(handle, spec, deadline_at=10000).failure == failure

@@ -55,7 +55,7 @@ def test_moe_has_no_fixed_minimum_card_size():
             "Qwen/Qwen3.6-35B-A3B",
             128,
             allow_disable=True,
-            card_vram_gb=115,
+            card_vram_gb=191.5,
             active_params_b=3.0,
             hidden=2048,
             num_layers=40,
@@ -108,7 +108,7 @@ def test_small_model_still_checks_memory_in_sft(monkeypatch):
     assert dense_gate(model_id=small.id, hidden=0) is True
 
 
-@pytest.mark.parametrize(("active_params_b", "margin"), [(None, 8.0), (3.0, 18.0)])
+@pytest.mark.parametrize(("active_params_b", "margin"), [(None, 8.0), (3.0, 50.0)])
 def test_fit_boundary_includes_architecture_safety_margin(active_params_b, margin):
     model = MODELS["Qwen/Qwen3.6-35B-A3B" if active_params_b else "Qwen/Qwen3.5-9B"]
     options = {

@@ -79,6 +79,19 @@ def _reread_budget(cutoff_at: float | None) -> ProbeBudget:
     )
 
 
+def _worker_failure(retriable: bool, heartbeat: dict | None) -> str:
+    """The failure a worker-reported error maps to: retriable, a CUDA OOM, or a job failure.
+
+    The worker stamps ``oom`` on its error heartbeat (``_worker_failure_flags``); dropping it in the
+    Modal migration (#1406) failed every CUDA OOM as a job error instead of retrying it larger.
+    """
+    if retriable:
+        return "worker_retriable"
+    if heartbeat is not None and heartbeat.get("oom") is True:
+        return "oom"
+    return "job_failed"
+
+
 @dataclass
 class InstancePollAdapter:
     """Provider operations and artifact readers used by the sandbox supervisor."""
@@ -214,8 +227,9 @@ class _TerminalArtifacts:
         return PollResult(
             False,
             # A worker-flagged transient fault is retried on the same shape (see retry_decision);
-            # a vanished instance is preemption and keeps its own policy below.
-            failure="worker_retriable" if retriable else "job_failed",
+            # a vanished instance is preemption and keeps its own policy below. A CUDA OOM the
+            # worker flagged retries on a strictly larger GPU.
+            failure=_worker_failure(retriable, heartbeat),
             detail=with_worker_cause(self._adapter.failure_detail(marker), heartbeat),
         )
 
@@ -611,7 +625,7 @@ def _classify_dead_host(
     )
     flagged = heartbeat is not None and heartbeat.get("retriable") is True
     if errored and not flagged:
-        failure = "job_failed"
+        failure = _worker_failure(False, heartbeat)
     elif errored or flagged:
         # the worker itself reported a transient fault: retried on the same shape, unlike a host
         # that vanished without a word (preemption), whose policy depends on Spot.

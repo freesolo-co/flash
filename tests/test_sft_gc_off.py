@@ -434,3 +434,21 @@ def test_size_gate_is_offline_and_fail_safe_for_cataloged_models(monkeypatch):
     assert model_size_mod._checkpointing_default_for_model(synthetic_id) is False
     # and the decision that matters: a short-context 35b step keeps gradient checkpointing on.
     assert _prefer_gradient_checkpointing("Qwen/Qwen3.6-35B-A3B", 711) is True
+
+
+def test_moe_short_rows_keep_checkpointing_on_the_h200_that_oomed():
+    """Prod 2026-12-04: Qwen3.6-35B-A3B, rank 32, batch 4, 38-token rows turned GC off on a
+    139.8 GB H200 (estimate 109.4 GB), peaked at 135.8 GB and OOMed at step 2."""
+    on = grad_checkpointing_on(
+        "Qwen/Qwen3.6-35B-A3B",
+        38,
+        allow_disable=True,
+        card_vram_gb=139.8,
+        active_params_b=3.0,
+        hidden=2048,
+        num_layers=40,
+        fused_ce=True,
+        per_device_bs=4,
+        lora_rank=32,
+    )
+    assert on is True

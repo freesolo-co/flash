@@ -452,6 +452,8 @@ def _prepare_sft_model(
         vocab=vocab_size,
         fused_ce=fused_ce,
         model_revision=getattr(options, "model_revision", "") or "",
+        hidden=hidden,
+        num_layers=layers,
     )
     return _SftModelSetup(
         download_seconds=download_seconds,
