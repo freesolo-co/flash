@@ -134,9 +134,14 @@ class FakeClient:
 
 
 @pytest.fixture(autouse=True)
-def fake_http(monkeypatch) -> None:
+def fake_http(monkeypatch):
+    from flash.serving.src.store import persistence
+
     FakeClient.reset()
     monkeypatch.setattr("flash.serving.src.store.persistence.httpx.Client", FakeClient)
+    persistence.reset_shared_client()
+    yield
+    persistence.reset_shared_client()
 
 
 def test_load_uses_explicit_projected_columns_and_ready_filter() -> None:
@@ -316,3 +321,59 @@ def test_artifact_protections_require_durable_storage():
 
     with pytest.raises(PersistenceRecordError, match="not configured"):
         load_checkpoint_bindings(Settings(SUPABASE_URL="", SUPABASE_SERVICE_ROLE_KEY=""))
+
+
+def test_request_path_lookup_reuses_one_client_and_caches_ready_rows(monkeypatch) -> None:
+    from flash.serving.src.store import persistence
+
+    constructed: list[object] = []
+    original_init = FakeClient.__init__
+
+    def init(self, *args, **kwargs):
+        constructed.append(self)
+        original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(FakeClient, "__init__", init)
+    FakeClient.get_rows = [_row(status="ready")]
+
+    first = persistence.get_adapter_for_request(ORG_ID, CHECKPOINT_ID, _settings())
+    second = persistence.get_adapter_for_request(ORG_ID, CHECKPOINT_ID, _settings())
+    assert first is not None
+    assert second is first
+    assert len(FakeClient.requests) == 1
+    persistence.get_adapter(ORG_ID, CHECKPOINT_ID, _settings())
+    assert len(FakeClient.requests) == 2  # control-plane reads stay authoritative
+    assert len(constructed) == 1
+
+    # A lifecycle write through this process (undeploy CAS) invalidates immediately.
+    FakeClient.patch_rows = [_row(status="disabled")]
+    persistence.replace_adapter_cas(
+        _record().model_copy(update={"status": "disabled"}),
+        expected_updated_at="2026-01-01T00:00:00+00:00",
+        settings=_settings(),
+    )
+    FakeClient.get_rows = [_row(status="disabled")]
+    after = persistence.get_adapter_for_request(ORG_ID, CHECKPOINT_ID, _settings())
+    assert after is not None
+    assert after.status == "disabled"
+
+
+def test_request_path_cache_expires_and_never_caches_non_ready(monkeypatch) -> None:
+    from flash.serving.src.store import persistence
+
+    clock = [100.0]
+    monkeypatch.setattr(persistence.time, "monotonic", lambda: clock[0])
+    FakeClient.get_rows = [_row(status="disabled")]
+    persistence.get_adapter_for_request(ORG_ID, CHECKPOINT_ID, _settings())
+    persistence.get_adapter_for_request(ORG_ID, CHECKPOINT_ID, _settings())
+    assert len(FakeClient.requests) == 2
+
+    FakeClient.get_rows = [_row(status="ready")]
+    persistence.get_adapter_for_request(ORG_ID, CHECKPOINT_ID, _settings())
+    FakeClient.get_rows = [_row(status="disabled")]  # undeployed by another container
+    clock[0] += persistence.READY_CACHE_SECONDS - 0.1
+    assert persistence.get_adapter_for_request(ORG_ID, CHECKPOINT_ID, _settings()).status == "ready"
+    clock[0] += 0.2
+    assert (
+        persistence.get_adapter_for_request(ORG_ID, CHECKPOINT_ID, _settings()).status == "disabled"
+    )
