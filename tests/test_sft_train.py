@@ -366,6 +366,9 @@ def test_sft_heartbeat_keeps_per_step_metric_history(worker_context, monkeypatch
         [history[0], {"step": 2, "loss": 1.25, "grad_norm": 1.0, "learning_rate": 2e-05}],
         history,
     ]
+    # each step's ping is forced past the 900s sft_step throttle so the console's loss chart tracks
+    # training live; the wrapper's force floor rate-limits the actual commits.
+    assert all(fields.get("force") is True for fields in steps)
     trained = next(fields for stage, fields in captured["heartbeats"] if stage == "sft_trained")
     assert trained["metrics_last"] == history
     assert captured["meta"]["heartbeat_fields"] == {"metrics_last": history}

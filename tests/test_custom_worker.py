@@ -346,6 +346,9 @@ def test_custom_steps_accumulate_metric_history_in_the_heartbeat(tmp_path, monke
     # every step heartbeat carries the whole history, not just its own row: custom_step is
     # throttled, so a dropped heartbeat must not drop its step from the chart.
     assert [len(c.kwargs["metrics_last"]) for c in steps] == [1, 2, 3]
+    # each step's ping is forced past the 900s throttle so the console chart tracks training live;
+    # the wrapper's force floor rate-limits the actual commits.
+    assert all(c.kwargs["force"] is True for c in steps)
     assert steps[-1].kwargs["metrics_last"] == [
         {"surrogate_loss": 2.0, "reward": 0.1, "grad_norm": 1.5, "learning_rate": 1e-5, "step": 1},
         # the latest accumulation call's value wins for a repeated key.

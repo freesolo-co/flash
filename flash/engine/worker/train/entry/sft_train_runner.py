@@ -798,8 +798,12 @@ class _SftProgressCallbacks:
             "grad_norm": self.progress.values["grad_norm"],
             "learning_rate": self.progress.values["lr"],
         }
+        # forced so the console's loss chart tracks training instead of the 900s step throttle; the
+        # wrapper's force floor (_HB_FORCE_MIN_INTERVAL_S) caps this at one commit per minute, and
+        # only for a step newer than the last committed one.
         _worker_heartbeat.heartbeat(
             "sft_step",
+            force=True,
             **{key: value for key, value in payload.items() if value is not None},
             **self.progress.metrics_last_fields(),
             context=self.context,

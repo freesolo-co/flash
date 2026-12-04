@@ -6807,9 +6807,9 @@ def test_metrics_and_samples_in_one_payload_describe_the_same_gradings(
 def test_the_first_sample_bearing_heartbeat_is_forced():
     # the liveness daemon can claim a step before the stdout loop reaches it, and a step-gated stage
     # drops a second payload at an already-committed step. without force, the first heartbeat
-    # carrying samples is exactly the one most likely to be suppressed.
+    # carrying samples is exactly the one most likely to be suppressed. every step's ping is forced.
     src = inspect.getsource(rl_runner._ingest_step_metrics)
-    forced = src[src.index("if not state.sent_first_metrics or") :]
+    forced = src[src.index("heartbeat_committed = _worker_heartbeat.heartbeat(") :]
     forced = forced[: forced.index("gpu=gpu_diagnostics")]
     assert "heartbeat_fields = _reward_observability()" in src
     assert "force=True" in forced

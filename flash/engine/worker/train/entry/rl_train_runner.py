@@ -640,24 +640,24 @@ def _ingest_step_metrics(
         context.heartbeat_state.metrics_last[:] = state.metrics_last
         heartbeat_fields = _reward_observability()
         has_step_timing = "step_duration_s" in heartbeat_fields
-        # rl_train_start arms a 900s throttle, so force until both the first backlog and the first
-        # usable timing payload commit. the backlog commit also arms the force floor, so mark the first
-        # timing attempt for the wrapper's dedicated floor bypass until that upload succeeds.
-        if not state.sent_first_metrics or (has_step_timing and not state.sent_first_timing):
-            heartbeat_committed = _worker_heartbeat.heartbeat(
-                "rl_step",
-                force=True,
-                first_timing=has_step_timing and not state.sent_first_timing,
-                step=step_metrics["step"],
-                metrics_last=list(state.metrics_last),
-                **heartbeat_fields,
-                gpu=gpu_diagnostics(),
-                context=context,
-            )
-            if heartbeat_committed:
-                state.sent_first_metrics = True
-                if has_step_timing:
-                    state.sent_first_timing = True
+        # force every step's metrics so the console's live chart tracks training instead of the
+        # 900s step throttle; the wrapper's force floor (_HB_FORCE_MIN_INTERVAL_S) caps this at one
+        # commit per minute and only for a step newer than the last committed one. the first usable
+        # timing payload also bypasses that floor (first_timing) until it commits.
+        heartbeat_committed = _worker_heartbeat.heartbeat(
+            "rl_step",
+            force=True,
+            first_timing=has_step_timing and not state.sent_first_timing,
+            step=step_metrics["step"],
+            metrics_last=list(state.metrics_last),
+            **heartbeat_fields,
+            gpu=gpu_diagnostics(),
+            context=context,
+        )
+        if heartbeat_committed:
+            state.sent_first_metrics = True
+            if has_step_timing:
+                state.sent_first_timing = True
         # per-step series for train_meta observability parity. these live on the same
         # line as everything else: verl's only console metric sink is LocalLogger,
         # which always prints "step:N - ..." (verl/utils/logger/aggregate_logger.py),
