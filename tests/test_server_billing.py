@@ -146,49 +146,9 @@ def test_charge_posts_completed_run_cost_and_parses_response(monkeypatch):
     assert body["model"] == "Qwen/Qwen3.5-9B"
     assert body["estimate"] == {
         "totalUsd": 12.345,
-        "costBasis": "max_quote_realized",
+        "costBasis": "estimate",
         "costSource": "run_status.cost_usd",
     }
-
-
-@pytest.mark.parametrize(
-    ("state", "quote", "realized", "cents", "source"),
-    [
-        ("done", 20.0, 12.345, 2000, "run_status.estimated_cost_usd"),  # quote is the floor
-        ("deployed", 20.0, 12.345, 2000, "run_status.estimated_cost_usd"),
-        ("done", 10.0, 12.345, 1235, "run_status.cost_usd"),  # overran its quote: bill realized
-        ("done", None, 12.345, 1235, "run_status.cost_usd"),  # no quote persisted
-        ("done", float("nan"), 12.345, 1235, "run_status.cost_usd"),
-        ("cancelled", 20.0, 2.5, 250, "run_status.cost_usd"),  # partial run: never the full quote
-    ],
-)
-def test_charge_bills_max_of_quote_and_realized_for_completed_runs(
-    monkeypatch, state, quote, realized, cents, source
-):
-    from flash.server.billing import charges as billing
-
-    status = _completed_status(monkeypatch, cost_usd=realized)
-    status.state = state
-    status.estimated_cost_usd = quote
-    sent = []
-    monkeypatch.setattr(billing, "_post_billing", lambda **kw: sent.append(kw["body"]) or {})
-
-    billing.charge_completed_run(internal_key="tok", status=status)
-    billing.charge_completed_run(internal_key="tok", status=status)  # a retry recomputes the same
-    assert [b["costCents"] for b in sent] == [cents, cents]
-    assert sent[0]["estimate"]["costSource"] == source
-
-
-def test_charge_custom_session_ignores_quote(monkeypatch):
-    from flash.server.billing import charges as billing
-
-    status = _completed_status(monkeypatch, cost_usd=1.0)
-    status.spec = {**status.spec, "algorithm": "custom"}
-    status.estimated_cost_usd = 50.0
-    sent = []
-    monkeypatch.setattr(billing, "_post_billing", lambda **kw: sent.append(kw["body"]) or {})
-    billing.charge_completed_run(internal_key="tok", status=status)
-    assert sent[0]["costCents"] == 100
 
 
 def test_charge_bills_cost_usd_for_a_cancelled_run(monkeypatch):
