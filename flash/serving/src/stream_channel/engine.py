@@ -29,6 +29,16 @@ from flash.serving.src.stream_channel.protocol import (
 _T = TypeVar("_T")
 logger = logging.getLogger(__name__)
 
+# Token events are coalesced into one queue write of up to DELIVERY_EVENTS envelopes, held at most
+# DELIVERY_SECONDS (as deepinfer's DELIVERY_TOKENS/DELIVERY_SECONDS). Each event keeps its own
+# envelope and sequence, so the consumer sees the exact same stream. Everything up to and
+# including the first delta, and every non-token event (ready, choice_finished, error, final),
+# is written at once together with whatever is buffered before it.
+DELIVERY_EVENTS = 16
+DELIVERY_SECONDS = 0.05
+_BATCHED_EVENT_TYPES = frozenset({"delta", "usage_progress"})
+_NOT_READY = object()
+
 
 class StreamGenerateOwner(Protocol):
     """The engine surface `stream_generate_call` drives on the replica."""
@@ -254,6 +264,33 @@ async def _put_data(queue: Any, envelope: DataEnvelope) -> None:
     )
 
 
+async def _put_data_batch(queue: Any, envelopes: list[DataEnvelope]) -> None:
+    if len(envelopes) == 1:
+        await _put_data(queue, envelopes[0])
+        return
+    await queue.put_many.aio(
+        [envelope.to_dict() for envelope in envelopes],
+        partition=DATA_PARTITION,
+        partition_ttl=PARTITION_TTL_SECONDS,
+    )
+
+
+async def _next_event(stream: AsyncIterator[dict[str, Any]]) -> dict[str, Any]:
+    return await anext(stream)
+
+
+async def _await_next(task: asyncio.Task[Any], timeout: float | None) -> Any:  # noqa: ASYNC109
+    """The next stream event, or _NOT_READY after ``timeout``; the read keeps running."""
+    try:
+        done, _ = await asyncio.wait({task}, timeout=timeout)
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    if not done:
+        return _NOT_READY
+    return task.result()
+
+
 def _channel_failure_code(
     exc: Exception, generation_started: bool, event_count: int
 ) -> ChannelErrorCode:
@@ -299,6 +336,8 @@ async def stream_generate_call(
     sequence = 0
     terminal_kind = "error"
     completed = False
+    pending: list[dict[str, Any]] = []  # events read but not yet written, in order
+    next_event: asyncio.Task[dict[str, Any]] | None = None
 
     async def pre_generate_check() -> None:
         nonlocal generation_may_have_started
@@ -333,31 +372,65 @@ async def stream_generate_call(
             generation_id,
             pre_generate_check=pre_generate_check,
         )
-        while True:
-            try:
-                event = await lease.guarded(anext(stream), abort=abort_if_started)
-            except StopAsyncIteration:
-                break
-            terminal = event.get("type") == "final"
-            envelope = DataEnvelope(
-                kind="event",
-                generation_id=generation_id,
-                invocation_nonce=invocation_nonce,
-                function_call_id=function_call_id,
-                engine_replica_id=engine_replica_id,
-                sequence=sequence,
-                terminal=terminal,
-                event=event,
-            )
+        loop = asyncio.get_running_loop()
+        flush_at = 0.0
+        content_delivered = False
+
+        def envelopes_for(events: list[dict[str, Any]]) -> list[DataEnvelope]:
+            return [
+                DataEnvelope(
+                    kind="event",
+                    generation_id=generation_id,
+                    invocation_nonce=invocation_nonce,
+                    function_call_id=function_call_id,
+                    engine_replica_id=engine_replica_id,
+                    sequence=sequence + offset,
+                    terminal=event.get("type") == "final",
+                    event=event,
+                )
+                for offset, event in enumerate(events)
+            ]
+
+        async def flush() -> None:
+            nonlocal sequence
+            # Taken out of pending first: a write that fails is never attempted again.
+            batch = pending[:]
+            pending.clear()
             await lease.guarded(
-                _put_data(queue, envelope),
+                _put_data_batch(queue, envelopes_for(batch)),
                 abort=abort_if_started,
                 require_settled=True,
             )
-            sequence += 1
-            if terminal:
+            sequence += len(batch)
+
+        while True:
+            if next_event is None:
+                next_event = asyncio.create_task(_next_event(stream))
+            wait = max(0.0, flush_at - loop.time()) if pending else None
+            try:
+                event = await lease.guarded(_await_next(next_event, wait), abort=abort_if_started)
+            except StopAsyncIteration:
+                next_event = None
+                break
+            if event is _NOT_READY:
+                await flush()
+                continue
+            next_event = None
+            pending.append(event)
+            kind = event.get("type")
+            if kind == "final":
+                await flush()
                 terminal_kind = "event"
                 break
+            if not content_delivered or kind not in _BATCHED_EVENT_TYPES:
+                content_delivered = content_delivered or kind == "delta"
+                await flush()
+            elif len(pending) >= DELIVERY_EVENTS:
+                await flush()
+            elif len(pending) == 1:
+                flush_at = loop.time() + DELIVERY_SECONDS
+        if pending:
+            await flush()
         if terminal_kind != "event":
             raise StreamChannelError(
                 ChannelErrorCode.ENGINE_ERROR, "stream ended without final event"
@@ -369,6 +442,22 @@ async def stream_generate_call(
         raise exc.cause from None
     except Exception as exc:
         code = _channel_failure_code(exc, generation_may_have_started, sequence)
+        # Events read but never written still carry usage the router bills on failure.
+        unwritten = [
+            DataEnvelope(
+                kind="event",
+                generation_id=generation_id,
+                invocation_nonce=invocation_nonce,
+                function_call_id=function_call_id,
+                engine_replica_id=engine_replica_id,
+                sequence=sequence + offset,
+                terminal=False,
+                event=event,
+            )
+            for offset, event in enumerate(pending)
+        ]
+        sequence += len(unwritten)
+        pending.clear()
         envelope = DataEnvelope(
             kind="error",
             generation_id=generation_id,
@@ -381,7 +470,7 @@ async def stream_generate_call(
         )
         try:
             await _bounded_operation(
-                _put_data(queue, envelope),
+                _put_data_batch(queue, [*unwritten, envelope]),
                 CONTROL_POLL_SECONDS,
             )
         except Exception:
@@ -394,8 +483,16 @@ async def stream_generate_call(
             raise
     finally:
         cleanup_cancellation: asyncio.CancelledError | None = None
+        if next_event is not None:
+            # A read still in flight must stop before the generator can be closed; one that
+            # refuses is retained (its result consumed), as guarded() does for its operation.
+            # Cancel it once only: a read that guarded() already cancelled is just joined.
+            if not next_event.done() and not next_event.cancelling():
+                next_event.cancel()
+            cleanup_cancellation = await _finish_cleanup(_join_task(next_event))
         if stream is not None:
-            cleanup_cancellation = await _finish_cleanup(_close_stream(stream))
+            close_cancellation = await _finish_cleanup(_close_stream(stream))
+            cleanup_cancellation = cleanup_cancellation or close_cancellation
         abort_cancellation = await _finish_cleanup(abort_if_started())
         cleanup_cancellation = cleanup_cancellation or abort_cancellation
         lease_cancellation = await _finish_cleanup(lease.close())
