@@ -33,14 +33,12 @@ GRPO_UPDATE_FLOPS_PER_TOKEN_PER_PARAM = 8.0  # policy fwd+bwd (6) + frozen-ref f
 # a 20% holdout. See docs/billing-calibration.md for the data, the fit and the per-model error.
 # The previous constants were fitted to elapsed wall including in-train initialization and
 # over-predicted billed training time ~2.3x for SFT and ~3.8x for GRPO.
-# SFT MFU, attention coefficient, step floor and both first-update terms were refit on 2026-12-03
-# against 4,298 metered Spot/Modal runs plus live Spot and Modal arms (docs/billing-calibration.md).
 MFU_TRAIN = 0.72  # GRPO policy/reference update
-MFU_SFT_TRAIN = 0.96  # SFT fwd/bwd, realized against effective_train_tflops
+MFU_SFT_TRAIN = 0.85  # SFT fwd/bwd, realized against effective_train_tflops
 MFU_DECODE = 0.25  # batched vLLM rollout (decode is memory-bandwidth-bound)
 # sft attention: seconds per (6*P*tokens/peak) scaled by mean example length / 32768. long
 # examples cost super-linearly; without it long-context runs under-quote and short ones over-quote.
-SFT_ATTENTION_COEF = 1.77
+SFT_ATTENTION_COEF = 2.0
 # image sft: fixed work per image-bearing MICRO-BATCH, fitted on 46 multimodal runs. every one of
 # them trained one example per update (micro-batch 1), so the fit is exactly 0.41 s/example there.
 # it is charged per micro-batch rather than per example because it cannot be vision-encoder flops:
@@ -53,12 +51,9 @@ SFT_IMAGE_S_PER_MICRO_BATCH = 0.41
 # one-time work inside the billed window: the first optimizer update (graph capture, allocator
 # warm-up, first rollout for grpo). measured, not modeled.
 # grows with model size (graph capture, allocator warm-up, first rollout): base + per-B active params.
-# refit 2026-12-03 on metered production runs (2026-11-14 .. 12-03, Spot and Modal): sft first update
-# median 82 s for 9B (n=3,257) and 89 s for 0.8B (n=121), flat since mid-November and the same on
-# Modal (56-61 s); grpo first update median 160 s for 9B (n=886).
-SFT_FIRST_UPDATE_S = 78.0
-SFT_FIRST_UPDATE_S_PER_B = 0.5
-GRPO_FIRST_UPDATE_S = 105.0
+SFT_FIRST_UPDATE_S = 250.0
+SFT_FIRST_UPDATE_S_PER_B = 5.0
+GRPO_FIRST_UPDATE_S = 60.0
 GRPO_FIRST_UPDATE_S_PER_B = 6.0
 
 # measured whole-step grpo slowdown per card, for cards whose rollout runs uniformly slower than
@@ -116,7 +111,7 @@ STEP_FLOOR_SHARDED_FRACTION = 0.799
 # per-step publish/sync work. customer policy excludes the one-time framework setup from the quote,
 # while the recurring per-step work remains billable training. setup_seconds reports cold start and
 # model initialization separately for observability and never contributes to total_usd.
-SFT_STEP_FLOOR_SECONDS = 0.32
+SFT_STEP_FLOOR_SECONDS = 0.10
 
 
 def first_update_seconds(config: RunConfig) -> float:
