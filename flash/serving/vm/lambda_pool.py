@@ -122,9 +122,6 @@ class LambdaPool:
     def _others(self, avoid):
         return any(r.routable() for r in self.replicas.values() if r.owner != avoid)
 
-    def has_routable(self):
-        return any(r.routable() for r in self.replicas.values())
-
     async def _notify(self):
         async with self._changed:
             self._changed.notify_all()

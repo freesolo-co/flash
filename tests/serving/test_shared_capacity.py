@@ -63,7 +63,10 @@ def controller(ready=0, modal_runners=0, running=0):
     fleet.allocated_count.side_effect = lambda model, exclude_revision=None: (
         0 if exclude_revision is not None else fleet.allocated_count.return_value
     )
-    data = {"active_revision": REVISION, MODEL: {"modal_slots": max(0, 4 - ready)}}
+    data = {
+        "serving_release": {"revision": REVISION, "retired": []},
+        MODEL: {"modal_slots": max(0, 4 - ready)},
+    }
     state = SimpleNamespace(
         get=AsyncMock(side_effect=data.get),
         put=AsyncMock(side_effect=lambda key, value: data.__setitem__(key, value)),
@@ -172,7 +175,7 @@ async def test_unconfirmed_lambda_allocations_reserve_budget_until_cleanup():
 def zero_floor(model):
     control, primary, fallback = controller()
     now = [1000]
-    state = {"active_revision": REVISION, model: {"modal_slots": 2}}
+    state = {"serving_release": {"revision": REVISION, "retired": []}, model: {"modal_slots": 2}}
 
     async def get(key):
         return state.get(key)
@@ -332,7 +335,7 @@ async def test_failed_controller_recheck_routes_on_last_allocation(caplog):
 
 class ReleaseState:
     def __init__(self, revision):
-        self.data = {"active_revision": revision}
+        self.data = {"serving_release": {"revision": revision, "retired": []}}
 
     async def get(self, key):
         return self.data.get(key)
@@ -380,21 +383,6 @@ async def test_failed_activation_keeps_old_serving_revision_usable():
     await control.activate(REVISION)  # Admission does not depend on retrying the failed update.
     primary.update_autoscaler.aio.side_effect = None
     await control.before_launch(MODEL, REVISION, allocated=0)
-
-
-@pytest.mark.anyio
-async def test_first_controller_upgrade_keeps_legacy_lambda_pools_usable():
-    control, primary, fallback = controller()
-    control.state = ReleaseState(None)
-    await control.before_launch(MODEL, "b" * 40, allocated=0)
-    # Legacy serving has no fallback class: do not look it up before activation.
-    primary.update_autoscaler.aio.assert_not_awaited()
-    fallback.update_autoscaler.aio.assert_not_awaited()
-    with pytest.raises(NoCapacityError):
-        await control.before_launch(MODEL, REVISION, allocated=0)
-    await control.activate(REVISION)
-    with pytest.raises(NoCapacityError):
-        await control.before_launch(MODEL, "b" * 40, allocated=0)
 
 
 @pytest.mark.anyio

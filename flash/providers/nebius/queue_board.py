@@ -17,7 +17,6 @@ import contextlib
 import json
 import math
 import os
-import re
 import tempfile
 import time
 from dataclasses import dataclass
@@ -290,27 +289,6 @@ def is_quota_refusal(text: object) -> bool:
 # An account or billing refusal blocks every create until an operator fixes the provider account; it
 # says nothing about capacity, so it must never read as "capacity" or "price cap".
 ACCOUNT_REFUSAL_PREFIX = "provider refused: account billing problem"
-_ACCOUNT_REFUSALS = (
-    (re.compile(r"payment method validation failed", re.I), "payment method validation failed"),
-    (re.compile(r"payment method|payment required|past due|unpaid", re.I), "payment problem"),
-    (re.compile(r"insufficient (funds|balance|credits?)", re.I), "insufficient funds or credit"),
-    (re.compile(r"billing", re.I), "billing problem"),
-    (
-        re.compile(
-            r"account\b.{0,40}\b(suspended|disabled|deactivated|blocked|frozen|locked)", re.I
-        ),
-        "account suspended or disabled",
-    ),
-)
-
-
-def account_refusal(status: int, text: object) -> str | None:
-    """A short label when a 4xx refusal is an account or billing block, else None."""
-    if isinstance(text, str):
-        for pattern, label in _ACCOUNT_REFUSALS:
-            if pattern.search(text):
-                return label
-    return "payment required" if status == 402 else None
 
 
 def account_refusal_text(label: str) -> str:
