@@ -264,7 +264,7 @@ def test_evaluation_accepts_verified_sibling_without_latest_deployment_equality(
 def test_hosted_authorizer_uses_freesolo_model_id_schema(monkeypatch) -> None:
     import httpx
 
-    from flash.serving.app import modal_app
+    from flash.serving.app import router_wiring
 
     seen = {}
 
@@ -287,7 +287,7 @@ def test_hosted_authorizer_uses_freesolo_model_id_schema(monkeypatch) -> None:
             return None
 
     monkeypatch.setattr(httpx, "AsyncClient", _Client)
-    authorize = modal_app._build_chat_authorizer(
+    authorize = router_wiring._build_chat_authorizer(
         SimpleNamespace(backend_url="https://backend.example", internal_key="internal")
     )
     assert asyncio.run(authorize("fs-key", "run-a/final")) == AuthorizedTraffic(

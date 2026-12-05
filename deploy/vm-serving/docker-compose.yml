@@ -1,0 +1,26 @@
+# Flash serving host on the cpu-services VM. One process per environment owns its router, its Lambda
+# fleet and its capacity state (/var/lib/flash-serving/<env>.db). See README.md.
+name: flash-serving
+x-common: &common
+  build: {context: ../.., dockerfile: deploy/vm-serving/Dockerfile}
+  restart: unless-stopped
+  network_mode: host
+  stop_grace_period: 150s
+  logging:
+    driver: json-file
+    options: {max-size: "100m", max-file: "5"}
+
+services:
+  serving-main:
+    <<: *common
+    image: flash-serving:main
+    env_file: [/etc/flash-serving/main.env]
+    environment: {PORT: "8100", FLASH_SERVING_ENVIRONMENT: main, FLASH_SERVING_DB: /state/main.db}
+    volumes: ["/var/lib/flash-serving:/state"]
+
+  serving-dev:
+    <<: *common
+    image: flash-serving:dev
+    env_file: [/etc/flash-serving/dev.env]
+    environment: {PORT: "8101", FLASH_SERVING_ENVIRONMENT: dev, FLASH_SERVING_DB: /state/dev.db}
+    volumes: ["/var/lib/flash-serving:/state"]

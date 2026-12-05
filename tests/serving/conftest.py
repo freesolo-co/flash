@@ -47,24 +47,6 @@ def load_modal_app_under_stub() -> Iterator[Callable[[Any], Any]]:
             sys.modules["modal"] = previous_modal
 
 
-@pytest.fixture
-def reserved_27b_slot(monkeypatch: pytest.MonkeyPatch) -> int:
-    """A reserved layout with one 27B slot after the 9B Base slots; returns that slot.
-
-    Production declares no 27B slot (``reserved.LARGE_SLOTS == ()``), so this keeps the generic
-    preferred-model path covered. Apply it before importing modal_app so its engines see it.
-    """
-    from flash.serving.lambda_cloud import reserved
-
-    slot = reserved.SLOT_COUNT + 1
-    monkeypatch.setattr(reserved, "LARGE_SLOTS", (slot,))
-    monkeypatch.setattr(
-        reserved, "SLOT_MODELS", {**reserved.SLOT_MODELS, slot: reserved.LARGE_MODEL}
-    )
-    monkeypatch.setattr(reserved, "PREFERRED_MODELS", (reserved.LARGE_MODEL,))
-    return slot
-
-
 def _install_vllm_stub() -> None:
     try:
         __import__("vllm")
@@ -281,13 +263,3 @@ def attest(record: Any, result: dict[str, Any]) -> dict[str, Any]:
     if getattr(record, "is_checkpoint", False):
         result["lora_request_adapter"] = record.model_id
     return result
-
-
-@pytest.fixture(scope="module")
-def reserved_serving_on() -> Iterator[None]:
-    """Reserved H100 serving is off in production (2026-12-02); these tests cover it switched on."""
-    from flash.serving.lambda_cloud import reserved
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(reserved, "ENABLED", True)
-        yield

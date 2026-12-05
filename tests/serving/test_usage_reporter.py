@@ -12,9 +12,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from flash.serving.app import gpu_tiers
+from flash.serving.app import router_wiring
 from flash.serving.src.accounting.usage_outbox import DurableUsageOutbox, UsageOutboxError
 from flash.serving.src.engine import support as engine_support
+from flash.serving.src.engine.model_config import gpu_for
 from flash.serving.src.store.settings import Settings
 
 
@@ -53,7 +54,7 @@ def test_hosted_usage_outbox_fails_closed_on_partial_configuration(modal_app_mod
     )
 
     with pytest.raises(UsageOutboxError, match="durable_usage_outbox_not_configured"):
-        modal_app_module._build_usage_outbox(settings)
+        router_wiring._build_usage_outbox(settings)
 
 
 def test_hosted_usage_outbox_builds_only_with_complete_configuration(modal_app_module):
@@ -66,7 +67,7 @@ def test_hosted_usage_outbox_builds_only_with_complete_configuration(modal_app_m
         SUPABASE_SERVICE_ROLE_KEY="service-role",
     )
 
-    outbox = modal_app_module._build_usage_outbox(settings)
+    outbox = router_wiring._build_usage_outbox(settings)
 
     assert isinstance(outbox, DurableUsageOutbox)
     asyncio.run(outbox.aclose())
@@ -82,19 +83,18 @@ def test_hosted_usage_outbox_reads_delivery_concurrency_override(modal_app_modul
         SUPABASE_SERVICE_ROLE_KEY="service-role",
     )
     monkeypatch.delenv("FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY", raising=False)
-    default = modal_app_module._build_usage_outbox(settings)
+    default = router_wiring._build_usage_outbox(settings)
     assert default._delivery_concurrency == 16
     asyncio.run(default.aclose())
 
     monkeypatch.setenv("FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY", "32")
-    override = modal_app_module._build_usage_outbox(settings)
+    override = router_wiring._build_usage_outbox(settings)
     assert override._delivery_concurrency == 32
     asyncio.run(override.aclose())
 
     monkeypatch.setenv("FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY", "500")
     with pytest.raises(UsageOutboxError, match="usage_delivery_concurrency_invalid"):
-        modal_app_module._build_usage_outbox(settings)
-    assert "FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY" in modal_app_module._RUNTIME_SECRET_NAMES
+        router_wiring._build_usage_outbox(settings)
 
 
 def test_hosted_usage_outbox_worker_id_is_unique_per_instance(modal_app_module):
@@ -107,8 +107,8 @@ def test_hosted_usage_outbox_worker_id_is_unique_per_instance(modal_app_module):
         SUPABASE_SERVICE_ROLE_KEY="service-role",
     )
 
-    first = modal_app_module._build_usage_outbox(settings)
-    second = modal_app_module._build_usage_outbox(settings)
+    first = router_wiring._build_usage_outbox(settings)
+    second = router_wiring._build_usage_outbox(settings)
 
     assert first._worker_id != second._worker_id
     assert first._generation_owner_id == second._generation_owner_id
@@ -118,78 +118,41 @@ def test_hosted_usage_outbox_worker_id_is_unique_per_instance(modal_app_module):
 
 
 def test_lora_engine_uses_configured_capacity(modal_app_module):
-    from flash.serving.app.inference_provider import policy_for
+    from flash.serving.app.inference_provider import capacity_for
 
     cls_calls = [
         call.kwargs
         for call in modal_app_module.app.cls.call_args_list
         if "startup_timeout" in call.kwargs
     ]
-    assert len(cls_calls) == len(modal_app_module.ENGINE_BY_MODEL) + len(
-        modal_app_module.MODAL_FALLBACK_BY_MODEL
-    )
-    # Modal rejects positive decorator floors on parameterized classes. Startup
-    # applies each model's minimum through the bound instance's autoscaler.
+    # Modal hosts only the GPU engines; the router and Lambda control run on the serving host.
+    assert len(cls_calls) == len(modal_app_module.MODAL_FALLBACK_BY_MODEL)
+    assert modal_app_module.app.function.call_count == 0
+    # Modal rejects positive decorator floors on parameterized classes; the serving host's
+    # capacity controller sets each bound instance's ceiling.
     assert all(
-        kwargs["min_containers"] == 0 and kwargs["max_containers"] == policy_for(model).max_capacity
-        for kwargs, model in zip(
-            cls_calls,
-            [*modal_app_module.ENGINE_BY_MODEL, *modal_app_module.MODAL_FALLBACK_BY_MODEL],
-            strict=True,
-        )
+        kwargs["min_containers"] == 0
+        and kwargs["max_containers"] == capacity_for(model, "modal")[1]
+        and kwargs["scaledown_window"] == modal_app_module.scaledown_window_for(kwargs["gpu"][0])
+        for kwargs, model in zip(cls_calls, modal_app_module.MODAL_FALLBACK_BY_MODEL, strict=True)
     )
     assert all(
-        ("gpu" in kwargs) == issubclass(cls, modal_app_module.HostedModalEngine)
-        for kwargs, cls in zip(
-            cls_calls,
-            [
-                *modal_app_module.ENGINE_BY_MODEL.values(),
-                *modal_app_module.MODAL_FALLBACK_BY_MODEL.values(),
-            ],
-            strict=True,
-        )
+        issubclass(cls, modal_app_module.HostedModalEngine)
+        for cls in modal_app_module.MODAL_FALLBACK_BY_MODEL.values()
     )
-    # Modal GPU engines hold their tier's cold-boot window; a Lambda proxy holds an hour-billed
-    # Lambda VM, so it releases it after the much shorter proxy window.
-    assert all(
-        kwargs["scaledown_window"]
-        == (
-            modal_app_module.scaledown_window_for(kwargs["gpu"][0])
-            if "gpu" in kwargs
-            else gpu_tiers.LAMBDA_PROXY_SCALEDOWN_SECONDS
-        )
-        for kwargs in cls_calls
-    )
-    assert gpu_tiers.LAMBDA_PROXY_SCALEDOWN_SECONDS == 600
-
-    assert modal_app_module.app.function.call_count == 1
-    assert modal_app_module.app.function.call_args.kwargs["min_containers"] == 1
 
 
 def test_gpu_engines_scale_from_demand_without_a_paid_spare(modal_app_module):
-    # Verify the limit reaches Modal's decorators. Each base_model parameter has its own pool.
     assert modal_app_module.ENGINE_BUFFER_CONTAINERS == 0
-    assert modal_app_module.ROUTER_BUFFER_CONTAINERS == 1
-
     cls_calls = [
         call.kwargs
         for call in modal_app_module.app.cls.call_args_list
         if "startup_timeout" in call.kwargs
     ]
-    assert len(cls_calls) == len(modal_app_module.ENGINE_BY_MODEL) + len(
-        modal_app_module.MODAL_FALLBACK_BY_MODEL
-    )
-    assert all(kwargs["max_containers"] in {2, 4} for kwargs in cls_calls)
+    assert cls_calls
     # An active, lightly loaded model must not reserve a second GPU.
     assert all(kwargs["buffer_containers"] == 0 for kwargs in cls_calls)
-    assert sorted(kwargs["min_containers"] for kwargs in cls_calls) == [0] * len(cls_calls)
-
-    # The cpu router is uncapped: it is the front door that triggers cold engines, and
-    # capping it would throttle every model at once rather than bounding gpu spend per model. It
-    # keeps its CPU buffer so a burst does not wait on front-door startup.
-    router_kwargs = modal_app_module.app.function.call_args.kwargs
-    assert "max_containers" not in router_kwargs
-    assert router_kwargs["buffer_containers"] == 1
+    assert all(kwargs["min_containers"] == 0 for kwargs in cls_calls)
 
 
 def test_unknown_gpu_tier_is_rejected_not_silently_defaulted(modal_app_module):
@@ -213,39 +176,15 @@ def test_unknown_gpu_tier_is_rejected_not_silently_defaulted(modal_app_module):
 
 
 def test_modal_concurrency_is_per_engine_key(modal_app_module):
-    # GPU engines fill their qualified batch before scaling. Router headroom stays separate.
+    # GPU engines fill their qualified batch before scaling.
     assert modal_app_module.MAX_INPUTS == 64
     assert modal_app_module.TARGET_INPUTS == 48
-    # One @modal.concurrent per distinct engine key plus one on the router.
     calls = [call.kwargs for call in modal_app_module.modal.concurrent.call_args_list]
-    assert (
-        len(calls)
-        == len(modal_app_module.ENGINE_BY_MODEL) + len(modal_app_module.MODAL_FALLBACK_BY_MODEL) + 1
-    )
-    seen = {(c["max_inputs"], c["target_inputs"]) for c in calls}
-    # Check the actual decorators: changing only _engine_concurrency must not leave
-    # a second target calculation deploying the old 75% threshold.
-    expected = {
-        modal_app_module._engine_concurrency(model) for model in modal_app_module.ENGINE_BY_MODEL
+    assert len(calls) == len(modal_app_module.MODAL_FALLBACK_BY_MODEL)
+    assert {(c["max_inputs"], c["target_inputs"]) for c in calls} == {
+        modal_app_module._engine_concurrency(model)
+        for model in modal_app_module.MODAL_FALLBACK_BY_MODEL
     }
-    expected.add((modal_app_module.ROUTER_MAX_INPUTS, modal_app_module.ROUTER_TARGET_INPUTS))
-    assert seen == expected
-
-
-def test_router_and_proxies_reserve_measured_cpu(modal_app_module):
-    # Modal bills reservations; production routers used ~0.24 cores while reserving 2 each.
-    router_kwargs = modal_app_module.app.function.call_args.kwargs
-    assert router_kwargs["cpu"] == 0.5
-    assert router_kwargs["memory"] == 1024
-    assert modal_app_module.ROUTER_MAX_INPUTS == 128
-    assert modal_app_module.ROUTER_TARGET_INPUTS == 96
-    proxies = [
-        call.kwargs
-        for call in modal_app_module.app.cls.call_args_list
-        if "startup_timeout" in call.kwargs and "gpu" not in call.kwargs
-    ]
-    assert proxies
-    assert all(kwargs["cpu"] == 0.5 and kwargs["memory"] == 2048 for kwargs in proxies)
 
 
 def test_lora_engine_replica_identifier_is_stable_per_instance(modal_app_module):
@@ -633,7 +572,7 @@ def test_lora_engine_health_reports_served_model_and_baked_config(modal_app_modu
         "kv_cache_dtype": "fp8",
         "adapters": 2,
         # configured_gpu reflects the active model's per-model gpu tier.
-        "configured_gpu": modal_app_module.gpu_for("Qwen/Qwen3.5-9B"),
+        "configured_gpu": gpu_for("Qwen/Qwen3.5-9B"),
         "cuda_available": True,
         "device_name": "NVIDIA H100",
         "enable_prefix_caching": True,
@@ -645,91 +584,6 @@ def test_lora_engine_health_reports_served_model_and_baked_config(modal_app_modu
         "max_lora_rank": 128,
         "gdn_prefill_backend": "triton",
         "engine_stats": None,  # this test engine was never built
-    }
-
-
-def test_runtime_secret_exports_canonical_hf_token_and_deployment_identity(
-    modal_app_module, monkeypatch
-):
-    names = (
-        "HF_TOKEN",
-        "SERVING_DEPLOYMENT_MODE",
-        "SERVING_CUSTOM_DOMAIN",
-        "PLATFORM_BACKEND_URL",
-        "FREESOLO_INTERNAL_KEY",
-        "FREESOLO_DEPLOYMENT_SHA",
-        "FREESOLO_DEPLOYMENT_ID",
-        "SUPABASE_PROJECT_REF",
-        "SUPABASE_PROJECT_REF_DEV",
-        "SUPABASE_URL",
-        "SUPABASE_SERVICE_ROLE_KEY",
-        "HOSTING_ADAPTER_TABLE",
-        "HOSTING_MIN_CONTAINERS",
-        "HOSTING_MAX_CONTAINERS",
-        "HOSTING_BUFFER_CONTAINERS",
-        "HOSTING_SCALEDOWN_WINDOW_SECONDS",
-        "HOSTING_ROUTER_MIN",
-        "HOSTING_MAX_MODEL_LEN",
-        "HOSTING_TRUST_REMOTE_CODE",
-        "HOSTING_TP_SIZE",
-        "HOSTING_MAX_LORAS",
-        "HOSTING_MAX_LORA_RANK",
-        "HOSTING_MAX_CPU_LORAS",
-        "HOSTING_SPECIALIZE_ACTIVE_LORA",
-        "HOSTING_PRELOAD_CACHED_LORAS",
-        "HOSTING_PROMPT_TOKEN_CACHE_SIZE",
-        "HOSTING_DTYPE",
-        "HOSTING_GPU_MEMORY_UTILIZATION",
-        "HOSTING_KV_CACHE_DTYPE",
-        "HOSTING_KV_CACHE_MEMORY_BYTES",
-        "HOSTING_CALCULATE_KV_SCALES",
-        "HOSTING_ENABLE_PREFIX_CACHING",
-        "HOSTING_PREFIX_CACHING_HASH_ALGO",
-        "HOSTING_PERFORMANCE_MODE",
-        "HOSTING_BLOCK_SIZE",
-        "HOSTING_MAX_CUDAGRAPH_CAPTURE_SIZE",
-        "HOSTING_CUDAGRAPH_CAPTURE_SIZES",
-        "HOSTING_DISABLE_LOG_STATS",
-        "HOSTING_STREAM_INTERVAL",
-        "HOSTING_SPECULATIVE_CONFIG",
-        "HOSTING_ENFORCE_EAGER",
-        "HOSTING_QUANTIZATION",
-        "HOSTING_LOAD_FORMAT",
-        "HOSTING_MAX_NUM_SEQS",
-        "HOSTING_MAX_NUM_BATCHED_TOKENS",
-        "HOSTING_MAX_NUM_PARTIAL_PREFILLS",
-        "HOSTING_MAX_LONG_PARTIAL_PREFILLS",
-        "HOSTING_LONG_PREFILL_TOKEN_THRESHOLD",
-        "HOSTING_ASYNC_SCHEDULING",
-        "HOSTING_SCHEDULING_POLICY",
-        "HOSTING_ENABLE_CHUNKED_PREFILL",
-        "HOSTING_GDN_PREFILL_BACKEND",
-        "HOSTING_SCHEDULER_DELAY_FACTOR",
-        "HOSTING_MAX_SEQ_LEN_TO_CAPTURE",
-        "HOSTING_PREEMPTION_MODE",
-        "HOSTING_RELOAD_INTERVAL_SECONDS",
-    )
-    for name in names:
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("HF_TOKEN", "hf_secret")
-    monkeypatch.setenv("SERVING_DEPLOYMENT_MODE", "development")
-    monkeypatch.setenv("SERVING_CUSTOM_DOMAIN", "serve-dev.freesolo.co")
-    monkeypatch.setenv("FREESOLO_DEPLOYMENT_SHA", "abc123")
-    monkeypatch.setenv("FREESOLO_DEPLOYMENT_ID", "456-2")
-    monkeypatch.setenv("SUPABASE_PROJECT_REF", "production-project-ref")
-    monkeypatch.setenv("SUPABASE_PROJECT_REF_DEV", "dev-project-ref")
-    modal_app_module.modal.Secret.from_dict.reset_mock()
-
-    modal_app_module._runtime_secret()
-
-    assert modal_app_module.modal.Secret.from_dict.call_args.args[0] == {
-        "HF_TOKEN": "hf_secret",
-        "SERVING_DEPLOYMENT_MODE": "development",
-        "SERVING_CUSTOM_DOMAIN": "serve-dev.freesolo.co",
-        "FREESOLO_DEPLOYMENT_SHA": "abc123",
-        "FREESOLO_DEPLOYMENT_ID": "456-2",
-        "SUPABASE_PROJECT_REF": "production-project-ref",
-        "SUPABASE_PROJECT_REF_DEV": "dev-project-ref",
     }
 
 

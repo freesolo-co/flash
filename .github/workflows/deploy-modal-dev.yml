@@ -64,11 +64,9 @@ jobs:
       SUPABASE_PROJECT_REF_DEV: ${{ secrets.SUPABASE_PROJECT_REF_DEV }}
       PLATFORM_BACKEND_URL: https://api-dev.freesolo.co
       SERVING_DEPLOYMENT_MODE: development
-      SERVING_CUSTOM_DOMAIN: serve-dev.freesolo.co
       FREESOLO_DEPLOYMENT_SHA: ${{ github.sha }}
       FREESOLO_DEPLOYMENT_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       # Generated URL of the dev app in the clado-ai Modal workspace (moved from freesolo 2026-11-20).
-      EXPECTED_MODAL_URL: https://clado-ai-dev--freesolo-lora-serving.us-east.modal.run
       EXPECTED_SERVING_URL: https://serve-dev.freesolo.co
 
     steps:
@@ -268,53 +266,28 @@ jobs:
           fi
           echo "Development Supabase flash.hosted_lora_adapters is queryable."
 
-      # This independent app keeps orphan VM cleanup running across serving releases.
-      - name: Validate Lambda credentials
-        if: steps.gate.outputs.deploy == 'true'
-        run: |
-          python3 - <<'PYCODE'
-          import os
-          if not os.environ.get("LAMBDA_API_KEY"):
-              raise SystemExit("LAMBDA_API_KEY is required for hosted inference")
-          PYCODE
 
-      - name: Deploy Lambda fleet control
-        env:
-          FREESOLO_DEPLOYMENT_SHA: ${{ github.sha }}
-        if: steps.gate.outputs.deploy == 'true'
-        run: modal deploy --strategy rolling --env dev -m flash.serving.lambda_cloud.control_app
 
       - name: Deploy development serving
         if: steps.gate.outputs.deploy == 'true'
         run: modal deploy --strategy rolling --env dev flash/serving/app/modal_app.py
 
-      - name: Verify development serving URL
+      # The router, Lambda fleet control and DeepSeek pool scaling run on the cpu-services Azure VM
+      # (flash.serving.vm, deploy/vm-serving). Its deploy key may only run flash-serving-deploy.
+      - name: Deploy the development serving host
         if: steps.gate.outputs.deploy == 'true'
-        working-directory: .
+        env:
+          DEPLOY_KEY: ${{ secrets.SERVING_HOST_DEPLOY_KEY }}
+          RELEASE: dev ${{ github.sha }} ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          resolved_url="$(python3 - <<'PY'
-          import modal
-
-
-          print(
-              modal.Function.from_name(
-                  "freesolo-lora-serving",
-                  "router",
-                  environment_name="dev",
-              ).get_web_url()
-          )
-          PY
-          )"
-          if [ "$resolved_url" != "$EXPECTED_MODAL_URL" ]; then
-            echo "::error::Development serving resolved to an unexpected generated Modal URL."
-            exit 1
-          fi
-          if [[ "$resolved_url" != *"-dev--"* ]]; then
-            echo "::error::Development serving URL does not carry the development Modal suffix."
-            exit 1
-          fi
-          echo "Development serving URL is isolated in the dev Modal environment."
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/serving_host
+          chmod 600 ~/.ssh/serving_host
+          echo "13.82.139.55 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIragUx20YGPxGRbFKrDqmIWyNMkrJ75pbjNC9p4WNtt" > ~/.ssh/serving_host_known
+          ssh -i ~/.ssh/serving_host -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/serving_host_known \
+            flashdeploy@13.82.139.55 "$RELEASE"
 
       - name: Wait for development serving readiness
         if: steps.gate.outputs.deploy == 'true'

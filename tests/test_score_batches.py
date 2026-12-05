@@ -652,10 +652,8 @@ def _req(max_tokens=None, **extra):
     return request
 
 
-def test_inflight_default_is_48_per_reserved_9b_base_worker():
-    from flash.serving.lambda_cloud import reserved
-
-    assert score_batches.DEFAULT_MAX_INFLIGHT == 48 * reserved.SLOT_COUNT
+def test_inflight_default_is_48_per_former_reserved_9b_base_worker():
+    assert score_batches.DEFAULT_MAX_INFLIGHT == 48 * 5
 
 
 @pytest.mark.parametrize(

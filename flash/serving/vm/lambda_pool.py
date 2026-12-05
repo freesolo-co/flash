@@ -1,0 +1,307 @@
+"""Lambda GPU workers owned directly by the serving host (no Modal CPU proxy per worker).
+
+Each replica is one Lambda VM leased through ``lambda_cloud.fleet.Fleet``, exactly as a Modal
+``LambdaEngineProxy`` container leased one: same owner ids, cloud-init, certificate pin, bearer
+token, heartbeats and release. What Modal's autoscaler did for the proxy class (keep
+``min_containers`` replicas, add one when inputs exceed the per-replica concurrency, drop one
+after ``LAMBDA_PROXY_SCALEDOWN_SECONDS`` idle) is ``LambdaPool.tick``.
+
+The worker's TLS pin and token are kept in the host's ledger, so a restarted host re-adopts its
+live workers instead of orphaning them to the reaper.
+"""
+
+import asyncio
+import contextlib
+import logging
+import math
+import time
+import uuid
+from types import SimpleNamespace
+
+from flash.serving.app.gpu_tiers import LAMBDA_PROXY_SCALEDOWN_SECONDS
+from flash.serving.app.timeouts import (
+    CAPACITY_WAIT_SECONDS,
+    LAMBDA_SCALE_POLL_SECONDS,
+    STARTUP_TIMEOUT_SECONDS,
+)
+from flash.serving.lambda_cloud.config import HEARTBEAT_SECONDS, NoCapacityError
+from flash.serving.lambda_cloud.pool_capacity import sequence_capacity
+from flash.serving.lambda_cloud.transport import WorkerError, WorkerTransport
+
+logger = logging.getLogger(__name__)
+
+READY_POLL_SECONDS = 15
+# A ready worker whose /health keeps failing this long is released and replaced.
+UNHEALTHY_GRACE_SECONDS = 180
+
+
+class Replica:
+    def __init__(self, owner, model, revision, tls):
+        self.owner, self.model, self.revision, self.tls = owner, model, revision, tls
+        self.transport = None
+        self.health = {"ok": False, "base_model": model}
+        self.ready = False
+        self.launched = False  # Fleet.launch returned: a VM exists (or may exist)
+        self.in_flight = 0
+        self.last_active = time.monotonic()
+        self.task = None
+        self.retiring = False
+        self.was_ready = False  # became ready once: no longer "booting" even while unhealthy
+        self.unhealthy_since = None
+
+    def routable(self):
+        return self.ready and not self.retiring
+
+    async def aclose(self):
+        if self.transport is not None:
+            with contextlib.suppress(Exception):
+                await self.transport.aclose()
+
+
+class LambdaPool:
+    """Replicas for one base model; scaling follows the shared-capacity controller's floor."""
+
+    def __init__(self, model, host):
+        self.model, self.host = model, host
+        self.replicas = {}
+        self.target = 0  # floor written by SharedCapacity through PrimaryPool.update_autoscaler
+        self.maximum = 0  # 0 until the controller configures the pool: never launch before that
+        self.waiters = 0
+        self._changed = asyncio.Condition()
+        self.capacity = sequence_capacity(model)
+
+    # ---- routing -------------------------------------------------------------------------------
+    def stats(self):
+        running = sum(r.in_flight for r in self.replicas.values())
+        overflow = sum(max(0, r.in_flight - self.capacity) for r in self.replicas.values())
+        return SimpleNamespace(
+            num_total_runners=len(self.replicas),
+            num_running_inputs=running,
+            backlog=self.waiters + overflow,
+        )
+
+    def _pick(self, avoid=None):
+        current = [
+            r
+            for r in self.replicas.values()
+            if r.routable() and r.owner != avoid and r.in_flight < self.capacity
+        ]
+        if not current:
+            return None
+        # Prefer this release's workers; older releases only drain.
+        newest = [r for r in current if r.revision == self.host.revision] or current
+        return min(newest, key=lambda r: r.in_flight)
+
+    @contextlib.asynccontextmanager
+    async def acquire(self, deadline, avoid=None):
+        """A routable replica with a free sequence slot, waiting (as a queued Modal input did)."""
+        replica = self._pick(avoid)
+        if replica is None:
+            self.waiters += 1
+            try:
+                async with self._changed:
+                    while (replica := self._pick(avoid)) is None:
+                        if avoid is not None and not self._others(avoid):
+                            raise WorkerError("No other Lambda worker is available", 503)
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise WorkerError("No Lambda worker became available", 503)
+                        with contextlib.suppress(TimeoutError):
+                            await asyncio.wait_for(self._changed.wait(), min(remaining, 5))
+            finally:
+                self.waiters -= 1
+        replica.in_flight += 1
+        replica.last_active = time.monotonic()
+        try:
+            yield replica
+        finally:
+            replica.in_flight -= 1
+            replica.last_active = time.monotonic()
+            await self._notify()
+
+    def _others(self, avoid):
+        return any(r.routable() for r in self.replicas.values() if r.owner != avoid)
+
+    def has_routable(self):
+        return any(r.routable() for r in self.replicas.values())
+
+    async def _notify(self):
+        async with self._changed:
+            self._changed.notify_all()
+
+    # ---- scaling -------------------------------------------------------------------------------
+    def wanted(self):
+        busy = sum(r.in_flight for r in self.replicas.values()) + self.waiters
+        return min(self.maximum, max(self.target, math.ceil(busy / self.capacity)))
+
+    async def tick(self):
+        """Launch toward ``wanted`` (one at a time) and retire idle replicas above the floor."""
+        if self.maximum == 0:
+            return
+        live = [r for r in self.replicas.values() if not r.retiring]
+        # Older-release workers only drain: they neither count toward nor block new launches.
+        current = [r for r in live if r.revision == self.host.revision]
+        booting = [r for r in current if not (r.ready or r.was_ready)]
+        if len(current) < self.wanted() and not booting:
+            self.start(self._new_replica())
+        now = time.monotonic()
+        newest_ready = any(r.ready and r.revision == self.host.revision for r in live)
+        for replica in sorted(live, key=lambda r: r.last_active):
+            if replica.in_flight or not replica.ready:
+                continue
+            current = replica.revision == self.host.revision
+            old = not current and newest_ready
+            idle = now - replica.last_active > LAMBDA_PROXY_SCALEDOWN_SECONDS
+            remaining = [r for r in self.replicas.values() if not r.retiring]
+            above_floor = len(remaining) > self.target
+            # Never scale away the last current-release worker while an old release drains.
+            last_current = current and not any(
+                r is not replica and r.ready and r.revision == self.host.revision for r in remaining
+            )
+            draining = any(r.revision != self.host.revision for r in remaining)
+            if old or (idle and above_floor and not (last_current and draining)):
+                self.retire(replica)
+
+    def _new_replica(self):
+        from flash.serving.lambda_cloud.bootstrap import identity
+
+        replica = Replica(uuid.uuid4().hex, self.model, self.host.revision, None)
+        replica.tls = identity()  # synchronous openssl, ~0.1 s, only on scale-up
+        return replica
+
+    def start(self, replica, *, adopted=False):
+        self.replicas[replica.owner] = replica
+        replica.task = asyncio.create_task(self._run(replica, adopted))
+
+    def retire(self, replica):
+        replica.retiring = True
+        logger.info("Lambda %s replica %s retiring", self.model, replica.owner)
+        if replica.task is not None:
+            replica.task.cancel()
+
+    async def _run(self, replica, adopted):
+        try:
+            if not adopted:
+                await self.host.tls_store.put(
+                    replica.owner, {"cert": replica.tls["cert"], "token": replica.tls["token"]}
+                )
+                await self._launch(replica)
+            replica.launched = True
+            async with asyncio.timeout(STARTUP_TIMEOUT_SECONDS):
+                await self._wait_ready(replica)
+            await self._notify()
+            while True:
+                await asyncio.sleep(HEARTBEAT_SECONDS)
+                await self._heartbeat(replica)
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            logger.warning("Lambda %s replica %s stopped: %r", self.model, replica.owner, exc)
+        finally:
+            replica.ready = False
+            if self.host.shutting_down:
+                # Host restart: keep the lease and pin so the next process re-adopts the worker.
+                self.replicas.pop(replica.owner, None)
+                await replica.aclose()
+            else:
+                await self._release(replica)
+
+    async def _launch(self, replica):
+        from flash.serving.lambda_cloud.bootstrap import user_data
+
+        bootstrap = user_data(self.model, replica.revision, self.host.credentials, replica.tls)
+        deadline = time.monotonic() + CAPACITY_WAIT_SECONDS
+        while True:
+            try:
+                await self.host.fleet_call(
+                    "launch", replica.owner, self.model, bootstrap, replica.revision
+                )
+                return
+            except NoCapacityError as exc:
+                current = [
+                    r
+                    for r in self.replicas.values()
+                    if not r.retiring and r.revision == self.host.revision
+                ]
+                if len(current) > self.wanted() or time.monotonic() >= deadline:
+                    raise RuntimeError("launch abandoned: " + str(exc)) from None
+                logger.warning("Lambda %s capacity: %s; retrying", self.model, exc)
+                await asyncio.sleep(LAMBDA_SCALE_POLL_SECONDS)
+
+    async def _wait_ready(self, replica):
+        while True:
+            instance = await self.host.fleet.inspect(replica.owner)
+            if instance["status"] in {"terminated", "terminating", "unhealthy"}:
+                raise RuntimeError("Lambda worker failed during startup")
+            if instance.get("ip") and replica.transport is None:
+                replica.transport = WorkerTransport(instance["ip"], replica.tls)
+            if replica.transport is not None:
+                try:
+                    async with asyncio.timeout(10):
+                        health = await replica.transport.call("/health")
+                except (WorkerError, TimeoutError):
+                    health = {}
+                if health.get("ok") is True:
+                    if (
+                        health.get("base_model") != self.model
+                        or health.get("deployment_sha") != replica.revision
+                    ):
+                        raise RuntimeError("Lambda worker readiness identity mismatch")
+                    replica.health = health
+                    await self.host.fleet.heartbeat(replica.owner, health)
+                    replica.ready = replica.was_ready = True
+                    logger.info("Lambda %s replica %s ready", self.model, replica.owner)
+                    return
+            await asyncio.sleep(READY_POLL_SECONDS)
+
+    async def _heartbeat(self, replica):
+        try:
+            async with asyncio.timeout(10):
+                replica.health = await replica.transport.call("/health")
+            replica.ready = replica.health.get("ok") is True
+        except Exception:
+            replica.health = {"ok": False, "base_model": self.model}
+            replica.ready = False
+        now = time.monotonic()
+        if replica.ready:
+            replica.unhealthy_since = None
+        elif replica.unhealthy_since is None:
+            replica.unhealthy_since = now
+        elif now - replica.unhealthy_since > UNHEALTHY_GRACE_SECONDS:
+            raise RuntimeError(f"unhealthy for {UNHEALTHY_GRACE_SECONDS} s")
+        # Raises once the lease is released (e.g. reaped): the replica then shuts down.
+        await self.host.fleet.heartbeat(replica.owner, replica.health)
+
+    async def _release(self, replica):
+        self.replicas.pop(replica.owner, None)
+        await replica.aclose()
+        # Always: a launch cancelled mid-call may still have created the VM. Release is by owner
+        # and a no-op without a lease; the durable lease and the reaper cover a failed release.
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(60):
+                await self.host.fleet_call("release", replica.owner)
+        with contextlib.suppress(Exception):
+            await self.host.tls_store.delete(replica.owner)
+        await self._notify()
+
+    async def each_routable(self, call):
+        for replica in [r for r in self.replicas.values() if r.routable()]:
+            await call(replica.transport)
+
+
+class PrimaryPool:
+    """The ``pools()[0]`` surface SharedCapacity expects from a Modal proxy class."""
+
+    def __init__(self, pool):
+        self._pool = pool
+        self.health = SimpleNamespace(get_current_stats=SimpleNamespace(aio=self._stats))
+        self.update_autoscaler = SimpleNamespace(aio=self._update)
+
+    async def _stats(self):
+        return self._pool.stats()
+
+    async def _update(self, *, min_containers=None, max_containers=None, **_):
+        if min_containers is not None:
+            self._pool.target = min_containers
+        if max_containers is not None:
+            self._pool.maximum = max_containers

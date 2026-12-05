@@ -1,33 +1,20 @@
-"""Hosted serving: Modal CPU admission controllers own Lambda GPU workers.
+"""Hosted serving on Modal: on-demand GPU engines only.
 
-Model-scoped identities preserve admission, scale-to-zero and rolling handoffs.
-The public router and the separate DeepSeek deployment remain on Modal.
+The public router, Lambda fleet control and DeepSeek pool scaling run on the Azure serving host
+(``flash.serving.vm``), which calls these ``*_ModalGPU`` engine classes as its Modal fallback.
 """
 
-import asyncio
 import os
-import time
-import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import modal
 
-from flash.schema import parse_checkpoint_ref
-from flash.serving.app.authorization_response import _authorize_response as _authorize_response
 from flash.serving.app.rollout import model_engine_name
 from flash.serving.app.timeouts import (
-    LAMBDA_STARTUP_TIMEOUT_SECONDS,
     REQUEST_TIMEOUT_SECONDS,
-    ROUTER_TIMEOUT_SECONDS,
     STARTUP_TIMEOUT_SECONDS,
 )
-from flash.serving.src.http.authorization_stale_config import (
-    stale_if_error_seconds as _stale_if_error_seconds,
-)
-
-if TYPE_CHECKING:
-    from flash.serving.src.accounting.usage import AuthorizedTraffic
 
 try:
     from dotenv import load_dotenv
@@ -62,30 +49,8 @@ if _validate_deploy_wiring:
         load_dotenv(REPO_DIR / ".env")
 
 APP_NAME = "freesolo-lora-serving"  # hardcoded; no deploy-time knob
-# branded serving hostname, served alongside the default *.modal.run url once dns + tls resolve.
-# this remains environment-driven because custom domains must already be verified in the target modal
-# workspace. production keeps the domain optional for local and fork workspaces, while the official
-# development deployment fails closed on its isolated public domain.
-_DEVELOPMENT_SERVING_DOMAIN = "serve-dev.freesolo.co"
-SERVING_CUSTOM_DOMAIN = os.environ.get("SERVING_CUSTOM_DOMAIN", "").strip()
-if (
-    _validate_deploy_wiring
-    and SERVING_DEPLOYMENT_MODE == "development"
-    and SERVING_CUSTOM_DOMAIN != _DEVELOPMENT_SERVING_DOMAIN
-):
-    raise ValueError(f"development SERVING_CUSTOM_DOMAIN must be {_DEVELOPMENT_SERVING_DOMAIN}")
 if _validate_deploy_wiring and SERVING_DEPLOYMENT_MODE == "development":
-    required = (
-        "FREESOLO_INTERNAL_KEY",
-        "PLATFORM_BACKEND_URL",
-        "SUPABASE_PROJECT_REF",
-        "SUPABASE_PROJECT_REF_DEV",
-        "SUPABASE_URL",
-        "SUPABASE_SERVICE_ROLE_KEY",
-    )
-    missing = [name for name in required if not os.environ.get(name, "").strip()]
-    if not os.environ.get("HF_TOKEN", "").strip():
-        missing.append("HF_TOKEN")
+    missing = [] if os.environ.get("HF_TOKEN", "").strip() else ["HF_TOKEN"]
     if not os.environ.get("FLASH_ARTIFACT_BLOB_SAS_URL", "").strip():
         missing.extend(
             name
@@ -102,16 +67,6 @@ if _validate_deploy_wiring and SERVING_DEPLOYMENT_MODE == "development":
         raise ValueError(
             "development serving requires explicit environment wiring: " + ", ".join(missing)
         )
-    backend_url = os.environ.get("PLATFORM_BACKEND_URL", "").strip().rstrip("/")
-    if backend_url != "https://api-dev.freesolo.co":
-        raise ValueError("development PLATFORM_BACKEND_URL must be https://api-dev.freesolo.co")
-    production_ref = os.environ["SUPABASE_PROJECT_REF"].strip()
-    dev_ref = os.environ["SUPABASE_PROJECT_REF_DEV"].strip()
-    if production_ref == dev_ref:
-        raise ValueError("production and development Supabase project refs must differ")
-    expected_supabase_url = f"https://{dev_ref}.supabase.co"
-    if os.environ["SUPABASE_URL"].strip().rstrip("/") != expected_supabase_url:
-        raise ValueError("development SUPABASE_URL must match SUPABASE_PROJECT_REF_DEV")
 HF_CACHE_VOLUME_NAME = "freesolo-lora-serving-hf-cache"
 HOSTING_CACHE_MOUNT = "/vol/hosting-cache"
 
@@ -129,24 +84,11 @@ from flash.serving.app.gpu_tiers import (  # noqa: E402, F401  (re-exported)
 )
 
 # A spare GPU per active model doubles the allocation for lightly loaded pools, then
-# remains billable through the 35-minute idle window. Scale GPUs from actual demand;
-# retain a cheap CPU-router buffer so admission does not wait on router startup.
+# remains billable through the 35-minute idle window. Scale GPUs from actual demand.
 ENGINE_BUFFER_CONTAINERS = 0
-ROUTER_BUFFER_CONTAINERS = 1
-# Router concurrency and the fallback ceiling for engines without a sequence cap.
-# Qwen engines use their own qualified max_num_seqs, not this router capacity.
+# Ceiling for engines without a sequence cap; Qwen engines use their own max_num_seqs.
 MAX_INPUTS = 64
 TARGET_INPUTS = max(1, MAX_INPUTS * 3 // 4)
-# The router is async I/O: production peaks used ~0.24 cores across ~10 routers while each
-# reserved 2. Admit more streams per router so load does not fan out into idle reservations.
-ROUTER_MAX_INPUTS = 128
-ROUTER_TARGET_INPUTS = max(1, ROUTER_MAX_INPUTS * 3 // 4)
-# Modal bills the larger of request and use; requests below are soft, so bursts still run.
-ROUTER_CPU = 0.5
-ROUTER_MEMORY_MIB = 1024
-# A Lambda proxy only forwards to its GPU VM; measured peak use is ~0.4 cores.
-PROXY_CPU = 0.5
-
 # engines enable trust_remote_code, so their secret uses an allowlist: future credentials
 # default to staying router-only. engines hydrate adapter state per request from the router-forwarded
 # record; HF_TOKEN reads upstream weights. Azure uses a read-only container SAS or a
@@ -160,42 +102,10 @@ _ENGINE_SECRET_NAMES = (
     "AZURE_CLIENT_ID",
     "AZURE_CLIENT_SECRET",
 )
-_RUNTIME_SECRET_NAMES = (
-    *_ENGINE_SECRET_NAMES,
-    "SERVING_DEPLOYMENT_MODE",
-    "SERVING_CUSTOM_DOMAIN",
-    "PLATFORM_BACKEND_URL",
-    "FREESOLO_INTERNAL_KEY",
-    # immutable deployment provenance and attempt identity used by the public readiness endpoint.
-    "FREESOLO_DEPLOYMENT_SHA",
-    "FREESOLO_DEPLOYMENT_ID",
-    "SUPABASE_PROJECT_REF",
-    "SUPABASE_PROJECT_REF_DEV",
-    "SUPABASE_URL",
-    "SUPABASE_SERVICE_ROLE_KEY",
-    "DEEPINFER_PROXY_KEY",
-    "DEEPINFER_PROXY_SECRET",
-    # credentials and wiring, plus the billing drainer's concurrency override (usage_outbox.py).
-    "FLASH_SERVING_USAGE_DELIVERY_CONCURRENCY",
-    # router stale-if-error window for authorization (authorization_stale.py).
-    "FLASH_SERVING_AUTH_STALE_IF_ERROR_SECONDS",
-    # reserved H100 routing load bound (reserved_routing.py, validated at import).
-    "FLASH_RESERVED_LOAD_EPSILON",
-    "FLASH_RESERVED_LOAD_FLOOR",
-    "FLASH_RESERVED_RETRY_ON_FAILURE",  # retry once on another slot (reserved_retry.py)
-)
-
-
-def _runtime_values() -> dict[str, str]:
-    return {name: value for name in _RUNTIME_SECRET_NAMES if (value := os.environ.get(name))}
 
 
 def _secret_from(values: dict[str, str]) -> modal.Secret | None:
     return modal.Secret.from_dict(values) if values else None
-
-
-def _runtime_secret() -> modal.Secret | None:
-    return _secret_from(_runtime_values())
 
 
 def _engine_secret() -> modal.Secret | None:
@@ -204,17 +114,8 @@ def _engine_secret() -> modal.Secret | None:
     )
 
 
-runtime_secret = _runtime_secret()
-runtime_secrets = [runtime_secret] if runtime_secret is not None else []
-
 engine_secret = _engine_secret()
 engine_secrets = [engine_secret] if engine_secret is not None else []
-
-# Reserved serving is decided once here and baked into every image (see reserved.active).
-from flash.serving.lambda_cloud import reserved, reserved_acquire, reserved_watchdog  # noqa: E402
-from flash.serving.lambda_cloud import reserved_retry as retry  # noqa: E402
-
-_reserved_env = reserved.baked_env(MODAL_ENVIRONMENT)
 
 image = (
     # cuda 13, not 12.8: `serve-runtime` below pins vllm 0.23.0, which requires torch 2.11.0, whose
@@ -296,8 +197,6 @@ image = (
             # leaves moe_backend unset/auto and lets vLLM select a working FP8-MoE backend; this
             # MoE-only env keeps the image away from the DeepGEMM path that previously crash-looped.
             "VLLM_MOE_USE_DEEP_GEMM": "0",
-            # This deploy's reserved-serving decision, for the router's routing and health.
-            **_reserved_env,
         }
     )
     # Ship the package under its REAL import path. This used to be
@@ -321,24 +220,8 @@ from flash.serving.app.inference_provider import (  # noqa: E402
     modal_gpus_for,
 )
 from flash.serving.app.modal_engine import HostedModalEngine  # noqa: E402
-from flash.serving.lambda_cloud.proxy import LambdaEngineProxy  # noqa: E402
 from flash.serving.src.engine.lora_engine import _LoraEngineImpl  # noqa: E402, F401
 
-lambda_controller_image = (
-    modal.Image.debian_slim(python_version="3.12")
-    .apt_install("openssl")
-    .pip_install("httpx>=0.27", "modal==1.6.2")
-    .env(_reserved_env)
-    .add_local_python_source("flash")
-)
-lambda_proxy_secrets = [
-    modal.Secret.from_dict(
-        {
-            **{name: os.environ[name] for name in _ENGINE_SECRET_NAMES if os.environ.get(name)},
-            "FREESOLO_DEPLOYMENT_SHA": os.environ.get("FREESOLO_DEPLOYMENT_SHA", ""),
-        }
-    )
-]
 # ---- One Modal LoraEngine class per GPU tier -----------------------------------------------------
 # model_config is a pure-stdlib module (no heavy deps), so importing it at module scope is safe for
 # `modal deploy` (which imports modal_app.py locally) — unlike the vllm/transformers imports, which
@@ -346,7 +229,6 @@ lambda_proxy_secrets = [
 from flash.serving.src.engine.model_config import (  # noqa: E402
     base_models,
     engine_overrides_for,
-    gpu_for,
 )
 
 
@@ -372,18 +254,13 @@ def _build_engine(
     class_name: str,
     max_inputs: int,
     target_inputs: int,
-    provider: str = "lambda",
     max_capacity: int = 2,
-    reserved_slot: int = 0,
 ) -> Any:
-    """Register a Modal GPU engine or Lambda CPU proxy under a stable model name.
+    """Register a Modal GPU engine class under a stable model name.
 
     Set the class identity before decorators so Modal can re-import it remotely.
     """
-    implementation = {
-        "modal": HostedModalEngine,
-        "reserved": reserved.ReservedLambdaEngineProxy,
-    }.get(provider, LambdaEngineProxy)
+    implementation = HostedModalEngine
 
     class _Engine(implementation):
         base_model: str = modal.parameter()
@@ -456,42 +333,25 @@ def _build_engine(
             result = self._health()
             return await result if hasattr(result, "__await__") else result
 
-    # Lambda reports actual hardware remotely; Modal is pinned by its decorator.
-    _Engine.pinned_gpu = gpu if provider == "modal" else None
-    _Engine.reserved_slot = reserved_slot
+    _Engine.pinned_gpu = gpu
     # Modal must see the final module-level identity before decoration.
     _Engine.__name__ = class_name
     _Engine.__qualname__ = class_name
     globals()[class_name] = _Engine
-    resources = (
-        {
-            "image": image,
-            "startup_timeout": STARTUP_TIMEOUT_SECONDS,
-            "gpu": gpu,
-            "secrets": engine_secrets,
-            "volumes": {HOSTING_CACHE_MOUNT: hf_cache_volume},
-        }
-        if provider == "modal"
-        else {
-            "image": lambda_controller_image,
-            "startup_timeout": LAMBDA_STARTUP_TIMEOUT_SECONDS,
-            "cpu": PROXY_CPU,
-            "memory": 2048,
-            "nonpreemptible": True,  # Modal supports this only for CPU workloads.
-            "secrets": (
-                [modal.Secret.from_name(reserved.SECRET_NAME)]
-                if provider == "reserved"
-                else lambda_proxy_secrets
-            ),
-        }
-    )
+    resources = {
+        "image": image,
+        "startup_timeout": STARTUP_TIMEOUT_SECONDS,
+        "gpu": gpu,
+        "secrets": engine_secrets,
+        "volumes": {HOSTING_CACHE_MOUNT: hf_cache_volume},
+    }
     engine = app.cls(
         **resources,
         region="us",
-        scaledown_window=engine_scaledown_window(provider, gpu),
+        scaledown_window=engine_scaledown_window("modal", gpu),
         timeout=REQUEST_TIMEOUT_SECONDS,
-        # Parameterized classes require a zero decorator floor. Apply the model
-        # floor to its bound instance during router startup.
+        # Parameterized classes require a zero decorator floor; the serving host's capacity
+        # controller sets each bound instance's ceiling.
         min_containers=0,
         max_containers=max_capacity,
         buffer_containers=ENGINE_BUFFER_CONTAINERS,
@@ -500,473 +360,17 @@ def _build_engine(
     return engine
 
 
-def _configured_engine(model, provider, suffix=""):
-    _, maximum = capacity_for(model, provider)
-    return _build_engine(
-        modal_gpus_for(model) if provider == "modal" else gpu_for(model),
-        model_engine_name(model) + suffix,
-        *_engine_concurrency(model),
-        provider=provider,
-        max_capacity=maximum,
-    )
-
-
-# In main, once its workers secret exists, 9B Base is served only by reserved H100 slots. A model
-# with preferred slots (reserved.PREFERRED_MODELS; none since 2026-11-29) keeps these on-demand
-# engines for whenever none of its slots is healthy; every other model uses only them.
-ENGINE_BY_MODEL: dict[str, Any] = {
-    bm: _configured_engine(bm, "lambda")
-    for bm in base_models()
-    if not reserved.enabled(bm, MODAL_ENVIRONMENT)
-}
+# The Azure serving host prefers Lambda workers and falls back to these classes, which share
+# each model's max_capacity with its Lambda pool (lambda_cloud.pool_capacity).
 MODAL_FALLBACK_BY_MODEL: dict[str, Any] = {
-    bm: _configured_engine(bm, "modal", "_ModalGPU")
+    bm: _build_engine(
+        modal_gpus_for(bm),
+        model_engine_name(bm) + "_ModalGPU",
+        *_engine_concurrency(bm),
+        max_capacity=capacity_for(bm, "modal")[1],
+    )
     for bm in base_models()
-    if not reserved.enabled(bm, MODAL_ENVIRONMENT)
 }
-# Indexed by slot - 1; each slot's proxy carries its own model's name and concurrency.
-RESERVED_ENGINES = (
-    tuple(
-        _build_engine(
-            "H100",
-            model_engine_name(model) + f"_ReservedH100{slot}",
-            *_engine_concurrency(model),
-            provider="reserved",
-            max_capacity=1,
-            reserved_slot=slot,
-        )
-        for slot, model in reserved.SLOT_MODELS.items()
-    )
-    if reserved.active(MODAL_ENVIRONMENT)
-    else ()
-)
-if RESERVED_ENGINES:
-    reserved_watchdog.register_watchdog(app, lambda_controller_image, __name__)
-_acq = (app, lambda_controller_image, lambda_proxy_secrets, MODAL_ENVIRONMENT, __name__)
-reserved_acquire.register_acquire(*_acq)
-
-
-def _reserved(model: str) -> bool:
-    return bool(RESERVED_ENGINES) and reserved.enabled(model, MODAL_ENVIRONMENT)
-
-
-def _engine_cls_for(base_model: str) -> Any:
-    """Stable model identity, with independently qualified hardware and concurrency."""
-    gpu_for(base_model)  # Reject unsupported models before dispatch.
-    return ENGINE_BY_MODEL[base_model]
-
-
-class _ModalEnginePool:
-    """Dispatches router calls through a stable, independently scaled model identity."""
-
-    def __init__(self):
-        from flash.serving.deepinfer.app.client import HostedDeepInfer
-
-        self._deepinfer = HostedDeepInfer()
-        from flash.serving.app.provider_selection import bind_lambda_control
-
-        self._fleet, self._provider_selection = bind_lambda_control()
-        # Watchdog-quarantined reserved workers are skipped for routing and registration.
-        self._reserved_health = reserved_watchdog.HealthView.for_engines(RESERVED_ENGINES)
-
-    async def _each_reserved(self, model, label, call, *, record=None):
-        slots = await self._reserved_health.home(model, record)  # record: its home slots only
-        await reserved_watchdog.each_slot(RESERVED_ENGINES, model, slots, label, call)
-
-    async def _engine_for(self, model, record=None, *, slots=True):
-        return (await self._routed(model, record, slots=slots))[0]
-
-    async def _routed(self, model, record=None, *, slots=True, avoid=None):
-        """(engine, reserved slot or None, never ``avoid``'s); counts in flight on that slot."""
-        health = self._reserved_health if slots else None  # slots=False: the on-demand pool
-        if health and (slot := await health.route(model, record, avoid)):
-            return RESERVED_ENGINES[slot - 1](base_model=model), slot
-        if (
-            model in MODAL_FALLBACK_BY_MODEL
-            and await self._provider_selection.choose(model) == "modal"
-        ):
-            return MODAL_FALLBACK_BY_MODEL[model](base_model=model), None
-        return _engine_cls_for(model)(base_model=model), None
-
-    async def start(self):
-        await self._fleet.activate.remote.aio(os.environ["FREESOLO_DEPLOYMENT_SHA"])
-        # Lambda startup must never block the router: requests use the fallback
-        # until a worker publishes a healthy, hardware-validated heartbeat.
-
-    async def aclose(self):
-        await self._deepinfer.aclose()
-
-    @staticmethod
-    def _record_payload(record: Any) -> dict[str, Any]:
-        from flash.serving.src.io.schemas import internal_adapter_payload
-
-        return internal_adapter_payload(record)
-
-    async def generate(
-        self,
-        base_model: str,
-        payload: Any,
-        record: Any,
-        *,
-        expected_checkpoint: str | None = None,
-    ) -> dict[str, Any]:
-        from flash.serving.deepinfer.contract.config import MODEL_ID as deepseek_model
-
-        if base_model == deepseek_model:
-            return await self._deepinfer.generate(
-                base_model, payload, record, expected_checkpoint=expected_checkpoint
-            )
-        from flash.serving.src.io.cache_namespace import internal_generation_payload
-
-        generation_id = payload.generation_id
-        if not generation_id:
-            raise RuntimeError("generation id is required before modal dispatch")
-        args = (internal_generation_payload(payload), self._record_payload(record))
-
-        def run(engine):  # retried once on another slot if the worker failed before any output
-            return engine.generate.remote.aio(*args, expected_checkpoint, generation_id)
-
-        return await retry.call(self._reserved_health, self._routed, base_model, record, run)
-
-    async def stream_generate(
-        self,
-        base_model: str,
-        payload: Any,
-        record: Any,
-        *,
-        expected_checkpoint: str | None = None,
-    ):
-        from flash.serving.deepinfer.contract.config import MODEL_ID as deepseek_model
-
-        if base_model == deepseek_model:
-            stream = self._deepinfer.stream_generate(
-                base_model, payload, record, expected_checkpoint=expected_checkpoint
-            )
-            try:
-                async for event in stream:
-                    yield event
-            finally:
-                await stream.aclose()
-            return
-        from flash.serving.src.io.cache_namespace import internal_generation_payload
-
-        generation_id = payload.generation_id
-        if not generation_id:
-            raise RuntimeError("generation id is required before modal dispatch")
-        from flash.serving.src.stream_channel.client import CancellableStreamChannel
-
-        deadline = time.time() + ROUTER_TIMEOUT_SECONDS
-
-        def channel(engine):  # a fresh channel per attempt (retried only before any event)
-            return CancellableStreamChannel(
-                spawn_method=engine.stream_generate_call,
-                payload_dict=internal_generation_payload(payload),
-                record_dict=self._record_payload(record),
-                expected_checkpoint=expected_checkpoint,
-                generation_id=generation_id,
-                dispatch_deadline_unix=deadline,
-                invocation_nonce=uuid.uuid4().hex,
-            )
-
-        stream = retry.stream(self._reserved_health, self._routed, base_model, record, channel)
-        try:
-            async for event in stream:
-                yield event
-        finally:
-            await stream.aclose()
-
-    async def register(self, base_model: str, record: Any) -> None:
-        payload = self._record_payload(record)
-        generation = getattr(record, "deployment_generation", None)
-
-        def call(engine):
-            return engine.register.remote.aio(payload, generation)
-
-        if _reserved(base_model):
-            await self._each_reserved(base_model, "register", call, record=record)
-        elif not await reserved_watchdog.register_preferred(  # preferred: healthy home slots
-            self._reserved_health, RESERVED_ENGINES, base_model, record, call
-        ):
-            await call(await self._engine_for(base_model, slots=False))
-
-    async def unregister(
-        self,
-        base_model: str,
-        org_id: str,
-        model_id: str,
-        expected_generation: str | None = None,
-    ) -> None:
-        def evict(engine):
-            return engine.unregister.remote.aio(org_id, model_id, expected_generation)
-
-        if _reserved(base_model):
-            await self._each_reserved(base_model, "unregister", evict)
-            return
-        await reserved_watchdog.unregister_preferred(  # a preferred model's slot copies too
-            self._reserved_health, RESERVED_ENGINES, base_model, evict
-        )
-        if base_model in MODAL_FALLBACK_BY_MODEL:
-            from flash.serving.app.provider_selection import unregister_active
-
-            engines = [
-                ENGINE_BY_MODEL[base_model](base_model=base_model),
-                MODAL_FALLBACK_BY_MODEL[base_model](base_model=base_model),
-            ]
-            await unregister_active(engines, org_id, model_id, expected_generation)
-        else:
-            engine = await self._engine_for(base_model)
-            await evict(engine)
-
-
-def _build_usage_outbox(settings: Any) -> Any:
-    """Build mandatory durable accounting for the hosted serving application."""
-    from flash.serving.src.accounting.usage_outbox import hosted_usage_outbox
-
-    return hosted_usage_outbox(settings, os.environ)
-
-
-# Short-TTL positive-authorization cache + single-flight for the serving->backend authorize call.
-# That call runs on EVERY external chat request; an eval fires many requests with the SAME
-# (api_key, model_id), so without this a thundering herd of identical auth lookups stampedes the
-# backend's Supabase auth path — it 5xx's under the load, which the caller sees as a serving error
-# (the intermittent HTTP 502 burst observed under concurrent evals). Coalescing concurrent identical
-# lookups into ONE backend call and reusing a SUCCESSFUL result for a short window removes that
-# self-inflicted load (no retry). Only ALLOW results are cached; denials (401/402/403) and transient
-# failures are never cached, so a revoked key / drained balance is re-checked within at most the TTL.
-# Hardcoded (no deploy-time knobs), consistent with src/settings.py.
-_AUTH_CACHE_TTL_SECONDS = 60.0
-_AUTH_CACHE_REFRESH_SECONDS = 10.0
-_AUTH_CACHE_MAX_ENTRIES = 4096
-# Recent approvals survive transient backend failures this long (authorization_stale.py); an
-# invalid FLASH_SERVING_AUTH_STALE_IF_ERROR_SECONDS fails the deploy and router boot.
-_AUTH_STALE_IF_ERROR_SECONDS = _stale_if_error_seconds(os.environ)
-
-
-def _build_chat_authorizer(settings: Any) -> Any:
-    """Build the serving->backend chat authorizer, or None when not configured.
-
-    Returns an async ``authorize(api_key, model_id)`` that POSTs to the backend's
-    ``/api/serving/authorize`` (authenticated with the shared internal key) and raises an
-    ``HTTPException`` (401/402/403/503) when the Freesolo API key's org does not own the adapter or
-    the backend can't be reached. Shares one persistent ``httpx.AsyncClient`` to keep the backend
-    connection warm across calls. Chat auth is always enforced, so this must be configured in any
-    real deployment (backend URL + internal key) — when it returns None, non-internal chat fails
-    closed (503).
-
-    Successful base-model authorizations are cached per API-key digest and model ID for
-    ``_AUTH_CACHE_TTL_SECONDS`` and concurrent identical lookups are coalesced into a single backend
-    call, so an eval's many same-key requests don't stampede the backend auth path into transient
-    5xx failures. A backend 5xx maps to a retryable 503 (never a permanent-looking 502), unless a
-    recent approval for the same key may be served stale (``authorization_stale``).
-    """
-    base = (settings.backend_url or "").rstrip("/")
-    key = settings.internal_key
-    if not base or not key:
-        return None
-    url = f"{base}/api/serving/authorize"
-
-    import hashlib
-    import time
-
-    import httpx
-
-    from flash.serving.src.http.authorization_stale import StaleIfError
-    from flash.serving.src.http.authorization_transport import (
-        TransientAuthorizationError,
-        post_authorization,
-    )
-
-    _client = httpx.AsyncClient(timeout=10.0, headers={"Authorization": f"Bearer {key}"})
-
-    # (api_key_sha256, model_id, scope_digest) -> (expires_at_monotonic, authorization).
-    # Only successful authorizations are cached, per router container.
-    _cache: dict[tuple[str, str, str], tuple[float, AuthorizedTraffic]] = {}
-    # In-flight single-flight tasks so concurrent identical misses share ONE backend call.
-    _inflight: dict[tuple[str, str, str], asyncio.Task[AuthorizedTraffic]] = {}
-    _refresh_after: dict[tuple[str, str, str], float] = {}
-    stale = StaleIfError(_AUTH_STALE_IF_ERROR_SECONDS, max_entries=_AUTH_CACHE_MAX_ENTRIES)
-
-    async def _authorize_backend(api_key, model_id, scope, on_transient) -> "AuthorizedTraffic":
-        resp = await post_authorization(
-            _client, url, api_key=api_key, model_id=model_id, scope=scope, on_transient=on_transient
-        )
-        return _authorize_response(resp, model_id, require_api_key_id=api_key.startswith("fslo_"))
-
-    def _prune(now: float) -> None:
-        for expired in [k for k, (exp, _) in _cache.items() if exp <= now]:
-            _cache.pop(expired, None)
-            _refresh_after.pop(expired, None)
-        if len(_cache) > _AUTH_CACHE_MAX_ENTRIES:
-            n_drop = len(_cache) - _AUTH_CACHE_MAX_ENTRIES
-            for k in sorted(_cache, key=lambda c: _cache[c][0])[:n_drop]:
-                _cache.pop(k, None)
-                _refresh_after.pop(k, None)
-
-    async def _authorize_and_cache(
-        ck: tuple[str, str, str], api_key: str, model_id: str, scope: "dict[str, str]"
-    ) -> "AuthorizedTraffic":
-        on_transient = stale.on_transient(ck)
-        try:
-            authorization = await _authorize_backend(api_key, model_id, scope, on_transient)
-        except TransientAuthorizationError:
-            # Keep the original approval only until its existing expiry; never renew it on error.
-            cached = _cache.get(ck)
-            now = time.monotonic()
-            if cached is not None and cached[0] > now:
-                _refresh_after[ck] = min(cached[0], now + 1.0)
-            else:
-                _cache.pop(ck, None)
-                _refresh_after.pop(ck, None)
-            raise
-        except BaseException:
-            _cache.pop(ck, None)
-            _refresh_after.pop(ck, None)
-            stale.deny(ck)  # a denial or malformed answer: nothing stale may outlive it
-            raise
-        finally:
-            # Drop the single-flight slot regardless of outcome so a failed lookup re-checks next
-            # time (failures are never cached) and a success can be re-driven once the cache expires.
-            _inflight.pop(ck, None)
-            stale.end(ck, on_transient)
-        now = time.monotonic()
-        # Cache the ALLOW only — reached iff _authorize_backend did not raise above.
-        _refresh_after.pop(ck, None)
-        fresh_until = now
-        if parse_checkpoint_ref(model_id) is None:
-            fresh_until = now + _AUTH_CACHE_TTL_SECONDS
-            _cache[ck] = (fresh_until, authorization)
-            _prune(now)
-        stale.approve(ck, fresh_until, authorization)
-        return authorization
-
-    def refresh(ck, api_key, model_id, scope):
-        task = _inflight.get(ck)
-        if task is None:
-            stale.begin(ck)
-            task = asyncio.ensure_future(_authorize_and_cache(ck, api_key, model_id, scope))
-            task.add_done_callback(lambda t: t.cancelled() or t.exception())
-            _inflight[ck] = task
-        return task
-
-    async def authorize(
-        api_key: str, model_id: str, scope: "dict[str, str] | None" = None
-    ) -> "AuthorizedTraffic":
-        # do not retain raw user credentials as live dict keys beyond the request that supplied them.
-        scope = scope or {}
-
-        # A checkpoint can be disabled and reloaded within the positive-auth TTL.
-        # Always recheck its verified generation; base-model authorization remains cached.
-        # The scope is part of the key, not just the payload. Every training container presents
-        # the SAME platform internal key, so keying on (key, model) alone would let one job's
-        # cached authorization answer another job's request -- and the cached value is the
-        # billing org, so the second job's usage would be metered to the first job's tenant.
-        scope_digest = hashlib.sha256(
-            "\x00".join(f"{k}={scope[k]}" for k in sorted(scope)).encode("utf-8")
-        ).hexdigest()
-        ck = (hashlib.sha256(api_key.encode("utf-8")).hexdigest(), model_id, scope_digest)
-        if parse_checkpoint_ref(model_id) is not None:
-            # Coalesce simultaneous generation checks only; reuse a completed approval only
-            # while the backend cannot answer (stale-if-error).
-            return await stale.await_lookup(ck, refresh(ck, api_key, model_id, scope))
-        cached = _cache.get(ck)
-        now = time.monotonic()
-        if cached is not None:
-            if cached[0] > now:
-                # Refresh active keys before expiry, but never serve past the original TTL
-                # unless approved again. Denials evict immediately; transient failures do not.
-                if cached[0] - now <= _AUTH_CACHE_REFRESH_SECONDS and now >= _refresh_after.get(
-                    ck, 0
-                ):
-                    refresh(ck, api_key, model_id, scope)
-                return cached[1]
-            _cache.pop(ck, None)
-            _refresh_after.pop(ck, None)
-        return await stale.await_lookup(ck, refresh(ck, api_key, model_id, scope))
-
-    async def close():
-        tasks = list(_inflight.values())
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        await _client.aclose()
-
-    authorize.aclose = close
-    return authorize
-
-
-def _base_model_records() -> list:
-    """One open, no-LoRA record per served base model, seeded into the router IN MEMORY.
-
-    Each base model already has its weights loaded by the per-model engine, so a base serve needs no
-    LoRA download and no registration/DB row — we just make the base model addressable by name. These
-    records are never persisted and never org-owned; ``serve_base_model`` marks them so the engine
-    generates against the base weights (lora_request=None) and the router serves them openly.
-    """
-    from flash.serving.src.engine.model_config import hosted_base_models
-    from flash.serving.src.io.schemas import AdapterRecord
-
-    return [
-        AdapterRecord(
-            model_id=m,
-            repo_id=m,
-            base_model=m,
-            serve_base_model=True,
-            thinking=False,
-            org_id=None,
-            status="ready",
-        )
-        for m in hosted_base_models()
-    ]
-
-
-@app.function(
-    secrets=runtime_secrets,
-    region="us-east",  # keep admission, private HTTP dispatch, and serving ingress nearby
-    cpu=ROUTER_CPU,  # HTTP parsing and stream framing; the engine handles tokenization
-    memory=ROUTER_MEMORY_MIB,  # reservation, not a hard cap: request bursts can use more
-    nonpreemptible=True,  # a CPU-host interruption cannot resume an open token stream
-    min_containers=1,  # one warm CPU front door (hardcoded; no deploy-time knob)
-    buffer_containers=ROUTER_BUFFER_CONTAINERS,
-    startup_timeout=ROUTER_TIMEOUT_SECONDS + 60,  # warm active pools before accepting traffic
-    timeout=ROUTER_TIMEOUT_SECONDS,  # must cover engine cold start (see ROUTER_TIMEOUT_SECONDS)
-)
-@modal.concurrent(max_inputs=ROUTER_MAX_INPUTS, target_inputs=ROUTER_TARGET_INPUTS)
-@modal.asgi_app(
-    label=APP_NAME,
-    # Claim the branded domain only when one is configured for this workspace; empty => omit it so the
-    # app deploys on its default *.modal.run url (see SERVING_CUSTOM_DOMAIN).
-    custom_domains=[SERVING_CUSTOM_DOMAIN] if SERVING_CUSTOM_DOMAIN else None,
-)
-def router():
-    from flash.serving.src.http.rate_limit import SupabaseRateLimiter
-    from flash.serving.src.http.router import AdapterRouter, build_serving_app
-    from flash.serving.src.store import settings as cfg
-    from flash.serving.src.store.persistence import get_adapter_for_request, load_adapters
-    from flash.serving.src.store.settings import Settings
-
-    settings = Settings()
-    # Seed the base-model records alongside the persisted LoRA adapters so every base model is
-    # reachable by name with no adapter. Re-seed on every reload (hydrate replaces the registry).
-    adapter_router = AdapterRouter(load_adapters(settings) + _base_model_records())
-    pool = _ModalEnginePool()
-    return build_serving_app(
-        pool,
-        adapter_router,
-        internal_key=settings.internal_key,
-        deployment_sha=settings.deployment_sha,
-        deployment_id=settings.deployment_id,
-        # Reload on a routing miss so a stale router still resolves a just-registered adapter.
-        reload_records=lambda: load_adapters(settings) + _base_model_records(),
-        lookup_record=lambda org_id, model_id: get_adapter_for_request(org_id, model_id, settings),
-        reload_interval_seconds=cfg.RELOAD_INTERVAL_SECONDS,
-        # durable capture is required in configured serving deployments.
-        usage_store=_build_usage_outbox(settings),
-        rate_limiter=SupabaseRateLimiter(settings),
-        # External chat auth is ALWAYS enforced: a request needs a Freesolo API key whose org owns
-        # the adapter (the backend authorizes), or the shared internal key to bypass. The authorizer
-        # must be wired (backend URL + internal key) or non-internal chat fails closed.
-        chat_authorizer=_build_chat_authorizer(settings),
-    )
 
 
 @app.local_entrypoint()
@@ -983,9 +387,9 @@ def start_all(base_model: str | None = None) -> None:
     failures: list[str] = []
     models = [base_model] if base_model else list(base_models())
     for bm in models:
-        for name in reserved_watchdog.warm_names(bm, MODAL_ENVIRONMENT, model_engine_name(bm)):
-            instance = modal.Cls.from_name(APP_NAME, name)(base_model=bm)
-            started[name] = instance.health.spawn()
+        name = model_engine_name(bm) + "_ModalGPU"
+        instance = modal.Cls.from_name(APP_NAME, name)(base_model=bm)
+        started[name] = instance.health.spawn()
     for bm, handle in started.items():
         try:
             print(f"started {bm}: {handle.get(timeout=1800)}", flush=True)

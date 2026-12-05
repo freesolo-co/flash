@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from flash.schema import parse_checkpoint_ref
 from flash.serve.contract.provenance import immutable_binding_fingerprint
+from flash.serving.app import router_wiring
 from flash.serving.src.accounting.usage import AuthorizedTraffic, principal_for_external_org
 from flash.serving.src.http.rate_limit import allow_offline_inference
 from flash.serving.src.http.router import AdapterRouter, build_serving_app
@@ -291,7 +292,7 @@ def modal_app_module(load_modal_app_under_stub):
 def test_base_model_records_seed_one_open_record_per_model(modal_app_module):
     from flash.serving.src.engine.model_config import base_models
 
-    recs = modal_app_module._base_model_records()
+    recs = router_wiring._base_model_records()
     assert {r.model_id for r in recs} == set(base_models())
     assert all(
         r.serve_base_model and not r.thinking and r.org_id is None and r.model_id == r.base_model

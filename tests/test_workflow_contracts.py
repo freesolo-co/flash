@@ -842,21 +842,25 @@ def test_promotion_failure_has_no_automatic_redeployment_path():
     assert not canary.get("continue-on-error", False)
 
 
-@pytest.mark.parametrize("workflow", ["deploy-modal.yml", "deploy-modal-dev.yml"])
-@pytest.mark.parametrize(("key", "success"), [("", False), ("test-key", True)])
-def test_hosted_deployment_always_requires_lambda(workflow, key, success, tmp_path):
+@pytest.mark.parametrize(
+    ("workflow", "environment"),
+    [("deploy-modal.yml", "main"), ("deploy-modal-dev.yml", "dev")],
+)
+def test_serving_host_deploys_with_a_pinned_host_and_restricted_key(workflow, environment):
     job = _load(WORKFLOW_DIR / workflow)["jobs"]["deploy"]
-    step = next(s for s in _steps(job) if s.get("name") == "Validate Lambda credentials")
-    result = subprocess.run(
-        ["bash", "-e", "-c", step["run"]],
-        cwd=tmp_path,
-        env={**os.environ, "LAMBDA_API_KEY": key},
-        capture_output=True,
-        text=True,
-    )
-    assert (result.returncode == 0) is success
-    control = next(s for s in _steps(job) if s.get("name") == "Deploy Lambda fleet control")
-    assert control["if"] == "steps.gate.outputs.deploy == 'true'"
+    steps = _steps(job)
+    names = [s.get("name") for s in steps]
+    assert "Deploy Lambda fleet control" not in names
+    assert "Validate Lambda credentials" not in names
+    host = next(s for s in steps if "serving host" in (s.get("name") or ""))
+    assert host["if"] == "steps.gate.outputs.deploy == 'true'"
+    assert host["env"]["DEPLOY_KEY"] == "${{ secrets.SERVING_HOST_DEPLOY_KEY }}"
+    assert host["env"]["RELEASE"].split()[0] == environment
+    assert "StrictHostKeyChecking=yes" in host["run"]
+    assert "flashdeploy@" in host["run"]
+    # The host deploy runs after the Modal GPU engines and before readiness/promotion checks.
+    modal = next(i for i, s in enumerate(steps) if "modal_app.py" in s.get("run", ""))
+    assert modal < steps.index(host)
 
 
 @pytest.mark.parametrize("filename", ["deploy-modal.yml", "deploy-modal-dev.yml"])

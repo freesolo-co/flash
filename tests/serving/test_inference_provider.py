@@ -31,29 +31,16 @@ def test_registered_pools_and_combined_limit(monkeypatch, load_modal_app_under_s
     for name in ("cls", "function", "local_entrypoint"):
         getattr(app, name).side_effect = passthrough
     mod = load_modal_app_under_stub(modal)
-    gpu_calls = [call for call in app.cls.call_args_list if "gpu" in call.kwargs]
-    cpu_calls = [call for call in app.cls.call_args_list if "gpu" not in call.kwargs]
-    n = len(base_models())
-    assert len(gpu_calls) == n
-    assert len(cpu_calls) == n
-    # Modal rejects non-preemptible GPU workloads; Lambda proxies are CPU-only.
-    assert all(not call.kwargs.get("nonpreemptible", False) for call in gpu_calls)
-    assert all(call.kwargs["nonpreemptible"] for call in cpu_calls)
-    assert sum(call.kwargs["max_containers"] for call in app.cls.call_args_list) == 4 * n
-    assert all(issubclass(cls, mod.LambdaEngineProxy) for cls in mod.ENGINE_BY_MODEL.values())
+    # Modal hosts only GPU engines (no CPU proxies or router functions).
+    assert all("gpu" in call.kwargs for call in app.cls.call_args_list)
+    assert len(app.cls.call_args_list) == len(base_models())
+    assert app.function.call_count == 0
+    # Modal rejects non-preemptible GPU workloads.
+    assert all(not call.kwargs.get("nonpreemptible", False) for call in app.cls.call_args_list)
+    assert sum(call.kwargs["max_containers"] for call in app.cls.call_args_list) == 2 * len(
+        base_models()
+    )
     assert set(mod.MODAL_FALLBACK_BY_MODEL) == set(base_models())
-    assert not any("DeepSeek" in model for model in mod.ENGINE_BY_MODEL)
-    monkeypatch.setenv("FREESOLO_DEPLOYMENT_SHA", "a" * 40)
-    pool = mod._ModalEnginePool()
-    activation = AsyncMock()
-    pool._fleet = SimpleNamespace(activate=SimpleNamespace(remote=SimpleNamespace(aio=activation)))
-
-    async def startup():
-        await pool.start()
-        await pool.aclose()
-
-    asyncio.run(startup())
-    activation.assert_awaited_once_with("a" * 40)
 
 
 @pytest.mark.anyio
@@ -323,19 +310,8 @@ def test_mixed_model_decorators_use_independent_capacity(monkeypatch, load_modal
         getattr(app, name).side_effect = passthrough
     mod = load_modal_app_under_stub(modal)
     # 0.8B, 0.8B Base, 4B, 9B, 9B Base, 27B, 35B (the stub environment is not main).
-    expected = [(0, 4), (0, 4), (0, 5), (0, 7), (0, 4), (0, 4), (0, 4)] * 2
+    expected = [(0, 4), (0, 4), (0, 5), (0, 7), (0, 4), (0, 4), (0, 4)]
     assert [
         (c.kwargs["min_containers"], c.kwargs["max_containers"]) for c in app.cls.call_args_list
     ] == expected
     assert set(mod.MODAL_FALLBACK_BY_MODEL) == set(base_models())
-    for model in base_models():
-        primary, fallback = MagicMock(), MagicMock()
-        monkeypatch.setitem(mod.ENGINE_BY_MODEL, model, primary)
-        monkeypatch.setitem(mod.MODAL_FALLBACK_BY_MODEL, model, fallback)
-        pool = mod._ModalEnginePool()
-        choose = AsyncMock(return_value="modal")
-        pool._provider_selection = SimpleNamespace(choose=choose)
-        assert asyncio.run(pool._engine_for(model)) is fallback.return_value
-        primary.assert_not_called()
-        choose.return_value = "lambda"
-        assert asyncio.run(pool._engine_for(model)) is primary.return_value
