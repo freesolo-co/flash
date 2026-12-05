@@ -193,7 +193,6 @@ class _StepMetricState:
     rollout_identity_evidence: dict[str, list] = field(
         default_factory=lambda: {"steps": [], "validation": []}
     )
-    sent_first_metrics: bool = False
     sent_first_timing: bool = False
     # fails the run once it has provably learned nothing; None leaves only the publish-time check.
     signal_guard: ZeroLearningSignalGuard | None = None
@@ -654,10 +653,8 @@ def _ingest_step_metrics(
             gpu=gpu_diagnostics(),
             context=context,
         )
-        if heartbeat_committed:
-            state.sent_first_metrics = True
-            if has_step_timing:
-                state.sent_first_timing = True
+        if heartbeat_committed and has_step_timing:
+            state.sent_first_timing = True
         # per-step series for train_meta observability parity. these live on the same
         # line as everything else: verl's only console metric sink is LocalLogger,
         # which always prints "step:N - ..." (verl/utils/logger/aggregate_logger.py),
