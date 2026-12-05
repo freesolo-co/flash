@@ -1,0 +1,368 @@
+"""Engine pool for the Azure serving host: Lambda workers direct, Modal only for GPU engines.
+
+Replaces three Modal CPU pieces with one process:
+
+- the router's ``_ModalEnginePool`` (``app/modal_app.py``): same routing contract, same
+  ``SharedCapacity`` provider choice, same Modal ``*_ModalGPU`` fallback engines and DeepInfer;
+- the Lambda proxy classes: ``LambdaPool`` owns each Lambda VM and calls it over the pinned
+  ``WorkerTransport`` (one retry on another worker before any output, as ``reserved_retry``);
+- ``freesolo-lambda-serving-control``: ``Fleet`` mutations serialized behind one lock, the
+  one-minute reaper/reconcile tick, provider choice, and DeepSeek's ``scale_pool`` loop.
+
+Reserved H100 slots are not supported here (all retired 2026-12-02); the host refuses to start
+if they are enabled.
+"""
+
+import asyncio
+import contextlib
+import logging
+import time
+
+from flash.serving.app.inference_provider import lambda_models
+from flash.serving.app.provider_selection import ProviderSelection, unregister_active
+from flash.serving.app.rollout import model_engine_name
+from flash.serving.app.timeouts import LAMBDA_STARTUP_TIMEOUT_SECONDS, ROUTER_TIMEOUT_SECONDS
+from flash.serving.lambda_cloud import reserved
+from flash.serving.lambda_cloud.config import LEASE_SECONDS
+from flash.serving.lambda_cloud.fleet import Fleet
+from flash.serving.lambda_cloud.pool_capacity import BackgroundRefresh, SharedCapacity
+from flash.serving.lambda_cloud.transport import WorkerError
+from flash.serving.src.engine.model_config import gpu_for
+
+from .lambda_pool import LambdaPool, PrimaryPool, Replica
+from .ledger import SqliteLedger, open_database
+
+logger = logging.getLogger(__name__)
+
+SERVING_APP = "freesolo-lora-serving"
+TICK_SECONDS = 2
+RECONCILE_SECONDS = 60
+ACTIVATE_RETRY_SECONDS = 30
+
+
+class VmEnginePool:
+    def __init__(
+        self,
+        *,
+        environment,
+        revision,
+        credentials,
+        database_path,
+        lambda_control,
+        deepseek_scaler,
+        lambda_api=None,
+        modal_engine=None,
+        deepinfer=None,
+    ):
+        if environment not in {"main", "dev"}:
+            raise ValueError("serving host environment must be main or dev")
+        if reserved.active(environment):
+            raise RuntimeError("reserved H100 slots are not supported on the serving host")
+        self.environment, self.revision, self.credentials = environment, revision, credentials
+        self.lambda_control, self.deepseek_scaler = lambda_control, deepseek_scaler
+        db = open_database(database_path)
+        self.tls_store = SqliteLedger(db, "worker_tls")
+        if lambda_control:
+            if lambda_api is None:
+                from flash.serving.lambda_cloud.api import LambdaAPI
+
+                lambda_api = LambdaAPI(credentials["LAMBDA_API_KEY"])
+            self.fleet = Fleet(lambda_api, SqliteLedger(db, "leases"), environment)
+        else:
+            self.fleet = None
+        self._lambda_api = lambda_api
+        self._modal_engine = modal_engine or self._modal_gpu_engine
+        self._engines = {}
+        self.pools = {m: LambdaPool(m, self) for m in lambda_models()}
+        self._lock = asyncio.Lock()  # Modal ran LambdaFleet with max_inputs=1
+        self.capacity = SharedCapacity(
+            self.fleet,
+            lambda m: (PrimaryPool(self.pools[m]), self._modal_engine(m)),
+            SqliteLedger(db, "pools"),
+            revision,
+            refresh=BackgroundRefresh(self._refresh_capacity),
+        )
+        if self.fleet is not None:
+            self.fleet.shared_capacity = self.capacity
+        self.active = False  # this host's release activated in the shared-capacity state
+        self.selection = ProviderSelection(self._choose)
+        if deepinfer is None:
+            from flash.serving.deepinfer.app.client import HostedDeepInfer
+
+            deepinfer = HostedDeepInfer()
+        self._deepinfer = deepinfer
+        self._tasks = []
+
+    # ---- Modal GPU engines (the only Modal compute left) -----------------------------------------
+    def _modal_gpu_engine(self, model):
+        engine = self._engines.get(model)
+        if engine is None:
+            import modal
+
+            cls = modal.Cls.from_name(
+                SERVING_APP,
+                model_engine_name(model) + "_ModalGPU",
+                environment_name=self.environment,
+            )
+            engine = self._engines[model] = cls(base_model=model)
+        return engine
+
+    # ---- Lambda fleet control (formerly freesolo-lambda-serving-control) ------------------------
+    async def fleet_call(self, name, *args):
+        async with self._lock:
+            return await getattr(self.fleet, name)(*args)
+
+    async def _refresh_capacity(self, model):
+        if not self.active:
+            raise RuntimeError("Cannot refresh a superseded capacity controller")
+        async with self._lock:
+            await self.capacity.reconcile_model(model)
+
+    async def _choose(self, model):
+        if not self.active or reserved.enabled(model, self.environment):
+            return "modal"
+        choice = await self.capacity.choose(model)
+        if choice == "lambda" and self.pools[model].maximum == 0:
+            return "modal"  # not configured yet: never queue behind a pool that cannot launch
+        return choice
+
+    async def start(self):
+        if self.lambda_control:
+            self._tasks.append(asyncio.create_task(self._control()))
+        if self.deepseek_scaler:
+            self._tasks.append(asyncio.create_task(self._scale_deepseek()))
+
+    async def _control(self):
+        while not self.active:
+            try:
+                async with self._lock:
+                    await self.capacity.activate(self.revision)
+                self.active = True
+            except Exception as exc:
+                logger.warning("Capacity activation failed (%r); retrying", exc)
+                await asyncio.sleep(ACTIVATE_RETRY_SECONDS)
+        await self._adopt()
+        last_reconcile = 0.0
+        while True:
+            try:
+                if time.monotonic() - last_reconcile >= RECONCILE_SECONDS:
+                    last_reconcile = time.monotonic()
+                    async with self._lock:
+                        reaped = await self.fleet.reap()
+                        await self.capacity.reconcile()
+                    if reaped.get("expired_owners"):
+                        logger.warning("Reaped %s expired Lambda leases", reaped["expired_owners"])
+                for pool in self.pools.values():
+                    await pool.tick()
+            except Exception:
+                logger.exception("Serving host control tick failed")
+            await asyncio.sleep(TICK_SECONDS)
+
+    async def _adopt(self):
+        """Resume heartbeats for this host's live leases after a restart (no orphaned GPUs)."""
+        now = time.time()
+        async for owner, record in self.fleet.ledger.items():
+            if record.get("released") or now - record["heartbeat"] > LEASE_SECONDS:
+                continue
+            tls = await self.tls_store.get(owner)
+            pool = self.pools.get(record["model"])
+            if tls is None or pool is None:
+                continue  # the reaper releases it once the lease expires
+            pool.start(Replica(owner, record["model"], record["revision"], tls), adopted=True)
+            logger.info("Adopted Lambda %s worker %s", record["model"], owner)
+
+    async def _scale_deepseek(self):
+        """DeepSeek's former Modal ``scale_pool`` cron (main only): adjust the pool floor."""
+        import modal
+
+        from flash.serving.deepinfer.app.autoscaling import update_pool_capacity
+        from flash.serving.deepinfer.contract.config import (
+            APP_NAME,
+            POOL_SAMPLE_SECONDS,
+            POOL_STATE_NAME,
+        )
+
+        server = modal.Server.from_name(APP_NAME, "Engine", environment_name=self.environment)
+        store = modal.Dict.from_name(POOL_STATE_NAME, environment_name=self.environment)
+        deployment = self.credentials.get("DEEPINFER_ROLLOUT_ID", "")
+        while True:
+            try:
+                await asyncio.to_thread(
+                    update_pool_capacity, server, store, deployment_id=deployment
+                )
+            except Exception as exc:
+                logger.warning("DeepSeek pool update failed: %r", exc)
+            await asyncio.sleep(POOL_SAMPLE_SECONDS)
+
+    async def aclose(self):
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        # Leases stay: a restarted host re-adopts its workers (see _adopt).
+        for pool in self.pools.values():
+            for replica in list(pool.replicas.values()):
+                await replica.aclose()
+        await self._deepinfer.aclose()
+        if self._lambda_api is not None:
+            with contextlib.suppress(Exception):
+                await self._lambda_api.aclose()
+
+    # ---- routing (the EnginePool contract) -------------------------------------------------------
+    @staticmethod
+    def _record_payload(record):
+        from flash.serving.src.io.schemas import internal_adapter_payload
+
+        return internal_adapter_payload(record)
+
+    @staticmethod
+    def _is_deepseek(model):
+        from flash.serving.deepinfer.contract.config import MODEL_ID
+
+        return model == MODEL_ID
+
+    async def _provider(self, model):
+        gpu_for(model)  # reject unsupported models before dispatch
+        return await self.selection.choose(model)
+
+    def _body(self, payload, record, expected_checkpoint):
+        from flash.serving.src.io.cache_namespace import internal_generation_payload
+
+        if not payload.generation_id:
+            raise RuntimeError("generation id is required before dispatch")
+        return {
+            "payload": internal_generation_payload(payload),
+            "record": self._record_payload(record),
+            "expected_checkpoint": expected_checkpoint,
+            "generation_id": payload.generation_id,
+        }
+
+    @staticmethod
+    def _deadline():
+        return time.monotonic() + LAMBDA_STARTUP_TIMEOUT_SECONDS
+
+    async def generate(self, base_model, payload, record, *, expected_checkpoint=None):
+        if self._is_deepseek(base_model):
+            return await self._deepinfer.generate(
+                base_model, payload, record, expected_checkpoint=expected_checkpoint
+            )
+        body = self._body(payload, record, expected_checkpoint)
+        if await self._provider(base_model) == "modal":
+            engine = self._modal_engine(base_model)
+            return await engine.generate.remote.aio(
+                body["payload"], body["record"], expected_checkpoint, body["generation_id"]
+            )
+        pool, deadline, avoid = self.pools[base_model], self._deadline(), None
+        for attempt in range(2):
+            owner = None
+            try:
+                async with pool.acquire(deadline, avoid) as replica:
+                    owner = replica.owner
+                    return await replica.transport.call("/generate", body)
+            except WorkerError as exc:
+                if attempt or not exc.retryable or owner is None or not pool._others(owner):
+                    raise
+                logger.warning("Lambda %s worker %s failed; retrying once", base_model, owner)
+                avoid = owner
+        raise AssertionError("unreachable")
+
+    async def stream_generate(self, base_model, payload, record, *, expected_checkpoint=None):
+        if self._is_deepseek(base_model):
+            stream = self._deepinfer.stream_generate(
+                base_model, payload, record, expected_checkpoint=expected_checkpoint
+            )
+        elif await self._provider(base_model) == "modal":
+            stream = self._modal_stream(base_model, payload, record, expected_checkpoint)
+        else:
+            stream = self._lambda_stream(
+                base_model, self._body(payload, record, expected_checkpoint)
+            )
+        try:
+            async for event in stream:
+                yield event
+        finally:
+            await stream.aclose()
+
+    async def _modal_stream(self, base_model, payload, record, expected_checkpoint):
+        import uuid
+
+        from flash.serving.src.io.cache_namespace import internal_generation_payload
+        from flash.serving.src.stream_channel.client import CancellableStreamChannel
+
+        if not payload.generation_id:
+            raise RuntimeError("generation id is required before dispatch")
+        engine = self._modal_engine(base_model)
+        channel = CancellableStreamChannel(
+            spawn_method=engine.stream_generate_call,
+            payload_dict=internal_generation_payload(payload),
+            record_dict=self._record_payload(record),
+            expected_checkpoint=expected_checkpoint,
+            generation_id=payload.generation_id,
+            dispatch_deadline_unix=time.time() + ROUTER_TIMEOUT_SECONDS,
+            invocation_nonce=uuid.uuid4().hex,
+        )
+        async with contextlib.aclosing(channel) as events:
+            async for event in events:
+                yield event
+
+    async def _lambda_stream(self, base_model, body):
+        pool, deadline, avoid = self.pools[base_model], self._deadline(), None
+        for attempt in range(2):
+            owner = None
+            try:
+                async with pool.acquire(deadline, avoid) as replica:
+                    owner = replica.owner
+                    async with contextlib.aclosing(replica.transport.stream(body)) as events:
+                        async for event in events:
+                            yield event
+                return
+            except WorkerError as exc:
+                # transport clears ``retryable`` once any event reached us: never run twice.
+                if attempt or not exc.retryable or owner is None or not pool._others(owner):
+                    raise
+                logger.warning("Lambda %s stream on %s failed; retrying once", base_model, owner)
+                avoid = owner
+
+    async def register(self, base_model, record):
+        payload = self._record_payload(record)
+        generation = getattr(record, "deployment_generation", None)
+        if await self._provider(base_model) == "lambda":
+            body = {"record": payload, "deployment_generation": generation}
+            await self.pools[base_model].each_routable(lambda t: t.call("/register", body))
+            return
+        await self._modal_engine(base_model).register.remote.aio(payload, generation)
+
+    async def unregister(self, base_model, org_id, model_id, expected_generation=None):
+        gpu_for(base_model)
+        body = {"org_id": org_id, "model_id": model_id, "expected_generation": expected_generation}
+        await self.pools[base_model].each_routable(lambda t: t.call("/unregister", body))
+        engine = self._modal_engine(base_model)
+        await unregister_active([engine], org_id, model_id, expected_generation)
+
+    def status(self):
+        """Operator snapshot (no secrets): per-model replicas, load and controller floor."""
+        return {
+            "environment": self.environment,
+            "revision": self.revision,
+            "lambda_control": self.lambda_control,
+            "active": self.active,
+            "pools": {
+                model: {
+                    "target": pool.target,
+                    "maximum": pool.maximum,
+                    "waiters": pool.waiters,
+                    "replicas": [
+                        {
+                            "owner": r.owner,
+                            "ready": r.ready,
+                            "retiring": r.retiring,
+                            "in_flight": r.in_flight,
+                            "revision": r.revision[:12],
+                            "gpu": r.health.get("configured_gpu"),
+                        }
+                        for r in pool.replicas.values()
+                    ],
+                }
+                for model, pool in self.pools.items()
+                if pool.replicas or pool.target or pool.waiters
+            },
+        }

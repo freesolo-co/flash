@@ -1,0 +1,412 @@
+"""Azure serving host (flash.serving.vm): ledger, Lambda pool routing/scaling, engine pool."""
+
+import asyncio
+import os
+import stat
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from flash.serving.lambda_cloud.transport import WorkerError
+from flash.serving.vm import host as host_module
+from flash.serving.vm.lambda_pool import LambdaPool, PrimaryPool, Replica
+from flash.serving.vm.ledger import SqliteLedger, open_database
+
+MODEL = "Qwen/Qwen3.5-9B"
+REV = "a" * 40
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+# ---- ledger ---------------------------------------------------------------------------------------
+def test_ledger_round_trip_and_owner_only_file(tmp_path):
+    path = tmp_path / "state" / "main.db"
+    db = open_database(str(path))
+    ledger = SqliteLedger(db, "leases")
+
+    async def go():
+        assert await ledger.get("x") is None
+        await ledger.put("x", {"a": 1})
+        await ledger.put("x", {"a": 2})
+        await ledger.put("y", [1, 2])
+        assert await ledger.get("x") == {"a": 2}
+        items = {k: v async for k, v in ledger.items()}
+        assert items == {"x": {"a": 2}, "y": [1, 2]}
+        await ledger.delete("x")
+        await ledger.delete("missing")
+        assert await ledger.get("x") is None
+
+    run(go())
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    # A second table in the same file is independent; the data survives reopening.
+    other = SqliteLedger(open_database(str(path)), "pools")
+    assert run(other.get("y")) is None
+    assert run(SqliteLedger(open_database(str(path)), "leases").get("y")) == [1, 2]
+
+
+def test_ledger_rejects_non_identifier_table(tmp_path):
+    with pytest.raises(ValueError, match="identifier"):
+        SqliteLedger(open_database(str(tmp_path / "d.db")), "x; drop")
+
+
+# ---- pool routing -----------------------------------------------------------------------------------
+class FakeHost:
+    def __init__(self):
+        self.revision = REV
+        self.calls = []
+        self.tls_store = SimpleNamespace(put=self._noop, delete=self._noop)
+
+    async def _noop(self, *a):
+        return None
+
+    async def fleet_call(self, name, *args):
+        self.calls.append((name, args[0]))
+
+
+def ready_replica(pool, owner, revision=REV, in_flight=0):
+    replica = Replica(owner, pool.model, revision, {"cert": "", "token": ""})
+    replica.ready, replica.launched, replica.in_flight = True, True, in_flight
+    replica.transport = SimpleNamespace(owner=owner)
+    pool.replicas[owner] = replica
+    return replica
+
+
+def test_acquire_prefers_least_loaded_current_release():
+    async def go():
+        pool = LambdaPool(MODEL, FakeHost())
+        ready_replica(pool, "old", revision="b" * 40, in_flight=0)
+        ready_replica(pool, "busy", in_flight=5)
+        ready_replica(pool, "light", in_flight=1)
+        async with pool.acquire(time.monotonic() + 1) as replica:
+            assert replica.owner == "light"
+            assert replica.in_flight == 2
+        assert pool.replicas["light"].in_flight == 1
+
+    run(go())
+
+
+def test_acquire_waits_for_a_free_slot_and_counts_backlog():
+    async def go():
+        pool = LambdaPool(MODEL, FakeHost())
+        full = ready_replica(pool, "full", in_flight=pool.capacity)
+        task = asyncio.create_task(pool.acquire(time.monotonic() + 5).__aenter__())
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        assert pool.stats().backlog == 1
+        full.in_flight -= 1
+        await pool._notify()
+        replica = await asyncio.wait_for(task, 2)
+        assert replica.owner == "full"
+        assert pool.waiters == 0
+
+    run(go())
+
+
+def test_acquire_times_out_with_503():
+    async def go():
+        pool = LambdaPool(MODEL, FakeHost())
+        with pytest.raises(WorkerError) as err:
+            async with pool.acquire(time.monotonic() + 0.05):
+                pass
+        assert err.value.status_code == 503
+
+    run(go())
+
+
+# ---- pool scaling -----------------------------------------------------------------------------------
+def test_tick_launches_toward_floor_one_at_a_time(monkeypatch):
+    async def go():
+        pool = LambdaPool(MODEL, FakeHost())
+        started = []
+        monkeypatch.setattr(
+            pool, "_new_replica", lambda: Replica(f"n{len(started)}", MODEL, REV, {})
+        )
+        monkeypatch.setattr(
+            pool,
+            "start",
+            lambda r, adopted=False: started.append(r) or pool.replicas.__setitem__(r.owner, r),
+        )
+        await pool.tick()
+        assert started == []  # unconfigured (maximum 0): never launch
+        await PrimaryPool(pool).update_autoscaler.aio(min_containers=2, max_containers=4)
+        await pool.tick()
+        await pool.tick()  # first one still booting: no second launch yet
+        assert len(started) == 1
+        started[0].ready = True
+        await pool.tick()
+        assert len(started) == 2
+
+    run(go())
+
+
+def test_tick_scales_with_load_beyond_the_floor(monkeypatch):
+    async def go():
+        pool = LambdaPool(MODEL, FakeHost())
+        pool.target, pool.maximum = 0, 4
+        launched = []
+        monkeypatch.setattr(pool, "_new_replica", lambda: Replica("n", MODEL, REV, {}))
+        monkeypatch.setattr(pool, "start", lambda r, adopted=False: launched.append(r))
+        ready_replica(pool, "r1", in_flight=pool.capacity)
+        pool.waiters = 1
+        assert pool.wanted() == 2
+        await pool.tick()
+        assert len(launched) == 1
+
+    run(go())
+
+
+def test_tick_retires_idle_above_floor_and_old_release(monkeypatch):
+    async def go():
+        pool = LambdaPool(MODEL, FakeHost())
+        pool.target, pool.maximum = 1, 4
+        retired = []
+        monkeypatch.setattr(
+            pool, "retire", lambda r: retired.append(r.owner) or setattr(r, "retiring", True)
+        )
+        old = ready_replica(pool, "old", revision="b" * 40)
+        new = ready_replica(pool, "new")
+        busy_old = ready_replica(pool, "busy-old", revision="b" * 40, in_flight=1)
+        for r in (old, new, busy_old):
+            r.last_active = time.monotonic()
+        await pool.tick()
+        assert retired == ["old"]  # old release drains once a current one is ready; busy stays
+        new.last_active = time.monotonic() - 10_000
+        await pool.tick()
+        assert "new" not in retired  # at the floor (busy-old still counts) only if above it
+        busy_old.in_flight = 0
+        await pool.tick()
+        assert "busy-old" in retired
+
+    run(go())
+
+
+def test_primary_pool_reports_stats_and_takes_autoscaler_updates():
+    async def go():
+        pool = LambdaPool(MODEL, FakeHost())
+        ready_replica(pool, "r", in_flight=3)
+        primary = PrimaryPool(pool)
+        stats = await primary.health.get_current_stats.aio()
+        assert (stats.num_total_runners, stats.num_running_inputs, stats.backlog) == (1, 3, 0)
+        await primary.update_autoscaler.aio(min_containers=1, max_containers=3, buffer_containers=0)
+        assert (pool.target, pool.maximum) == (1, 3)
+
+    run(go())
+
+
+# ---- engine pool ------------------------------------------------------------------------------------
+class FakeModalEngine:
+    def __init__(self):
+        self.calls = []
+        self.generate = SimpleNamespace(remote=SimpleNamespace(aio=self._generate))
+        self.register = SimpleNamespace(remote=SimpleNamespace(aio=self._register))
+        self.unregister = SimpleNamespace(remote=SimpleNamespace(aio=self._unregister))
+        self.health = SimpleNamespace(get_current_stats=SimpleNamespace(aio=self._stats))
+        self.update_autoscaler = SimpleNamespace(aio=self._autoscale)
+        self.runners = 0
+
+    async def _generate(self, *args):
+        self.calls.append(("generate", args))
+        return {"request_id": args[3], "via": "modal"}
+
+    async def _register(self, *args):
+        self.calls.append(("register", args))
+
+    async def _unregister(self, *args):
+        self.calls.append(("unregister", args))
+
+    async def _stats(self):
+        return SimpleNamespace(num_total_runners=self.runners, num_running_inputs=0, backlog=0)
+
+    async def _autoscale(self, **kwargs):
+        self.calls.append(("autoscale", kwargs))
+
+
+class FakeDeepInfer:
+    async def aclose(self):
+        pass
+
+
+def make_pool(tmp_path, *, lambda_control=False, engine=None):
+    engine = engine or FakeModalEngine()
+    pool = host_module.VmEnginePool(
+        environment="main",
+        revision=REV,
+        credentials={},
+        database_path=str(tmp_path / "main.db"),
+        lambda_control=lambda_control,
+        deepseek_scaler=False,
+        lambda_api=SimpleNamespace(),
+        modal_engine=lambda model: engine,
+        deepinfer=FakeDeepInfer(),
+    )
+    pool._body = lambda payload, record, checkpoint: {
+        "payload": {"p": 1},
+        "record": {"r": 1},
+        "expected_checkpoint": checkpoint,
+        "generation_id": "gen-1",
+    }
+    pool._record_payload = staticmethod(lambda record: {"r": 1})
+    return pool, engine
+
+
+def test_without_lambda_control_every_qwen_request_uses_modal_gpu(tmp_path):
+    async def go():
+        pool, engine = make_pool(tmp_path)
+        assert pool.fleet is None
+        result = await pool.generate(MODEL, SimpleNamespace(generation_id="gen-1"), None)
+        assert result == {"request_id": "gen-1", "via": "modal"}
+        await pool.register(MODEL, SimpleNamespace(deployment_generation="g1"))
+        assert [c[0] for c in engine.calls] == ["generate", "register"]
+        await pool.start()  # no control loops without lambda control
+        assert pool._tasks == []
+        await pool.aclose()
+
+    run(go())
+
+
+def test_unsupported_model_is_rejected_before_dispatch(tmp_path):
+    async def go():
+        pool, engine = make_pool(tmp_path)
+        with pytest.raises(ValueError, match="Unsupported base model"):
+            await pool.generate("nope/model", SimpleNamespace(generation_id="g"), None)
+        assert engine.calls == []
+
+    run(go())
+
+
+class FakeTransport:
+    def __init__(self, owner, results):
+        self.owner, self.results = owner, results
+
+    async def call(self, path, body=None):
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return {**result, "owner": self.owner}
+
+    async def stream(self, body):
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        for event in result:
+            yield event
+
+
+def lambda_pool_with(pool, transports):
+    lp = pool.pools[MODEL]
+    for owner, transport in transports.items():
+        ready_replica(lp, owner).transport = transport
+    return lp
+
+
+def force_lambda(pool):
+    async def choose(model):
+        return "lambda"
+
+    pool.selection.choose = choose
+
+
+def test_lambda_generate_retries_once_on_another_worker(tmp_path):
+    async def go():
+        pool, engine = make_pool(tmp_path)
+        force_lambda(pool)
+        failing = FakeTransport("a", [WorkerError("dead", retryable=True)])
+        healthy = FakeTransport("b", [{"request_id": "gen-1"}])
+        lp = lambda_pool_with(pool, {"a": failing, "b": healthy})
+        lp.replicas["b"].in_flight = 1  # "a" is picked first
+        result = await pool.generate(MODEL, SimpleNamespace(generation_id="gen-1"), None)
+        assert result["owner"] == "b"
+        assert engine.calls == []  # never crosses providers
+
+    run(go())
+
+
+def test_lambda_generate_does_not_retry_timeouts(tmp_path):
+    async def go():
+        pool, _ = make_pool(tmp_path)
+        force_lambda(pool)
+        lambda_pool_with(
+            pool,
+            {
+                "a": FakeTransport("a", [WorkerError("slow", 504)]),
+                "b": FakeTransport("b", [{"request_id": "gen-1"}]),
+            },
+        )
+        pool.pools[MODEL].replicas["b"].in_flight = 1
+        with pytest.raises(WorkerError):
+            await pool.generate(MODEL, SimpleNamespace(generation_id="gen-1"), None)
+
+    run(go())
+
+
+def test_lambda_stream_retries_only_before_the_first_event(tmp_path):
+    async def go():
+        pool, _ = make_pool(tmp_path)
+        force_lambda(pool)
+        lambda_pool_with(
+            pool,
+            {
+                "a": FakeTransport("a", [WorkerError("refused", connect_failed=True)]),
+                "b": FakeTransport("b", [[{"type": "delta"}, {"type": "final"}]]),
+            },
+        )
+        pool.pools[MODEL].replicas["b"].in_flight = 1
+        events = [
+            e async for e in pool.stream_generate(MODEL, SimpleNamespace(generation_id="g"), None)
+        ]
+        assert events == [{"type": "delta"}, {"type": "final"}]
+        assert all(r.in_flight in (0, 1) for r in pool.pools[MODEL].replicas.values())
+
+    run(go())
+
+
+def test_restart_adopts_live_leases_with_stored_pins(tmp_path):
+    async def go():
+        pool, _ = make_pool(tmp_path, lambda_control=True)
+        now = time.time()
+        await pool.fleet.ledger.put(
+            "1" * 32, {"model": MODEL, "revision": REV, "heartbeat": now, "instance_id": "i-1"}
+        )
+        await pool.fleet.ledger.put(
+            "2" * 32,
+            {"model": MODEL, "revision": REV, "heartbeat": now, "released": True},
+        )
+        await pool.fleet.ledger.put(  # no stored pin: left to the reaper
+            "3" * 32, {"model": MODEL, "revision": REV, "heartbeat": now}
+        )
+        await pool.tls_store.put("1" * 32, {"cert": "c", "token": "t"})
+        await pool.tls_store.put("2" * 32, {"cert": "c", "token": "t"})
+        started = []
+        pool.pools[MODEL].start = lambda replica, adopted=False: started.append(
+            (replica.owner, adopted, replica.tls)
+        )
+        await pool._adopt()
+        assert started == [("1" * 32, True, {"cert": "c", "token": "t"})]
+
+    run(go())
+
+
+def test_choose_is_modal_until_this_host_is_active(tmp_path):
+    async def go():
+        pool, _ = make_pool(tmp_path, lambda_control=True)
+        assert await pool._choose(MODEL) == "modal"
+        pool.active = True
+
+        async def lambda_choice(model):
+            return "lambda"
+
+        pool.capacity.choose = lambda_choice
+        assert await pool._choose(MODEL) == "modal"  # pool unconfigured: maximum 0
+        pool.pools[MODEL].maximum = 4
+        assert await pool._choose(MODEL) == "lambda"
+
+    run(go())
+
+
+def test_reserved_slots_refuse_to_start(tmp_path, monkeypatch):
+    monkeypatch.setattr(host_module.reserved, "active", lambda environment: True)
+    with pytest.raises(RuntimeError, match="reserved"):
+        make_pool(tmp_path)
