@@ -15,6 +15,7 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
+from flash.serving.app import router_wiring
 from flash.serving.src.http import authorization_stale, authorization_transport
 from tests.serving.conftest import RecordingUsageStore
 from tests.serving.test_chat_authorizer import (
@@ -226,8 +227,8 @@ def test_background_refresh_replaces_the_stale_entry(modal_app_module, monkeypat
 
 
 def test_window_is_respected(modal_app_module, monkeypatch):
-    monkeypatch.setattr(modal_app_module, "_AUTH_CACHE_TTL_SECONDS", 0.0)
-    monkeypatch.setattr(modal_app_module, "_AUTH_STALE_IF_ERROR_SECONDS", 0.2)
+    monkeypatch.setattr(router_wiring, "_AUTH_CACHE_TTL_SECONDS", 0.0)
+    monkeypatch.setattr(router_wiring, "_AUTH_STALE_IF_ERROR_SECONDS", 0.2)
     _counting_client(monkeypatch, _approve_then(lambda _n: _FakeResp(503, {})))
     authorize = _new_authorizer(modal_app_module)
 
@@ -244,7 +245,7 @@ def test_window_is_respected(modal_app_module, monkeypatch):
 
 
 def test_zero_window_disables_stale_if_error(modal_app_module, monkeypatch):
-    monkeypatch.setattr(modal_app_module, "_AUTH_STALE_IF_ERROR_SECONDS", 0.0)
+    monkeypatch.setattr(router_wiring, "_AUTH_STALE_IF_ERROR_SECONDS", 0.0)
     _counting_client(monkeypatch, _approve_then(lambda _n: _FakeResp(503, {})))
     authorize = _new_authorizer(modal_app_module)
     cache, stale, _ = _internals(authorize)

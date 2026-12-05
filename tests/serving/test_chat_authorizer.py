@@ -31,6 +31,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
+from flash.serving.app import router_wiring
 from flash.serving.src.http import authorization_transport
 from flash.serving.src.http.rate_limit import allow_offline_inference
 from flash.serving.src.http.router import (
@@ -470,7 +471,7 @@ def test_expired_key_is_evicted_before_reauthorization(modal_app_module, monkeyp
     from fastapi import HTTPException
 
     # Without stale-if-error (covered in test_authorization_stale.py) an expired entry is gone.
-    monkeypatch.setattr(modal_app_module, "_AUTH_STALE_IF_ERROR_SECONDS", 0.0)
+    monkeypatch.setattr(router_wiring, "_AUTH_STALE_IF_ERROR_SECONDS", 0.0)
 
     _counting_client(
         monkeypatch,
@@ -535,7 +536,7 @@ def test_cache_entry_expires_after_ttl(modal_app_module, monkeypatch):
     import asyncio
 
     # TTL 0 -> every cache entry is immediately stale, forcing a re-check on the next call.
-    monkeypatch.setattr(modal_app_module, "_AUTH_CACHE_TTL_SECONDS", 0.0)
+    monkeypatch.setattr(router_wiring, "_AUTH_CACHE_TTL_SECONDS", 0.0)
     calls = _counting_client(monkeypatch, lambda _n: _FakeResp(200, {"orgId": "org-1"}))
     authorize = _new_authorizer(modal_app_module)
 
@@ -704,7 +705,7 @@ def test_transient_refresh_retains_only_unexpired_approval(modal_app_module, mon
 
     # The fresh cache alone never serves past its TTL; the bounded stale-if-error window on top of
     # it is covered in test_authorization_stale.py.
-    monkeypatch.setattr(modal_app_module, "_AUTH_STALE_IF_ERROR_SECONDS", 0.0)
+    monkeypatch.setattr(router_wiring, "_AUTH_STALE_IF_ERROR_SECONDS", 0.0)
 
     monkeypatch.setattr(authorization_transport.random, "uniform", lambda *_: 0)
     calls = _counting_client(
