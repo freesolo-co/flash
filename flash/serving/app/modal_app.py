@@ -79,7 +79,6 @@ HOSTING_CACHE_MOUNT = "/vol/hosting-cache"
 from flash.serving.app.gpu_tiers import (  # noqa: E402, F401  (re-exported)
     SCALEDOWN_WINDOW_SECONDS_BY_GPU,
     SUPPORTED_GPUS,
-    engine_scaledown_window,
     scaledown_window_for,
 )
 
@@ -348,7 +347,7 @@ def _build_engine(
     engine = app.cls(
         **resources,
         region="us",
-        scaledown_window=engine_scaledown_window("modal", gpu),
+        scaledown_window=scaledown_window_for(gpu[0] if isinstance(gpu, list) else gpu),
         timeout=REQUEST_TIMEOUT_SECONDS,
         # Parameterized classes require a zero decorator floor; the serving host's capacity
         # controller sets each bound instance's ceiling.

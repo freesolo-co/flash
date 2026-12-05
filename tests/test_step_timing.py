@@ -111,7 +111,7 @@ def test_overrun_flag_uses_actual_remaining_wall_allowance() -> None:
 def test_non_step_and_validation_lines_do_not_consume_warmup(
     worker_context,
 ) -> None:
-    state = _StepMetricState(sent_first_metrics=True)
+    state = _StepMetricState()
     inp = {"max_completion": 512, "steps": 3}
     for line in (
         "global_step:1 - critic/rewards/mean:0.4 - timing_s/step:900.0",
@@ -173,7 +173,6 @@ def test_first_usable_pace_is_forced_after_first_metrics_commit(
     assert calls[1][1]["step_duration_s"] == 92.0
     assert [fields["first_timing"] for _, fields in calls] == [False, True, False]
     assert calls[1][1]["projected_remaining_s"] == pytest.approx(17296.0)
-    assert state.sent_first_metrics is True
     assert state.sent_first_timing is True
 
 
@@ -213,7 +212,6 @@ def test_first_timing_bypasses_force_floor_and_retries_with_real_wrapper(
 
     state.progress["step"] = 1
     _ingest_step_metrics(_line(1, 515.0), inp, state, observability, context=worker_context)
-    assert state.sent_first_metrics is True
     assert worker_context.heartbeat_state.last_forced_upload == 1000.0
 
     now["value"] = 1001.0
@@ -263,12 +261,10 @@ def test_failed_first_timing_commit_retries_on_next_step(worker_context, monkeyp
 
     state.progress["step"] = 1
     _ingest_step_metrics(_line(1, 515.0), inp, state, observability, context=worker_context)
-    assert state.sent_first_metrics is True
     assert state.sent_first_timing is False
 
     state.progress["step"] = 2
     _ingest_step_metrics(_line(2, 92.0), inp, state, observability, context=worker_context)
-    assert state.sent_first_metrics is True
     assert state.sent_first_timing is False
 
     state.progress["step"] = 3
@@ -309,7 +305,6 @@ def test_forced_first_metrics_retry_carries_pace_once_available(
 
     state.progress["step"] = 1
     _ingest_step_metrics(_line(1, 515.0), inp, state, observability, context=worker_context)
-    assert state.sent_first_metrics is False
     assert state.sent_first_timing is False
 
     state.progress["step"] = 2
@@ -323,7 +318,6 @@ def test_forced_first_metrics_retry_carries_pace_once_available(
     assert calls[1][1]["reward_metrics"] == {"quality": 0.5}
     assert calls[1][1]["step_duration_s"] == 92.0
     assert calls[1][1]["projected_remaining_s"] == pytest.approx(17296.0)
-    assert state.sent_first_metrics is True
     assert state.sent_first_timing is True
 
 

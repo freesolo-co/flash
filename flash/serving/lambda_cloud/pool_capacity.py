@@ -6,7 +6,6 @@ import math
 import time
 
 from flash.serving.app.inference_provider import lambda_models, minimum_for, policy_for
-from flash.serving.app.rollout import model_engine_name
 from flash.serving.src.engine.model_config import engine_overrides_for
 
 from .config import NoCapacityError
@@ -71,11 +70,7 @@ class SharedCapacity:
 
     async def serving_release(self):
         release = await self.state.get("serving_release")
-        if release is not None:
-            return release
-        # Upgrade controllers without requiring an already-serving router to
-        # redeploy. Older controllers stored only the active SHA.
-        return {"revision": await self.state.get("active_revision"), "retired": []}
+        return release if release is not None else {"revision": None, "retired": []}
 
     async def activate(self, revision):
         release = await self.serving_release()
@@ -179,11 +174,6 @@ class SharedCapacity:
 
     async def before_launch(self, model, revision, allocated):
         release = await self.serving_release()
-        if not release["revision"] and revision != self.revision:
-            # The first shared-pool controller may replace a legacy controller
-            # whose serving release never called activate(). Its existing CPU
-            # pools still enforce their bounds; Fleet also checks the leases.
-            return
         if revision != release["revision"] or not await self.active():
             raise NoCapacityError("Lambda pool is not active for this deployment")
         ready, old_allocated, fallback_stats, desired = await self.reconcile_model(model)
@@ -238,18 +228,3 @@ class SharedCapacity:
         if stats.backlog or stats.num_running_inputs >= ready * sequence_capacity(model):
             return "modal"
         return "lambda"
-
-
-def modal_pools(environment):
-    import modal
-
-    def lookup(model):
-        name = model_engine_name(model)
-        return tuple(
-            modal.Cls.from_name(
-                "freesolo-lora-serving", name + suffix, environment_name=environment
-            )(base_model=model)
-            for suffix in ("", "_ModalGPU")
-        )
-
-    return lookup

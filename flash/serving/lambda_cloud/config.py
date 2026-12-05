@@ -6,8 +6,6 @@ from flash.serving.app.inference_provider import policy_for
 from flash.serving.src.engine.model_config import SMALL_QWEN_MODELS, base_models
 
 API_URL = "https://cloud.lambda.com/api/v1"
-APP_NAME = "freesolo-lambda-serving-control"
-LEDGER_NAME = "freesolo-lambda-serving-leases"
 SSH_KEY_NAME = "freesolo-serving"
 SERVER_NAME = "lambda-worker.internal"
 PORT = 8443
