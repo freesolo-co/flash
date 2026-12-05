@@ -1,8 +1,9 @@
 # Public serving hostnames on the cpu-services VM, imported by /etc/caddy/Caddyfile
 # (installed as /etc/caddy/sites/flash-serving.caddy). DNS: DNS-only A records to 13.82.139.55.
 # lb_try_duration holds new requests while a deploy restarts the host; flush_interval -1 streams
-# every chunk at once.
+# every chunk at once. The certificate comes from cert-renew.sh (DNS-01), not Caddy's ACME.
 serve.freesolo.co {
+	tls /etc/caddy/certs/serve.crt /etc/caddy/certs/serve.key
 	reverse_proxy 127.0.0.1:8100 {
 		flush_interval -1
 		lb_try_duration 180s
@@ -11,6 +12,7 @@ serve.freesolo.co {
 }
 
 serve-dev.freesolo.co {
+	tls /etc/caddy/certs/serve.crt /etc/caddy/certs/serve.key
 	reverse_proxy 127.0.0.1:8101 {
 		flush_interval -1
 		lb_try_duration 180s
