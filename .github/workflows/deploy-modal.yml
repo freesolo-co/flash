@@ -103,17 +103,6 @@ jobs:
       # Router stale-if-error window for authorization (authorization_transport.py, 0..300 s, 0 = off).
       # Unset/empty keeps the default 120; an invalid value fails the deploy and router boot.
       FLASH_SERVING_AUTH_STALE_IF_ERROR_SECONDS: ${{ vars.FLASH_SERVING_AUTH_STALE_IF_ERROR_SECONDS }}
-      # Reserved H100 routing load bound (reserved_routing.py). Unset/empty keeps the defaults
-      # (epsilon 0.1, floor 4); an invalid value fails the deploy and router boot.
-      FLASH_RESERVED_LOAD_EPSILON: ${{ vars.FLASH_RESERVED_LOAD_EPSILON }}
-      FLASH_RESERVED_LOAD_FLOOR: ${{ vars.FLASH_RESERVED_LOAD_FLOOR }}
-      # Retry a reserved H100 request once on another slot when its worker fails it before any
-      # output (reserved_retry.py; 1 = on, 0 = off). Unset/empty keeps it on; an invalid value fails
-      # the deploy and router boot.
-      FLASH_RESERVED_RETRY_ON_FAILURE: ${{ vars.FLASH_RESERVED_RETRY_ON_FAILURE }}
-      # Branded prod serving domain. modal_app.py attaches a Modal custom_domain only when this is set
-      # (empty => default *.modal.run url), so non-prod/fork/local workspaces stay deployable. This
-      # domain is verified in the production Modal workspace, so prod keeps serving on serve.freesolo.co.
       SERVING_CANARY_ORG_ID: ${{ vars.SERVING_CANARY_ORG_ID }}
 
     steps:

@@ -86,6 +86,7 @@ class VmEnginePool:
             deepinfer = HostedDeepInfer()
         self._deepinfer = deepinfer
         self._tasks = []
+        self.shutting_down = False
 
     # ---- Modal GPU engines (the only Modal compute left) -----------------------------------------
     def _modal_gpu_engine(self, model):
@@ -185,21 +186,36 @@ class VmEnginePool:
 
         server = modal.Server.from_name(APP_NAME, "Engine", environment_name=self.environment)
         store = modal.Dict.from_name(POOL_STATE_NAME, environment_name=self.environment)
-        deployment = self.credentials.get("DEEPINFER_ROLLOUT_ID", "")
+
+        def tick():
+            # The Modal cron had its release's rollout id baked in; this long-lived host follows
+            # whichever rollout deploy-deepinfer recorded, so the rollout maximum is restored.
+            rollout = store.get("rollout") or {}
+            update_pool_capacity(server, store, deployment_id=rollout.get("deployment_id", ""))
+
         while True:
             try:
-                await asyncio.to_thread(
-                    update_pool_capacity, server, store, deployment_id=deployment
-                )
+                await asyncio.to_thread(tick)
             except Exception as exc:
                 logger.warning("DeepSeek pool update failed: %r", exc)
             await asyncio.sleep(POOL_SAMPLE_SECONDS)
 
     async def aclose(self):
+        # Leases stay: a restarted host re-adopts its workers (see _adopt). Replica tasks see the
+        # flag and close their transports without releasing.
+        self.shutting_down = True
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
-        # Leases stay: a restarted host re-adopts its workers (see _adopt).
+        replica_tasks = [
+            replica.task
+            for pool in self.pools.values()
+            for replica in list(pool.replicas.values())
+            if replica.task is not None
+        ]
+        for task in replica_tasks:
+            task.cancel()
+        await asyncio.gather(*replica_tasks, return_exceptions=True)
         for pool in self.pools.values():
             for replica in list(pool.replicas.values()):
                 await replica.aclose()

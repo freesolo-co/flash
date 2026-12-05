@@ -54,6 +54,8 @@ def open_database(path):
         os.chmod(path, 0o600)
     connection = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
     connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute("PRAGMA synchronous=FULL")
+    # NORMAL is crash-safe under WAL (only the last commits can roll back on power loss) and
+    # avoids an fsync per request for the shared-capacity demand stamps.
+    connection.execute("PRAGMA synchronous=NORMAL")
     connection.isolation_level = "DEFERRED"
     return connection

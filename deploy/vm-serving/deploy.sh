@@ -31,6 +31,9 @@ if [[ ! -f "$src/.complete" ]]; then
 fi
 docker build -q -f "$src/deploy/vm-serving/Dockerfile" -t "flash-serving:$env" "$src" >/dev/null
 
+for key in FREESOLO_DEPLOYMENT_SHA FREESOLO_DEPLOYMENT_ID; do
+    grep -q "^$key=" "$env_file" || echo "$key=" >>"$env_file"
+done
 sed -i -e "s/^FREESOLO_DEPLOYMENT_SHA=.*/FREESOLO_DEPLOYMENT_SHA=$sha/" \
     -e "s/^FREESOLO_DEPLOYMENT_ID=.*/FREESOLO_DEPLOYMENT_ID=$deployment/" "$env_file"
 docker compose -f "$src/deploy/vm-serving/docker-compose.yml" up -d --no-build "serving-$env"

@@ -31,6 +31,8 @@ from flash.serving.lambda_cloud.transport import WorkerError, WorkerTransport
 logger = logging.getLogger(__name__)
 
 READY_POLL_SECONDS = 15
+# A ready worker whose /health keeps failing this long is released and replaced.
+UNHEALTHY_GRACE_SECONDS = 180
 
 
 class Replica:
@@ -44,6 +46,8 @@ class Replica:
         self.last_active = time.monotonic()
         self.task = None
         self.retiring = False
+        self.was_ready = False  # became ready once: no longer "booting" even while unhealthy
+        self.unhealthy_since = None
 
     def routable(self):
         return self.ready and not self.retiring
@@ -98,7 +102,7 @@ class LambdaPool:
                 async with self._changed:
                     while (replica := self._pick(avoid)) is None:
                         if avoid is not None and not self._others(avoid):
-                            raise LookupError("no other Lambda replica")
+                            raise WorkerError("No other Lambda worker is available", 503)
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             raise WorkerError("No Lambda worker became available", 503)
@@ -135,8 +139,10 @@ class LambdaPool:
         if self.maximum == 0:
             return
         live = [r for r in self.replicas.values() if not r.retiring]
-        booting = [r for r in live if not r.ready]
-        if len(live) < self.wanted() and not booting:
+        # Older-release workers only drain: they neither count toward nor block new launches.
+        current = [r for r in live if r.revision == self.host.revision]
+        booting = [r for r in current if not (r.ready or r.was_ready)]
+        if len(current) < self.wanted() and not booting:
             self.start(self._new_replica())
         now = time.monotonic()
         newest_ready = any(r.ready and r.revision == self.host.revision for r in live)
@@ -193,7 +199,12 @@ class LambdaPool:
             logger.warning("Lambda %s replica %s stopped: %r", self.model, replica.owner, exc)
         finally:
             replica.ready = False
-            await self._release(replica)
+            if self.host.shutting_down:
+                # Host restart: keep the lease and pin so the next process re-adopts the worker.
+                self.replicas.pop(replica.owner, None)
+                await replica.aclose()
+            else:
+                await self._release(replica)
 
     async def _launch(self, replica):
         from flash.serving.lambda_cloud.bootstrap import user_data
@@ -207,8 +218,12 @@ class LambdaPool:
                 )
                 return
             except NoCapacityError as exc:
-                live = [r for r in self.replicas.values() if not r.retiring]
-                if len(live) > self.wanted() or time.monotonic() >= deadline:
+                current = [
+                    r
+                    for r in self.replicas.values()
+                    if not r.retiring and r.revision == self.host.revision
+                ]
+                if len(current) > self.wanted() or time.monotonic() >= deadline:
                     raise RuntimeError("launch abandoned: " + str(exc)) from None
                 logger.warning("Lambda %s capacity: %s; retrying", self.model, exc)
                 await asyncio.sleep(LAMBDA_SCALE_POLL_SECONDS)
@@ -234,7 +249,7 @@ class LambdaPool:
                         raise RuntimeError("Lambda worker readiness identity mismatch")
                     replica.health = health
                     await self.host.fleet.heartbeat(replica.owner, health)
-                    replica.ready = True
+                    replica.ready = replica.was_ready = True
                     logger.info("Lambda %s replica %s ready", self.model, replica.owner)
                     return
             await asyncio.sleep(READY_POLL_SECONDS)
@@ -247,6 +262,13 @@ class LambdaPool:
         except Exception:
             replica.health = {"ok": False, "base_model": self.model}
             replica.ready = False
+        now = time.monotonic()
+        if replica.ready:
+            replica.unhealthy_since = None
+        elif replica.unhealthy_since is None:
+            replica.unhealthy_since = now
+        elif now - replica.unhealthy_since > UNHEALTHY_GRACE_SECONDS:
+            raise RuntimeError(f"unhealthy for {UNHEALTHY_GRACE_SECONDS} s")
         # Raises once the lease is released (e.g. reaped): the replica then shuts down.
         await self.host.fleet.heartbeat(replica.owner, replica.health)
 

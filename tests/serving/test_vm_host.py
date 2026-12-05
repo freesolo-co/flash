@@ -439,3 +439,95 @@ def test_dev_serving_fails_closed_on_production_wiring(override, message):
 
     with pytest.raises(ValueError, match=message):
         check_environment_wiring("dev", {**_DEV_WIRING, **override})
+
+
+# ---- review fixes ------------------------------------------------------------------------------
+
+
+def _bare_pool(revision="new"):
+    from flash.serving.vm.lambda_pool import LambdaPool, Replica
+
+    host = SimpleNamespace(revision=revision, shutting_down=False)
+    pool = LambdaPool.__new__(LambdaPool)
+    pool.model, pool.host, pool.replicas = "Qwen/Qwen3.5-9B-Base", host, {}
+    pool.target, pool.maximum, pool.waiters, pool.capacity = 1, 2, 0, 64
+    started = []
+    pool.start = lambda replica, adopted=False: started.append(replica)
+    pool._new_replica = lambda: Replica("fresh", pool.model, revision, None)
+
+    def add(owner, rev, ready=True):
+        replica = Replica(owner, pool.model, rev, None)
+        replica.ready = replica.was_ready = ready
+        pool.replicas[owner] = replica
+        return replica
+
+    return pool, add, started
+
+
+def test_adopted_old_release_workers_do_not_block_a_new_release_launch():
+    pool, add, started = _bare_pool()
+    add("old-1", "old")
+    asyncio.run(pool.tick())
+    assert [r.owner for r in started] == ["fresh"]
+
+
+def test_a_once_ready_unhealthy_worker_does_not_block_scale_up():
+    pool, add, started = _bare_pool()
+    pool.target = 2
+    sick = add("sick", "new")
+    sick.ready = False  # was ready, now failing /health
+    asyncio.run(pool.tick())
+    assert [r.owner for r in started] == ["fresh"]
+
+
+def test_persistently_unhealthy_worker_is_released(monkeypatch):
+    from flash.serving.vm import lambda_pool
+
+    pool, add, _ = _bare_pool()
+    replica = add("sick", "new")
+
+    class Transport:
+        async def call(self, path):
+            raise RuntimeError("engine down")
+
+    heartbeats = []
+
+    async def heartbeat(owner, health):
+        heartbeats.append(owner)
+
+    replica.transport = Transport()
+    pool.host.fleet = SimpleNamespace(heartbeat=heartbeat)
+    now = [1000.0]
+    monkeypatch.setattr(lambda_pool.time, "monotonic", lambda: now[0])
+    asyncio.run(pool._heartbeat(replica))
+    now[0] += lambda_pool.UNHEALTHY_GRACE_SECONDS + 1
+    with pytest.raises(RuntimeError, match="unhealthy"):
+        asyncio.run(pool._heartbeat(replica))
+    assert heartbeats == ["sick"]
+
+
+def test_host_shutdown_keeps_leases_for_readoption():
+    pool, add, _ = _bare_pool()
+    replica = add("keep", "new")
+    released = []
+
+    async def fleet_call(*args):
+        released.append(args)
+
+    pool.host.fleet_call = fleet_call
+    pool.host.tls_store = SimpleNamespace(delete=lambda owner: released.append(owner))
+    pool.host.shutting_down = True
+    pool._notify = lambda: asyncio.sleep(0)
+
+    from flash.serving.vm.lambda_pool import LambdaPool
+
+    async def stop():
+        task = asyncio.create_task(LambdaPool._run(pool, replica, True))
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    pool.host.fleet = SimpleNamespace(inspect=lambda owner: asyncio.sleep(3600))
+    asyncio.run(stop())
+    assert released == []
+    assert "keep" not in pool.replicas
