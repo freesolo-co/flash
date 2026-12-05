@@ -92,6 +92,8 @@ def main():
     import uvicorn
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    # One INFO line per backend call (usage drain every 2 s) drowns the pool logs.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     uvicorn.run(
         create_app(),
         host="127.0.0.1",
