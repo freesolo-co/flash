@@ -382,10 +382,8 @@ def test_modal_private_four_gpu_autoscaling_contract(
     assert captured["server"]["scaleup_window"] == 1
     assert captured["server"]["max_concurrency"] == 0
     assert captured["server"]["target_concurrency"] == (100 if environment == "main" else 8)
-    assert ("controller" in captured) == (environment == "main")
-    if environment == "main":
-        assert captured["controller"]["schedule"] == {"seconds": 5}
-        assert captured["controller"]["max_containers"] == 1
+    # The pool controller runs on the Azure serving host, not as a Modal function.
+    assert "controller" not in captured
     assert captured["server"]["compute_region"] == "us"
     assert captured["server"]["routing_region"] == "us-east"
     assert captured["server"]["unauthenticated"] is False

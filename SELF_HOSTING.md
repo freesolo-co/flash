@@ -217,15 +217,15 @@ The shipping settings are:
 
 | Model | Preferred backend | Main minimum | Dev minimum | Maximum |
 | --- | --- | ---: | ---: | ---: |
-| Qwen3.5-9B-Base | Lambda H100 (main: reserved H100 fleet, see `docs/reserved-h100-serving.md`) | 0 | 0 | 4 |
+| Qwen3.5-9B-Base | Lambda H100, Modal fallback | 0 | 0 | 4 |
 | Other Qwen models | Lambda H100-class, Modal fallback | 0 | 0 | 2 |
 | DeepSeek | Modal four-B200 group | 0 | 0 | 4 main / 1 dev |
 
 Capacity counts model replicas, not GPU cards, and applies independently in each
 environment. Every dev GPU pool scales to zero when idle, regardless of the configured
 production minimum. Requests still start workers and trigger demand-based scaling;
-idle workers drain after the demand and scale-down windows expire. CPU routing and
-fleet control services remain available to handle cold requests.
+idle workers drain after the demand and scale-down windows expire. The router and fleet
+control run on the Azure serving host, so cold requests are always admitted.
 
 When Lambda has no capacity, hosted Qwen falls back to a scale-to-zero Modal GPU pool
 that shares the model's maximum. Qwen maximums allow one temporary extra replica during
@@ -237,8 +237,11 @@ existing qualified alternatives, choosing the cheapest available US instance fro
 Lambda's live catalog. DeepSeek retains its Modal backend and smaller dev maximum;
 its main rolling deployment can temporarily double the maximum for a replacement pool.
 
-The deployment workflows require `LAMBDA_API_KEY` and deploy the fleet controller
-before serving. `/healthz` exposes `provider_by_model`, `capacity_by_model`
+Modal hosts only the on-demand GPU engines (`flash/serving/app/modal_app.py`, one
+`*_ModalGPU` class per model, plus the DeepSeek group). The public router, Lambda fleet
+control, shared capacity and DeepSeek pool scaling run in one process per environment on
+the cpu-services Azure VM (`flash/serving/vm`, [deploy/vm-serving](deploy/vm-serving/README.md));
+the deployment workflows deploy the GPU engines, then the serving host. `/healthz` exposes `provider_by_model`, `capacity_by_model`
 (including `dev_min: 0` and the optional `dev_max`), and `gpu_by_model`.
 These settings control hosted inference; training and customer-owned deployments
 are separate. Lambda capacity waiting and retry intervals are unchanged.

@@ -8,7 +8,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from flash.serving.app.modal_app import _authorize_response
+from flash.serving.app.authorization_response import _authorize_response
 from flash.serving.src.accounting.usage import AuthorizedTraffic, principal_for_external_org
 from flash.serving.src.http.router import AdapterRouter, build_offline_serving_app
 from tests.serving import test_deepinfer_hosted as deepinfer_tests
