@@ -1,4 +1,4 @@
-"""Status mapping for the serving->backend chat authorizer (modal_app._build_chat_authorizer).
+"""Status mapping for the serving->backend chat authorizer (router_wiring._build_chat_authorizer).
 
 The authorizer POSTs to the backend's /api/serving/authorize and must translate the backend's
 HTTP status into the right serving-side HTTPException:
@@ -106,7 +106,7 @@ def _authorizer(modal_app_module, monkeypatch, response: Any):
     settings = SimpleNamespace(
         backend_url="https://backend.example.com", internal_key="machine-key"
     )
-    authorize = modal_app_module._build_chat_authorizer(settings)
+    authorize = router_wiring._build_chat_authorizer(settings)
     assert authorize is not None
     return authorize
 
@@ -121,8 +121,8 @@ def test_authorizer_none_when_unconfigured(modal_app_module):
     # No backend URL or no internal key -> no authorizer (router then fails closed).
     no_url = SimpleNamespace(backend_url="", internal_key="k")
     no_key = SimpleNamespace(backend_url="https://b", internal_key="")
-    assert modal_app_module._build_chat_authorizer(no_url) is None
-    assert modal_app_module._build_chat_authorizer(no_key) is None
+    assert router_wiring._build_chat_authorizer(no_url) is None
+    assert router_wiring._build_chat_authorizer(no_key) is None
 
 
 def test_401_invalid_user_key_maps_to_401(modal_app_module, monkeypatch):
@@ -251,7 +251,7 @@ def _counting_client(monkeypatch, responder, *, delay: float = 0.0):
 
 
 def _new_authorizer(modal_app_module):
-    return modal_app_module._build_chat_authorizer(
+    return router_wiring._build_chat_authorizer(
         SimpleNamespace(backend_url="https://backend.example.com", internal_key="machine-key")
     )
 
@@ -523,7 +523,7 @@ def test_prune_removes_expired_keys_below_capacity(modal_app_module, monkeypatch
 
     async def run() -> None:
         await authorize(*expired_request)
-        clock[0] = modal_app_module._AUTH_CACHE_TTL_SECONDS + 1
+        clock[0] = router_wiring._AUTH_CACHE_TTL_SECONDS + 1
         await authorize(*current_request)
 
     asyncio.run(run())
@@ -567,28 +567,11 @@ def test_engine_secret_contains_only_engine_credentials(modal_app_module, monkey
     assert "SUPABASE_URL" not in engine_values
     assert "SUPABASE_SERVICE_ROLE_KEY" not in engine_values
 
-    modal_app_module.modal.Secret.from_dict.reset_mock()
-    modal_app_module._runtime_secret()
-    router_values = modal_app_module.modal.Secret.from_dict.call_args.args[0]
-
-    assert router_values["FREESOLO_INTERNAL_KEY"] == "value-for-FREESOLO_INTERNAL_KEY"
-    assert router_values["PLATFORM_BACKEND_URL"] == "value-for-PLATFORM_BACKEND_URL"
-    assert router_values["SUPABASE_URL"] == "value-for-SUPABASE_URL"
-    assert router_values["SUPABASE_SERVICE_ROLE_KEY"] == "value-for-SUPABASE_SERVICE_ROLE_KEY"
     assert all(
-        call.kwargs["secrets"]
-        is (
-            modal_app_module.engine_secrets
-            if "gpu" in call.kwargs
-            else modal_app_module.lambda_proxy_secrets
-        )
+        call.kwargs["secrets"] is modal_app_module.engine_secrets
         for call in modal_app_module.app.cls.call_args_list
         if "startup_timeout" in call.kwargs
-    ), "engine classes must not receive the full router secret"
-    assert (
-        modal_app_module.app.function.call_args.kwargs["secrets"]
-        is modal_app_module.runtime_secrets
-    )
+    ), "engine classes must not receive router credentials"
 
 
 def test_checkpoint_authorization_is_rechecked_after_a_prior_success(modal_app_module, monkeypatch):

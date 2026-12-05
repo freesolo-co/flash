@@ -406,7 +406,36 @@ def test_choose_is_modal_until_this_host_is_active(tmp_path):
     run(go())
 
 
-def test_reserved_slots_refuse_to_start(tmp_path, monkeypatch):
-    monkeypatch.setattr(host_module.reserved, "active", lambda environment: True)
-    with pytest.raises(RuntimeError, match="reserved"):
-        make_pool(tmp_path)
+_DEV_WIRING = {
+    "FREESOLO_INTERNAL_KEY": "dev-internal-key",
+    "PLATFORM_BACKEND_URL": "https://api-dev.freesolo.co",
+    "SUPABASE_PROJECT_REF": "production-project-ref",
+    "SUPABASE_PROJECT_REF_DEV": "dev-project-ref",
+    "SUPABASE_SERVICE_ROLE_KEY": "dev-service-key",
+    "SUPABASE_URL": "https://dev-project-ref.supabase.co",
+}
+
+
+def test_dev_wiring_is_accepted_and_main_is_unchecked():
+    from flash.serving.vm.server import check_environment_wiring
+
+    check_environment_wiring("dev", _DEV_WIRING)
+    check_environment_wiring("main", {})
+    with pytest.raises(ValueError, match="main or dev"):
+        check_environment_wiring("staging", _DEV_WIRING)
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"PLATFORM_BACKEND_URL": "https://api.freesolo.co"}, "PLATFORM_BACKEND_URL must be"),
+        ({"SUPABASE_URL": "https://production-project-ref.supabase.co"}, "SUPABASE_URL must match"),
+        ({"SUPABASE_PROJECT_REF": "dev-project-ref"}, "project refs must differ"),
+        ({"SUPABASE_SERVICE_ROLE_KEY": ""}, "SUPABASE_SERVICE_ROLE_KEY"),
+    ],
+)
+def test_dev_serving_fails_closed_on_production_wiring(override, message):
+    from flash.serving.vm.server import check_environment_wiring
+
+    with pytest.raises(ValueError, match=message):
+        check_environment_wiring("dev", {**_DEV_WIRING, **override})

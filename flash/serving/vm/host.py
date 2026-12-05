@@ -8,9 +8,6 @@ Replaces three Modal CPU pieces with one process:
   ``WorkerTransport`` (one retry on another worker before any output, as ``reserved_retry``);
 - ``freesolo-lambda-serving-control``: ``Fleet`` mutations serialized behind one lock, the
   one-minute reaper/reconcile tick, provider choice, and DeepSeek's ``scale_pool`` loop.
-
-Reserved H100 slots are not supported here (all retired 2026-12-02); the host refuses to start
-if they are enabled.
 """
 
 import asyncio
@@ -22,7 +19,6 @@ from flash.serving.app.inference_provider import lambda_models
 from flash.serving.app.provider_selection import ProviderSelection, unregister_active
 from flash.serving.app.rollout import model_engine_name
 from flash.serving.app.timeouts import LAMBDA_STARTUP_TIMEOUT_SECONDS, ROUTER_TIMEOUT_SECONDS
-from flash.serving.lambda_cloud import reserved
 from flash.serving.lambda_cloud.config import LEASE_SECONDS
 from flash.serving.lambda_cloud.fleet import Fleet
 from flash.serving.lambda_cloud.pool_capacity import BackgroundRefresh, SharedCapacity
@@ -56,8 +52,6 @@ class VmEnginePool:
     ):
         if environment not in {"main", "dev"}:
             raise ValueError("serving host environment must be main or dev")
-        if reserved.active(environment):
-            raise RuntimeError("reserved H100 slots are not supported on the serving host")
         self.environment, self.revision, self.credentials = environment, revision, credentials
         self.lambda_control, self.deepseek_scaler = lambda_control, deepseek_scaler
         db = open_database(database_path)
@@ -119,7 +113,7 @@ class VmEnginePool:
             await self.capacity.reconcile_model(model)
 
     async def _choose(self, model):
-        if not self.active or reserved.enabled(model, self.environment):
+        if not self.active:
             return "modal"
         choice = await self.capacity.choose(model)
         if choice == "lambda" and self.pools[model].maximum == 0:
@@ -159,8 +153,15 @@ class VmEnginePool:
             await asyncio.sleep(TICK_SECONDS)
 
     async def _adopt(self):
-        """Resume heartbeats for this host's live leases after a restart (no orphaned GPUs)."""
+        """Resume heartbeats for this host's live leases after a restart (no orphaned GPUs).
+
+        A pin whose launch never wrote a lease (capacity wait interrupted by the restart) is
+        dropped: no VM was created for it.
+        """
         now = time.time()
+        async for owner, _ in self.tls_store.items():  # noqa: PERF102 (async ledger, no keys())
+            if await self.fleet.ledger.get(owner) is None:
+                await self.tls_store.delete(owner)
         async for owner, record in self.fleet.ledger.items():
             if record.get("released") or now - record["heartbeat"] > LEASE_SECONDS:
                 continue

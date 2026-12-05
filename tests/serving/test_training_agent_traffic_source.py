@@ -19,7 +19,7 @@ import flash.serve.deployment.deploy as serving_deploy
 from flash.serve.contract.protocol import TRAFFIC_SOURCE_HEADER, TRAINING_AGENT_TRAFFIC_SOURCE
 from flash.serve.request import transport
 from flash.server.routes import serving_chat, serving_smoke
-from flash.serving.app.modal_app import _authorize_response
+from flash.serving.app.authorization_response import _authorize_response
 from flash.serving.src.accounting.usage import (
     AuthorizedTraffic,
     TrustedInternalAuthorization,

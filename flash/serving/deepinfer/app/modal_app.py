@@ -18,7 +18,6 @@ from flash.serving.deepinfer.contract.config import (
     MAIN_MIN_CONTAINERS,
     MAIN_ROLLOUT_MAX_CONTAINERS,
     MAX_CONTAINERS,
-    POOL_SAMPLE_SECONDS,
     POOL_STATE_NAME,
     POOL_STREAM_CAPACITY,
     PORT,
@@ -56,29 +55,8 @@ pool_load = (
     modal.Dict.from_name(POOL_STATE_NAME, create_if_missing=True) if main_environment else None
 )
 
-if main_environment:
-    controller_image = (
-        modal.Image.debian_slim(python_version="3.12")
-        .env({"DEEPINFER_ROLLOUT_ID": deployment_id})
-        .add_local_python_source("flash", copy=True)
-    )
-
-    @app.function(
-        image=controller_image,
-        schedule=modal.Period(seconds=POOL_SAMPLE_SECONDS),
-        cpu=0.25,
-        memory=256,
-        nonpreemptible=True,
-        min_containers=1,
-        max_containers=1,
-        timeout=15,
-    )
-    def scale_pool():
-        from flash.serving.deepinfer.app.autoscaling import update_pool_capacity
-
-        return update_pool_capacity(
-            modal.Server.from_name(APP_NAME, "Engine"), pool_load, deployment_id=deployment_id
-        )
+# The pool floor controller (former ``scale_pool`` cron) runs on the Azure serving host
+# (flash.serving.vm.host, FLASH_VM_DEEPSEEK_SCALER) and reads the load the engines report here.
 
 
 def _watch_server(process):

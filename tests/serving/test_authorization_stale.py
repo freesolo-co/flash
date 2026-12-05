@@ -350,10 +350,6 @@ def test_invalid_window_setting_fails_boot(raw):
         authorization_stale.stale_if_error_seconds({authorization_stale.STALE_IF_ERROR_ENV: raw})
 
 
-def test_window_is_forwarded_to_the_router_secret(modal_app_module):
-    assert "FLASH_SERVING_AUTH_STALE_IF_ERROR_SECONDS" in modal_app_module._RUNTIME_SECRET_NAMES
-
-
 def test_deploy_time_window_parser_does_not_import_fastapi() -> None:
     """modal_app parses the window on the deploy runner, which installs only Modal, python-dotenv
     and httpx (deploy-modal.yml "Install Modal client"): the parser must not pull in FastAPI."""

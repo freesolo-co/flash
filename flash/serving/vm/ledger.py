@@ -1,7 +1,7 @@
 """Durable key/value tables for the Azure serving host (one SQLite file per environment).
 
 Replaces the Modal Dicts behind the Lambda lease ledger and the shared-capacity state with the
-same ``get``/``put``/``delete``/``items`` surface (``lambda_cloud.modal_control.Ledger``). One
+same ``get``/``put``/``delete``/``items`` surface ``Fleet`` and ``SharedCapacity`` use. One
 process owns the file; every call is a short local transaction, run inline on the event loop.
 """
 

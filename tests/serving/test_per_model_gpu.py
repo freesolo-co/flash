@@ -1,7 +1,7 @@
 """Model-scoped routing keeps qualified hardware separate from dispatch identity.
 
-The old tier classes stay registered for routers draining during migration. Stub
-Modal to inspect both sets of decorators without allocating GPUs.
+Modal hosts one ``*_ModalGPU`` engine class per model. Stub Modal to inspect the decorators
+without allocating GPUs.
 """
 
 from __future__ import annotations
@@ -124,11 +124,7 @@ sys.modules["dotenv"] = dotenv_stub
 
 import flash.serving.app.modal_app as modal_app
 
-print(json.dumps({
-    "mode": modal_app.SERVING_DEPLOYMENT_MODE,
-    "custom_domain": modal_app.SERVING_CUSTOM_DOMAIN,
-    "asgi_custom_domains": modal_stub.asgi_app.call_args.kwargs["custom_domains"],
-}))
+print(json.dumps({"mode": modal_app.SERVING_DEPLOYMENT_MODE}))
 """
 
 
@@ -158,25 +154,7 @@ def _successful_import_payload(
 
 def test_deployment_mode_unset_defaults_to_production_with_zero_floor() -> None:
     payload = _successful_import_payload(_probe_modal_app_import())
-    assert payload == {
-        "mode": "production",
-        "custom_domain": "",
-        "asgi_custom_domains": None,
-    }
-
-
-def test_explicit_production_mode_accepts_production_custom_domain() -> None:
-    payload = _successful_import_payload(
-        _probe_modal_app_import(
-            SERVING_DEPLOYMENT_MODE="production",
-            SERVING_CUSTOM_DOMAIN="serve.freesolo.co",
-        )
-    )
-    assert payload == {
-        "mode": "production",
-        "custom_domain": "serve.freesolo.co",
-        "asgi_custom_domains": ["serve.freesolo.co"],
-    }
+    assert payload == {"mode": "production"}
 
 
 def test_development_mode_accepts_exact_custom_domain_with_zero_floor() -> None:
@@ -187,11 +165,7 @@ def test_development_mode_accepts_exact_custom_domain_with_zero_floor() -> None:
             **_DEVELOPMENT_WIRING,
         )
     )
-    assert payload == {
-        "mode": "development",
-        "custom_domain": _DEVELOPMENT_CUSTOM_DOMAIN,
-        "asgi_custom_domains": [_DEVELOPMENT_CUSTOM_DOMAIN],
-    }
+    assert payload == {"mode": "development"}
 
 
 def test_development_mode_never_loads_the_repository_root_dotenv() -> None:
@@ -228,61 +202,6 @@ def test_production_mode_rejects_the_dev_modal_environment() -> None:
     assert "production serving must not target Modal environment 'dev'" in result.stderr
 
 
-def test_development_mode_rejects_production_backend_wiring() -> None:
-    result = _probe_modal_app_import(
-        SERVING_DEPLOYMENT_MODE="development",
-        SERVING_CUSTOM_DOMAIN=_DEVELOPMENT_CUSTOM_DOMAIN,
-        **{
-            **_DEVELOPMENT_WIRING,
-            "PLATFORM_BACKEND_URL": "https://api.freesolo.co",
-        },
-    )
-    assert result.returncode != 0
-    assert "PLATFORM_BACKEND_URL must be https://api-dev.freesolo.co" in result.stderr
-
-
-def test_development_mode_rejects_mismatched_supabase_project() -> None:
-    result = _probe_modal_app_import(
-        SERVING_DEPLOYMENT_MODE="development",
-        SERVING_CUSTOM_DOMAIN=_DEVELOPMENT_CUSTOM_DOMAIN,
-        **{
-            **_DEVELOPMENT_WIRING,
-            "SUPABASE_URL": "https://production-project-ref.supabase.co",
-        },
-    )
-    assert result.returncode != 0
-    assert "SUPABASE_URL must match SUPABASE_PROJECT_REF_DEV" in result.stderr
-
-
-def test_development_mode_rejects_equal_supabase_project_refs() -> None:
-    result = _probe_modal_app_import(
-        SERVING_DEPLOYMENT_MODE="development",
-        SERVING_CUSTOM_DOMAIN=_DEVELOPMENT_CUSTOM_DOMAIN,
-        **{
-            **_DEVELOPMENT_WIRING,
-            "SUPABASE_PROJECT_REF": "dev-project-ref",
-        },
-    )
-    assert result.returncode != 0
-    assert "production and development Supabase project refs must differ" in result.stderr
-
-
-@pytest.mark.parametrize(
-    "custom_domain",
-    ["", "serve.freesolo.co", "dev-serving.example.com"],
-)
-def test_development_mode_rejects_incorrect_custom_domain(custom_domain: str) -> None:
-    result = _probe_modal_app_import(
-        SERVING_DEPLOYMENT_MODE="development",
-        SERVING_CUSTOM_DOMAIN=custom_domain,
-        **_DEVELOPMENT_WIRING,
-    )
-    assert result.returncode != 0
-    assert (
-        f"development SERVING_CUSTOM_DOMAIN must be {_DEVELOPMENT_CUSTOM_DOMAIN}" in result.stderr
-    )
-
-
 def test_invalid_deployment_mode_fails_import() -> None:
     result = _probe_modal_app_import(SERVING_DEPLOYMENT_MODE="staging")
     assert result.returncode != 0
@@ -314,19 +233,6 @@ def test_engine_secret_allowlists_only_hf_token(modal_app_module, monkeypatch) -
     assert "SUPABASE_SERVICE_ROLE_KEY" not in engine_values
     assert "SUPABASE_URL" not in engine_values
     assert engine_values == {"HF_TOKEN": "hf-secret"}
-
-
-def test_router_secret_keeps_supabase_credentials(modal_app_module, monkeypatch) -> None:
-    monkeypatch.setenv("HF_TOKEN", "hf-secret")
-    monkeypatch.setenv("SUPABASE_URL", "https://project.supabase.co")
-    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "supabase-secret")
-
-    modal_app_module.modal.Secret.from_dict.reset_mock()
-    modal_app_module._runtime_secret()
-    router_values = modal_app_module.modal.Secret.from_dict.call_args.args[0]
-
-    assert router_values["SUPABASE_URL"] == "https://project.supabase.co"
-    assert router_values["SUPABASE_SERVICE_ROLE_KEY"] == "supabase-secret"
 
 
 def test_cold_engine_resolves_forwarded_adapter_record(modal_app_module, tmp_path) -> None:
@@ -425,18 +331,8 @@ def test_deployed_timeouts_use_the_shared_serving_budget(modal_app_module):
     engine_calls = [call for call in app.cls.call_args_list if "startup_timeout" in call.kwargs]
     assert engine_calls
     for call in engine_calls:
-        expected = (
-            timeouts.STARTUP_TIMEOUT_SECONDS
-            if "gpu" in call.kwargs
-            else timeouts.LAMBDA_STARTUP_TIMEOUT_SECONDS
-        )
-        assert call.kwargs["startup_timeout"] == expected
+        assert call.kwargs["startup_timeout"] == timeouts.STARTUP_TIMEOUT_SECONDS
         assert call.kwargs["timeout"] == timeouts.REQUEST_TIMEOUT_SECONDS
-    router_calls = [
-        call for call in app.function.call_args_list if "startup_timeout" in call.kwargs
-    ]
-    assert len(router_calls) == 1
-    assert router_calls[0].kwargs["timeout"] == timeouts.ROUTER_TIMEOUT_SECONDS
     assert (
         max(
             timeouts.LAMBDA_STARTUP_TIMEOUT_SECONDS + timeouts.REQUEST_TIMEOUT_SECONDS,
@@ -448,13 +344,10 @@ def test_deployed_timeouts_use_the_shared_serving_budget(modal_app_module):
 
 def test_only_model_scoped_engines_are_registered(modal_app_module):
     registered = {name for name in vars(modal_app_module) if name.startswith("LoraEngine_")}
-    assert registered == {modal_app_module.model_engine_name(model) for model in base_models()} | {
-        modal_app_module.model_engine_name(model) + "_ModalGPU"
-        for model in modal_app_module.MODAL_FALLBACK_BY_MODEL
+    assert registered == {
+        modal_app_module.model_engine_name(model) + "_ModalGPU" for model in base_models()
     }
-    assert modal_app_module.app.cls.call_count == len(base_models()) + len(
-        modal_app_module.MODAL_FALLBACK_BY_MODEL
-    )
+    assert modal_app_module.app.cls.call_count == len(base_models())
 
 
 def test_engine_concurrency_rejects_malformed_catalog_values(modal_app_module, monkeypatch):
@@ -468,7 +361,6 @@ def test_engine_concurrency_rejects_malformed_catalog_values(modal_app_module, m
 
     monkeypatch.setattr(mod, "engine_overrides_for", lambda _bm: {"max_num_seqs": "invalid"})
     monkeypatch.setattr(mod, "base_models", lambda: ["malformed"])
-    monkeypatch.setattr(mod, "gpu_for", lambda _bm: "L4")
     with pytest.raises(ValueError, match="invalid literal"):
         mod._engine_concurrency("malformed")
 
@@ -485,45 +377,22 @@ def test_engine_concurrency_rejects_malformed_catalog_values(modal_app_module, m
     ],
 )
 def test_models_route_to_qualified_gpu(modal_app_module, model, gpu, sequences):
-    cls = modal_app_module._engine_cls_for(model)
+    cls = modal_app_module.MODAL_FALLBACK_BY_MODEL[model]
     assert gpu_for(model) == gpu
-    assert cls is modal_app_module.ENGINE_BY_MODEL[model]
-    assert cls.__name__ == modal_app_module.model_engine_name(model)
+    assert cls.__name__ == modal_app_module.model_engine_name(model) + "_ModalGPU"
     assert modal_app_module._engine_concurrency(model) == (sequences, sequences)
-    expected = (
-        modal_app_module.modal_gpus_for(model)
-        if issubclass(cls, modal_app_module.HostedModalEngine)
-        else None
-    )
-    assert cls.pinned_gpu == expected
-
-
-def test_unknown_base_model_is_rejected_before_engine_dispatch(modal_app_module):
-    """An unseen base model must not silently dispatch to the L4 default tier."""
-    with pytest.raises(ValueError, match="Unsupported base model"):
-        modal_app_module._engine_cls_for("Qwen/Qwen3.5-99B")
+    assert cls.pinned_gpu == modal_app_module.modal_gpus_for(model)
 
 
 def test_tier_classes_inherit_the_shared_impl(modal_app_module):
     """Each tier class subclasses _LoraEngineImpl (so _load/_generate/etc resolve) and defines the
     public Modal entrypoints itself (so Modal collects them per class)."""
-    tier = modal_app_module.ENGINE_BY_MODEL["Qwen/Qwen3.6-35B-A3B"]
-    implementation = (
-        modal_app_module.HostedModalEngine
-        if issubclass(tier, modal_app_module.HostedModalEngine)
-        else modal_app_module.LambdaEngineProxy
-    )
-    assert issubclass(tier, implementation)
+    tier = modal_app_module.MODAL_FALLBACK_BY_MODEL["Qwen/Qwen3.6-35B-A3B"]
+    assert issubclass(tier, modal_app_module.HostedModalEngine)
     for impl in ("_load", "_register", "_generate", "_stream_generate", "_unregister", "_health"):
         assert hasattr(tier, impl)
     for entry in ("load", "register", "generate", "stream_generate_call", "unregister", "health"):
         assert entry in tier.__dict__
-
-
-def test_only_modal_engines_claim_gpu_options(modal_app_module):
-    """Worker health identifies the selected GPU after capacity-dependent placement."""
-    for cls in modal_app_module.ENGINE_BY_MODEL.values():
-        assert (cls.pinned_gpu is None) == (issubclass(cls, modal_app_module.LambdaEngineProxy))
 
 
 def test_tier_class_identity_is_fixed_before_decoration(modal_app_module):
@@ -532,8 +401,8 @@ def test_tier_class_identity_is_fixed_before_decoration(modal_app_module):
     REAL class BEFORE ``@modal.concurrent`` wraps it — otherwise (renaming after the decorator) every tier
     would register under ``_Engine`` and the ``<locals>`` qualname would fail Modal's global-scope check."""
     classes = [
-        (modal_app_module.model_engine_name(model), cls)
-        for model, cls in modal_app_module.ENGINE_BY_MODEL.items()
+        (modal_app_module.model_engine_name(model) + "_ModalGPU", cls)
+        for model, cls in modal_app_module.MODAL_FALLBACK_BY_MODEL.items()
     ]
     for class_name, cls in classes:
         assert cls.__name__ == class_name
@@ -626,166 +495,6 @@ def test_start_all_raises_after_any_engine_fails(modal_app_module, monkeypatch):
         mod.start_all()
 
     assert sorted(spawned) == ["boom", "ok"]
-
-
-def test_scale_to_zero_pool_dispatches_inference_and_registration(modal_app_module, monkeypatch):
-    """The pool never updates autoscaling and still dispatches demand-driven remote calls."""
-    mod = modal_app_module
-    bound_models: list[str] = []
-    generate_calls: list[tuple[dict, dict, str | None, str]] = []
-    stream_calls: list[tuple[dict, dict, str | None, str]] = []
-    register_calls: list[tuple[dict, str | None]] = []
-
-    class _Dump:
-        def __init__(
-            self,
-            value: dict,
-            *,
-            deployment_generation: str | None = None,
-            generation_id: str | None = None,
-        ) -> None:
-            self.value = value
-            self.deployment_generation = deployment_generation
-            self.generation_id = generation_id
-
-        def model_dump(self) -> dict:
-            return self.value
-
-    async def _generate(
-        payload: dict, record: dict, checkpoint: str | None, generation_id: str
-    ) -> dict:
-        generate_calls.append((payload, record, checkpoint, generation_id))
-        return {"ok": True}
-
-    async def _stream_generate(
-        payload: dict, record: dict, checkpoint: str | None, generation_id: str
-    ):
-        stream_calls.append((payload, record, checkpoint, generation_id))
-        yield {"delta": "hello"}
-        yield {"delta": " world"}
-
-    async def _register(record: dict, deployment_generation: str | None) -> None:
-        register_calls.append((record, deployment_generation))
-
-    class _FakeEngine:
-        generate = types.SimpleNamespace(remote=types.SimpleNamespace(aio=_generate))
-        stream_generate_call = object()
-        register = types.SimpleNamespace(remote=types.SimpleNamespace(aio=_register))
-
-        @property
-        def update_autoscaler(self):
-            raise AssertionError("zero-floor engines must not update the autoscaler")
-
-    engine = _FakeEngine()
-    closed = []
-
-    def channel(**kwargs):
-        import time
-
-        assert kwargs["spawn_method"] is engine.stream_generate_call
-        assert (
-            time.time()
-            < kwargs["dispatch_deadline_unix"]
-            <= time.time() + mod.ROUTER_TIMEOUT_SECONDS
-        )
-        assert len(kwargs["invocation_nonce"]) == 32
-
-        async def events():
-            try:
-                async for event in _stream_generate(
-                    kwargs["payload_dict"],
-                    kwargs["record_dict"],
-                    kwargs["expected_checkpoint"],
-                    kwargs["generation_id"],
-                ):
-                    yield event
-            finally:
-                closed.append(True)
-
-        return events()
-
-    monkeypatch.setattr("flash.serving.src.stream_channel.client.CancellableStreamChannel", channel)
-
-    def _bind(*, base_model: str):
-        bound_models.append(base_model)
-        return engine
-
-    monkeypatch.setattr(mod, "_engine_cls_for", lambda _base_model: _bind)
-    monkeypatch.setattr(
-        "flash.serving.app.provider_selection.bind_lambda_control",
-        lambda: (object(), types.SimpleNamespace(choose=None)),
-    )
-    pool = mod._ModalEnginePool()
-    from unittest.mock import AsyncMock
-
-    pool._provider_selection = types.SimpleNamespace(choose=AsyncMock(return_value="lambda"))
-    generation_id = "fsgen-00000000000000000000000000000001"
-    payload = _Dump(
-        {"messages": [{"role": "user", "content": "hello"}]},
-        generation_id=generation_id,
-    )
-    checkpoint_id = "flash-1234567890-abcdef12/step-1"
-    record_values = {
-        "model_id": checkpoint_id,
-        "repo_id": "org/run",
-        "base_model": "Qwen/Qwen3.5-9B",
-        "subfolder": "checkpoints/step-1/adapter",
-        "repo_type": "dataset",
-        "org_id": "org-1",
-        "checkpoint": checkpoint_id,
-        "thinking": False,
-        "deployment_generation": "generation-1",
-        "run_id": "flash-1234567890-abcdef12",
-        "checkpoint_step": 1,
-        "artifact_revision": "a" * 40,
-        "artifact_digest": "b" * 64,
-        "lora_rank": 32,
-    }
-    record_values["artifact_fingerprint"] = immutable_binding_fingerprint(record_values)
-    record = AdapterRecord.model_validate(record_values)
-
-    result = asyncio.run(
-        pool.generate(
-            "Qwen/Qwen3.5-9B",
-            payload,
-            record,
-            expected_checkpoint=checkpoint_id,
-        )
-    )
-
-    async def _collect_stream() -> list[dict]:
-        return [
-            event
-            async for event in pool.stream_generate(
-                "Qwen/Qwen3.5-9B",
-                payload,
-                record,
-                expected_checkpoint=checkpoint_id,
-            )
-        ]
-
-    stream_events = asyncio.run(_collect_stream())
-    asyncio.run(pool.register("Qwen/Qwen3.5-9B", record))
-
-    assert result == {"ok": True}
-    assert stream_events == [{"delta": "hello"}, {"delta": " world"}]
-    assert bound_models == [
-        "Qwen/Qwen3.5-9B",
-        "Qwen/Qwen3.5-9B",
-        "Qwen/Qwen3.5-9B",
-    ]
-    forwarded_record = internal_adapter_payload(record)
-    assert AdapterRecord.model_validate(forwarded_record) == record
-    expected_inference_call = (
-        {"messages": [{"role": "user", "content": "hello"}]},
-        forwarded_record,
-        checkpoint_id,
-        generation_id,
-    )
-    assert generate_calls == [expected_inference_call]
-    assert stream_calls == [expected_inference_call]
-    assert closed == [True]
-    assert register_calls == [(forwarded_record, "generation-1")]
 
 
 # ---- Functional: actually run _load() and capture the AsyncEngineArgs (vLLM/tokenizer stubbed) ----
@@ -1020,21 +729,10 @@ def test_modal_stream_entrypoint_uses_regular_call(modal_app_module, monkeypatch
 
     from flash.serving.src.stream_channel import engine as channel_engine
 
-    engine = modal_app_module.ENGINE_BY_MODEL["Qwen/Qwen3.6-35B-A3B"]()
+    engine = modal_app_module.MODAL_FALLBACK_BY_MODEL["Qwen/Qwen3.6-35B-A3B"]()
     run = AsyncMock(return_value={"terminal_kind": "event"})
     monkeypatch.setattr(channel_engine, "stream_generate_call", run)
     assert not inspect.isasyncgenfunction(engine.stream_generate_call)
     args = ({"prompt": "hello"}, None, None, "fsgen-test", 123.0, "qu-test", "nonce")
     assert asyncio.run(engine.stream_generate_call(*args)) == {"terminal_kind": "event"}
     run.assert_awaited_once_with(engine, *args)
-
-
-def test_hosted_qwen_registers_primary_and_scale_to_zero_fallback(modal_app_module):
-    mod = modal_app_module
-    for call, cls in zip(
-        mod.app.cls.call_args_list,
-        [*mod.ENGINE_BY_MODEL.values(), *mod.MODAL_FALLBACK_BY_MODEL.values()],
-        strict=True,
-    ):
-        assert ("gpu" in call.kwargs) == issubclass(cls, mod.HostedModalEngine)
-        assert issubclass(cls, mod.LambdaEngineProxy) != issubclass(cls, mod._LoraEngineImpl)

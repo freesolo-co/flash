@@ -1,9 +1,9 @@
 """Public serving router on the Azure serving host (``python -m flash.serving.vm.server``).
 
-Builds the same application as the Modal ``router`` function (``app/modal_app.py``) around
-``VmEnginePool``. Environment (``deploy/vm-serving/README.md``):
+Builds the serving application (``src/http/router.build_serving_app``) around ``VmEnginePool``;
+Modal hosts only the GPU engines. Environment (``deploy/vm-serving/README.md``):
 
-- everything the Modal router secret carried (``modal_app._RUNTIME_SECRET_NAMES``);
+- the router credentials (internal key, backend and Supabase wiring, usage/auth tuning);
 - ``FLASH_SERVING_ENVIRONMENT`` (main|dev), ``FREESOLO_DEPLOYMENT_SHA`` (40 hex, pushed: Lambda
   workers fetch that source), ``FLASH_SERVING_DB`` (SQLite path);
 - ``FLASH_VM_LAMBDA_CONTROL`` (1: this host owns the Lambda fleet and shared capacity; 0: route
@@ -16,6 +16,7 @@ import hmac
 import logging
 import os
 import re
+import warnings
 
 from flash.serving.app.router_wiring import (
     _base_model_records,
@@ -35,6 +36,35 @@ def _flag(name):
     return value == "1"
 
 
+def check_environment_wiring(environment, env):
+    """Fail closed before dev serving can reach the production backend or database."""
+    if environment not in {"main", "dev"}:
+        raise ValueError("FLASH_SERVING_ENVIRONMENT must be main or dev")
+    if environment != "dev":
+        return
+    required = (
+        "FREESOLO_INTERNAL_KEY",
+        "PLATFORM_BACKEND_URL",
+        "SUPABASE_PROJECT_REF",
+        "SUPABASE_PROJECT_REF_DEV",
+        "SUPABASE_URL",
+        "SUPABASE_SERVICE_ROLE_KEY",
+    )
+    missing = [name for name in required if not env.get(name, "").strip()]
+    if missing:
+        raise ValueError(
+            "development serving requires explicit environment wiring: " + ", ".join(missing)
+        )
+    if env["PLATFORM_BACKEND_URL"].strip().rstrip("/") != "https://api-dev.freesolo.co":
+        raise ValueError("development PLATFORM_BACKEND_URL must be https://api-dev.freesolo.co")
+    production_ref = env["SUPABASE_PROJECT_REF"].strip()
+    dev_ref = env["SUPABASE_PROJECT_REF_DEV"].strip()
+    if production_ref == dev_ref:
+        raise ValueError("production and development Supabase project refs must differ")
+    if env["SUPABASE_URL"].strip().rstrip("/") != f"https://{dev_ref}.supabase.co":
+        raise ValueError("development SUPABASE_URL must match SUPABASE_PROJECT_REF_DEV")
+
+
 def create_app():
     from fastapi import Request
     from fastapi.responses import JSONResponse
@@ -46,6 +76,7 @@ def create_app():
     from flash.serving.src.store.settings import Settings
 
     environment = os.environ["FLASH_SERVING_ENVIRONMENT"].strip()
+    check_environment_wiring(environment, os.environ)
     revision = os.environ["FREESOLO_DEPLOYMENT_SHA"].strip()
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("FREESOLO_DEPLOYMENT_SHA must be a full commit id")
@@ -94,6 +125,9 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     # One INFO line per backend call (usage drain every 2 s) drowns the pool logs.
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    # Shared capacity code calls Function.update_autoscaler, which Modal 1.6.4 flags as deprecated
+    # on every call (a full traceback-style warning per model per minute).
+    warnings.filterwarnings("ignore", message=r".*update_autoscaler\(\)` is deprecated.*")
     uvicorn.run(
         create_app(),
         host="127.0.0.1",

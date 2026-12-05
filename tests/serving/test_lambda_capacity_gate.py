@@ -6,11 +6,23 @@ from unittest.mock import AsyncMock
 import pytest
 
 from flash.serving.lambda_cloud import capacity_gate as gate
-from tests.serving.test_lambda_capacity_wait import Clock
 from tests.serving.test_lambda_placement import offer
 
 MODELS = ["Qwen/Qwen3.5-0.8B", "Qwen/Qwen3.5-9B-Base"]
 AVAILABLE = {"a10": offer("A10 (24 GB PCIe)"), "h100": offer("H100 (80 GB SXM5)")}
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0
+        self.waits = []
+
+    def __call__(self):
+        return self.now
+
+    async def sleep(self, seconds):
+        self.waits.append(seconds)
+        self.now += seconds
 
 
 @pytest.fixture

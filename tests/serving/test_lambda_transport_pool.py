@@ -231,23 +231,6 @@ async def test_orphaned_connection_is_closed_before_the_next_request(tls, tmp_pa
         assert stats["reaped"] == 1
 
 
-@pytest.mark.anyio
-async def test_proxy_reports_and_logs_its_pool(tls, tmp_path, monkeypatch, capsys):
-    from flash.serving.lambda_cloud import reserved
-
-    async with worker(tls, tmp_path, _engine()) as transport:
-        proxy = reserved.ReservedLambdaEngineProxy()
-        proxy.reserved_slot, proxy._transport = 3, transport
-        health = await proxy._health()
-        assert health["ok"] is True
-        assert health["proxy_pool"]["client"] == {"connections": 1, "idle": 1, "in_use": 0}
-        monkeypatch.setattr(reserved, "POOL_LOG_SECONDS", 0.01)
-        proxy._pool_log_task = asyncio.create_task(proxy._log_pool())
-        await asyncio.sleep(0.05)
-        await proxy._shutdown()
-    assert 'reserved slot 3 worker pool: {"client": {"connections": 1' in capsys.readouterr().out
-
-
 def test_cancelled_reap_still_closes_every_orphan():
     """A caller cancelled while reaping several orphans must not strand the rest: they are
     already out of the pool, so nothing else would ever close them (Codex review P2)."""

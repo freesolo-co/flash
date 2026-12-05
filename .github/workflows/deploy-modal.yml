@@ -114,7 +114,6 @@ jobs:
       # Branded prod serving domain. modal_app.py attaches a Modal custom_domain only when this is set
       # (empty => default *.modal.run url), so non-prod/fork/local workspaces stay deployable. This
       # domain is verified in the production Modal workspace, so prod keeps serving on serve.freesolo.co.
-      SERVING_CUSTOM_DOMAIN: serve.freesolo.co
       SERVING_CANARY_ORG_ID: ${{ vars.SERVING_CANARY_ORG_ID }}
 
     steps:
@@ -360,21 +359,7 @@ jobs:
             sleep "$sleep_seconds"
           done
 
-      # This independent app keeps orphan VM cleanup running across serving releases.
-      - name: Validate Lambda credentials
-        if: steps.gate.outputs.deploy == 'true'
-        run: |
-          python3 - <<'PYCODE'
-          import os
-          if not os.environ.get("LAMBDA_API_KEY"):
-              raise SystemExit("LAMBDA_API_KEY is required for hosted inference")
-          PYCODE
 
-      - name: Deploy Lambda fleet control
-        env:
-          FREESOLO_DEPLOYMENT_SHA: ${{ github.sha }}
-        if: steps.gate.outputs.deploy == 'true'
-        run: modal deploy --strategy rolling --env main -m flash.serving.lambda_cloud.control_app
 
       - name: Deploy serving
         id: deploy_serving
@@ -383,6 +368,23 @@ jobs:
           FREESOLO_DEPLOYMENT_SHA: ${{ github.sha }}
           FREESOLO_DEPLOYMENT_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: modal deploy --strategy rolling --env main flash/serving/app/modal_app.py
+
+      # The router, Lambda fleet control and DeepSeek pool scaling run on the cpu-services Azure VM
+      # (flash.serving.vm, deploy/vm-serving). Its deploy key may only run flash-serving-deploy.
+      - name: Deploy the serving host
+        if: steps.gate.outputs.deploy == 'true'
+        env:
+          DEPLOY_KEY: ${{ secrets.SERVING_HOST_DEPLOY_KEY }}
+          RELEASE: main ${{ github.sha }} ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/serving_host
+          chmod 600 ~/.ssh/serving_host
+          echo "13.82.139.55 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIragUx20YGPxGRbFKrDqmIWyNMkrJ75pbjNC9p4WNtt" > ~/.ssh/serving_host_known
+          ssh -i ~/.ssh/serving_host -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/serving_host_known \
+            flashdeploy@13.82.139.55 "$RELEASE"
 
       - name: Install promotion gate dependencies
         if: steps.gate.outputs.deploy == 'true'
