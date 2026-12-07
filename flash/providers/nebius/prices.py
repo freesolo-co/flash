@@ -11,7 +11,7 @@ URL = "https://api.nebius.cloud/billing/v1alpha1/spot-price"
 # A price snapshot older than this is not evidence of the current market. Nebius serves snapshots
 # that are routinely 250-300 s old (from replicas of differing age), so a 300 s limit failed about
 # half the lookups and left runs queued. Admission on a slightly older price is safe: each VM runs
-# under a pricing policy whose max price is the cap, so Nebius never charges above it.
+# under a pricing policy whose max price (``market.bid_usd``) sits well above recent prices.
 MAX_SNAPSHOT_AGE_S = 900
 # Tolerated clock skew between Nebius's snapshot timestamp and this host.
 SNAPSHOT_CLOCK_SKEW_S = 60
@@ -26,7 +26,8 @@ class Offer:
 
 
 def affordable_offers(*, deadline_at=None) -> list[Offer]:
-    """Every Spot class, count and configured region whose live price is under the class cap."""
+    """Every Spot class, count and configured region with a readable live price (and, for a class
+    with an explicit fixed cap, a price at or below it)."""
     import httpx
 
     configured = regions()

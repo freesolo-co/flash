@@ -234,6 +234,7 @@ markers = [
   # DESELECTING this marker, then runs the marked tests alone in a second, serial pass (~5s).
   # Prefer a fake clock in new tests; add this marker only when real elapsed time IS the assertion.
   "wallclock: asserts on real elapsed time; must run serially, never alongside another worker",
+  "live_market: uses market.history itself (stubbed _fetch) instead of the empty-history default",
 ]
 
 [tool.uv]

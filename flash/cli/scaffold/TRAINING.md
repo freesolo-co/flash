@@ -427,11 +427,13 @@ spot = false # set true for Nebius Spot; false uses regular training
 
 Spot only uses Nebius preemptible VMs, with RTX Pro 6000, H100, H200 and B200. Each has one rate
 per GPU-hour, which is what Spot charges: $1.56 for RTX Pro 6000, $1.26 for H100, $2.06 for H200
-and $2.66 for B200. The rate is also the class's price cap: a run starts while Nebius's live Spot
-price is at or below it and keeps running up to it.
+and $2.66 for B200. The rate is fixed: it does not change with Nebius's live Spot price. Flash buys
+the GPU-hours itself and follows the market: a queued run waits up to 4 hours for a price near the
+last 3 days' low, and a running VM's max price sits at 1.5× the highest price of the last 7 days,
+so price swings rarely stop it.
 
 - **Which card:** a queued run waits for every class that fits its plan (an H100 run also takes an
-  H200 or a B200). Among those within their caps, it launches on the one with the lowest estimated
+  H200 or a B200). Among those, it launches on the one with the lowest estimated
   cost for the whole job (price × step time), so a cheaper but slower card wins only when it
   really finishes for less.
 - **After an out-of-memory failure:** the retry is only offered cards with more memory than the

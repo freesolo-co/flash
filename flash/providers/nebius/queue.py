@@ -50,7 +50,9 @@ def _account_error(run_id):
     return None
 
 
-def _queue_reason(lookup_failed, slots_full, view, account_error=None, *, cycling=None):
+def _queue_reason(
+    lookup_failed, slots_full, view, account_error=None, *, cycling=None, market_wait=None
+):
     """Why the run is still waiting, as ``(reason, detail)``; quota evidence wins over price.
 
     An account or billing refusal wins over everything: no create can succeed until it is fixed.
@@ -66,8 +68,7 @@ def _queue_reason(lookup_failed, slots_full, view, account_error=None, *, cyclin
         )
     if slots_full:
         return queue_board.REASON_QUOTA, (
-            "every Nebius region with a Spot price under the cap has all its preemptible VM "
-            "slots in use"
+            "every Nebius region with a listed Spot price has all its preemptible VM slots in use"
         )
     if view is not None and view.quota_refused_at is not None:
         minutes = max(0, int((view.at - view.quota_refused_at) // 60))
@@ -77,10 +78,61 @@ def _queue_reason(lookup_failed, slots_full, view, account_error=None, *, cyclin
         )
     if lookup_failed:
         return queue_board.REASON_LOOKUP, "Nebius prices or quota could not be read; retrying"
+    if market_wait:
+        return queue_board.REASON_PRICE, market_wait
     return (
         queue_board.REASON_PRICE,
-        "no matching Nebius Spot price is at or below the GPU price cap",
+        "no Nebius Spot price is listed for these GPUs (or none is at or below a fixed test cap)",
     )
+
+
+def _entry_check(offers, gpus, gpu_count, cost_of, waited_s):
+    """``(offers at or below the market entry bar, why the rest wait)``; see ``market``.
+
+    The bar is the 3-day P25 of the run's best hourly cost, rising with the wait so no run waits
+    past ``market.MAX_WAIT_S``. Costs are per step when ``cost_of`` prices every fitting class (live
+    and historical prices alike), else $/GPU-hour. Any failure here admits every offer: the market
+    check may only save money, never strand a run.
+    """
+    from flash.providers.nebius import market
+    from flash.providers.nebius.config import regions
+    from flash.providers.nebius.prices import Offer
+    from flash.providers.nebius.pricing import SPOT_GPUS
+
+    try:
+        if not offers or any(SPOT_GPUS[o.gpu].keep_running_usd is not None for o in offers):
+            return offers, None  # a fixed test cap already decides admission
+        sites = regions()
+        factor = dict.fromkeys(gpus, 1.0)
+        if cost_of is not None:
+            per_dollar = {}
+            for gpu in gpus:
+                with contextlib.suppress(Exception):
+                    per_dollar[gpu] = cost_of(Offer(gpu, gpu_count, 1.0, offers[0].region))
+            if all(isinstance(v, (int, float)) and v > 0 for v in per_dollar.values()) and len(
+                per_dollar
+            ) == len(gpus):
+                factor = per_dollar  # cost per step is the live price x this class's step time
+
+        def value(gpu, usd):
+            return float(usd) * factor[gpu] if gpu in factor else None
+
+        pools = {(o.gpu, sites[o.region].nebius_region) for o in offers if o.region in sites}
+        low = market.entry_low(pools, value)
+        bar = market.entry_bar(low, waited_s)
+        kept = [o for o in offers if value(o.gpu, o.hourly_usd) <= bar * (1 + 1e-9)]
+        if kept or low is None:
+            return kept or offers, None
+        best = min(offers, key=lambda o: value(o.gpu, o.hourly_usd))
+        above = value(best.gpu, best.hourly_usd) / low - 1
+        left_min = max(1, round((market.MAX_WAIT_S - waited_s) / 60))
+        return [], (
+            f"best live Spot price (${best.hourly_usd:.2f}/GPU-hour, {best.gpu}) is "
+            f"{above:.0%} above its 3-day low; waiting for a lower price, at most {left_min} "
+            "more min"
+        )
+    except Exception:
+        return offers, None
 
 
 def _offer_key(offer, cost_of):
@@ -136,7 +188,10 @@ def best_offer(offers, cost_of=None):
 
 
 def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None, cost_of=None):
-    """Wait for any fitting class below its cap in a region with a free slot; never spend meanwhile.
+    """Wait for a fitting class near its recent low in a region with a free slot; never spend meanwhile.
+
+    The entry bar follows the market and rises with the wait (``market``): no run waits for price
+    longer than ``market.MAX_WAIT_S`` once a fitting offer with a free slot is listed.
 
     ``gpu`` is one class or a tuple of interchangeable classes (``pricing.interchangeable``). The
     run takes whichever comes up first; when several qualify at once, the class with the lowest
@@ -151,11 +206,12 @@ def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None, cost_of=N
     from flash.runner.supervise.errors import _RunCancelled
 
     gpus = (gpu,) if isinstance(gpu, str) else tuple(gpu)
+    started = time.time()
 
     while time.time() < deadline_at:
         _raise_if_cancelled(run_id)
         lookup_failed = slots_full = False
-        cycling = None
+        cycling = market_wait = None
         try:
             offers = [
                 offer
@@ -201,6 +257,10 @@ def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None, cost_of=N
             }
             slots_full = bool(offers) and not open_regions
             offers = [offer for offer in offers if offer.region in open_regions]
+            # wait (at most market.MAX_WAIT_S) for a price near the recent low.
+            offers, market_wait = _entry_check(
+                offers, gpus, gpu_count, cost_of, time.time() - started
+            )
             if offers:
                 # a cancel landing during the lookups must win: never hand back an offer to create.
                 _raise_if_cancelled(run_id)
@@ -214,7 +274,12 @@ def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None, cost_of=N
             lookup_failed = True
         view = queue_board.join(run_id, gpus)
         reason, detail = _queue_reason(
-            lookup_failed, slots_full, view, _account_error(run_id), cycling=cycling
+            lookup_failed,
+            slots_full,
+            view,
+            _account_error(run_id),
+            cycling=cycling,
+            market_wait=market_wait,
         )
         _update(run_id, "queued")
         record_startup_stage(
