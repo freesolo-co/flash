@@ -20,10 +20,10 @@ def smoke(monkeypatch):
     return module
 
 
-@pytest.mark.parametrize("cap", ["2.07", "NaN", "Infinity", "0", "-1"])  # H200 hold cap: 2.06
-def test_paid_entry_override_cannot_raise_hold_cap_or_touch_storage(smoke, monkeypatch, cap):
+@pytest.mark.parametrize("cap", ["2.07", "NaN", "Infinity", "0", "-1"])  # H200 rate: 2.06
+def test_paid_entry_override_cannot_exceed_the_rate_or_touch_storage(smoke, monkeypatch, cap):
     monkeypatch.setattr(smoke, "ArtifactStore", lambda: pytest.fail("must validate before storage"))
-    with pytest.raises(ValueError, match="hold cap"):
+    with pytest.raises(ValueError, match="charged rate"):
         smoke.run("unused", gpu="H200", entry_price_cap=Decimal(cap))
 
 

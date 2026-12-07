@@ -221,7 +221,7 @@ def _allocate_attempt(ctx: _SubmitContext, prepared):
     from flash.providers.core.base import PollResult
 
     label, waiting = (
-        ("Spot", "Nebius capacity below the GPU price cap")
+        ("Spot", "Nebius Spot capacity at a good price")
         if queued == "spot"
         else ("Lambda", "Lambda Cloud capacity for a fitting instance type")
     )

@@ -68,15 +68,17 @@ def run(repo, gpu="H100", model="Qwen/Qwen3.5-9B", entry_price_cap=None):
 
     if entry_price_cap is not None:
         cap = Decimal(str(entry_price_cap))
-        if not cap.is_finite() or not 0 < cap <= SPOT_GPUS[gpu].keep_running_usd:
-            raise ValueError("Test cap must be positive and no greater than the hold cap")
-        # Explicit paid-test-only override that can only lower caps. A queued run may launch on
-        # any interchangeable class, so the test cap bounds every one of them, not just ``gpu``.
+        if not cap.is_finite() or not 0 < cap <= SPOT_GPUS[gpu].hourly_usd:
+            raise ValueError("Test cap must be positive and no greater than the charged rate")
+        # Explicit paid-test-only fixed cap (entry and max price) that bounds the test's spend in
+        # place of the market-following ones. A queued run may launch on any interchangeable
+        # class, so the test cap bounds every one of them, not just ``gpu``.
         from flash.providers.nebius.pricing import interchangeable
 
         for name in interchangeable(gpu, 1) or (gpu,):
+            held = SPOT_GPUS[name].keep_running_usd
             SPOT_GPUS[name] = replace(
-                SPOT_GPUS[name], keep_running_usd=min(cap, SPOT_GPUS[name].keep_running_usd)
+                SPOT_GPUS[name], keep_running_usd=cap if held is None else min(cap, held)
             )
     hub = ArtifactStore()
     hub.create_repo(repo, exist_ok=True, private=True)
