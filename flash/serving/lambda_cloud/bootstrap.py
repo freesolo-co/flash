@@ -94,9 +94,17 @@ for attempt in $(seq 1 60); do
     sleep 5
 done
 mountpoint -q /data/hosting-cache
-curl --fail --silent --show-error --location https://github.com/freesolo-co/flash/archive/{revision}.tar.gz -o /opt/flash/source.tar.gz
+# Setup runs once per instance, so ride out lossy first-boot egress instead of leaving a dead
+# worker (2026-12-07: five us-west-3 H100s failed this download and never started).
+curl --fail --silent --show-error --location --connect-timeout 30 --max-time 600 \
+    --retry 30 --retry-delay 10 --retry-all-errors \
+    https://github.com/freesolo-co/flash/archive/{revision}.tar.gz -o /opt/flash/source.tar.gz
 tar -xzf /opt/flash/source.tar.gz --strip-components=1 -C /opt/flash-source
-docker pull {RUNTIME_IMAGE}
+for attempt in $(seq 1 30); do
+    docker pull {RUNTIME_IMAGE} && break
+    sleep 10
+done
+docker image inspect {RUNTIME_IMAGE} >/dev/null
 # Keep the qualified dependency stack; source overlays must use identical runtime locks.
 docker run --rm --entrypoint python -v /opt/flash-source:/source:ro -v /opt/flash-source/flash:/app/flash:ro {RUNTIME_IMAGE} -m flash.serving.lambda_cloud.runtime_image /app/uv.lock /source/uv.lock
 docker run -d --restart unless-stopped --name flash-worker --gpus all --ipc host --env-file /opt/flash/worker.env -p {PORT}:{PORT} -v /opt/flash-source/flash:/app/flash:ro -v /opt/flash:/run/flash:ro -v /data/hosting-cache:/vol/hosting-cache {RUNTIME_IMAGE} python -m flash.serving.lambda_cloud.worker
