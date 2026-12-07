@@ -11,6 +11,14 @@ import shlex
 
 import pytest
 
+from flash.providers.nebius import market as _spot_market
+
+# Spot rates and bids read Nebius's live price history; some test modules read rates at import
+# time, before any fixture runs, so stub it for the whole session here (empty history = catalog
+# rates and fallback bids). Tests of ``market`` itself get the real function back per test.
+_REAL_SPOT_HISTORY = _spot_market.history
+_spot_market.history = dict
+
 PLACEHOLDER_HF_REVISION = "0" * 40
 
 
@@ -612,8 +620,9 @@ def _offline_azure_transport(monkeypatch):
 def _no_live_spot_price_history(monkeypatch, request):
     """Never read Nebius's live price history in tests: an empty history admits every offer and
     bids the fallback. Tests of ``market`` itself opt out with ``@pytest.mark.live_market``."""
-    if request.node.get_closest_marker("live_market"):
-        return
     from flash.providers.nebius import market
 
+    if request.node.get_closest_marker("live_market"):
+        monkeypatch.setattr(market, "history", _REAL_SPOT_HISTORY)
+        return
     monkeypatch.setattr(market, "history", dict)

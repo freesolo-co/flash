@@ -30,7 +30,17 @@ about 6-14% less per unit of work and every run got a GPU. A 1.5 h max wait sits
 4 h on cost (within ~1%) and bounds how long a run waits for price; a 2% bid margin stopped about one run in 80-140 for price
 (a new 7-day high) at the same cost as a 50% margin.
 
-The customer rate (``pricing.SpotGpu.hourly_usd``) stays fixed and is unrelated to both numbers.
+Customer rate (what Flash charges per GPU-hour), recomputed every 3 days::
+
+    rate_c = 1.70 * median over the previous 3 days of the hourly cheapest-region price of class c
+
+The rate changes only at 3-day boundaries (UTC, aligned to the epoch) and is recorded on each run
+at submission (``submitted_spot_rates``), so an accepted run is never repriced. 1.70 is the
+smallest markup that, in the 30-day backtest, kept Flash from losing money overall, on any GPU
+class, or on more than 10% of days, at 2, 4 and 6 runs/hour alike; it has to cover the 3-day lag
+(a price spike mid-period is only priced in at the next update). Without enough history the class
+falls back to its catalog rate (``pricing.SpotGpu.hourly_usd``).
+
 Missing history never blocks a run: without it the entry check admits any price and the bid falls
 back to ``FALLBACK_BID_TARIFF_MULTIPLE`` x the class rate (at least ``BID_LIVE_HEADROOM`` x live).
 """
@@ -56,6 +66,12 @@ BID_MULTIPLE = Decimal("1.02")
 BID_LIVE_HEADROOM = Decimal("1.40")
 BID_STEP_USD = Decimal("0.05")
 FALLBACK_BID_TARIFF_MULTIPLE = Decimal("2")
+
+TARIFF_PERIOD_S = 3 * 86400
+TARIFF_MARKUP = Decimal("1.70")
+TARIFF_STEP_USD = Decimal("0.01")
+# fewer hourly points than this in the previous period is not enough to price a class
+MIN_TARIFF_POINTS = 24
 
 # history changes hourly; refetch at most this often per process (a failed fetch retries sooner)
 CACHE_TTL_S = 900
@@ -190,3 +206,35 @@ def entry_bar(low: float | None, waited_s: float) -> float:
     if u >= 1:
         return math.inf
     return low * (1 + ENTRY_RISE * u * u)
+
+
+def tariff_usd(gpu: str, *, now: float | None = None) -> Decimal | None:
+    """The customer rate (USD per GPU-hour) for ``gpu`` in the current 3-day period, or None.
+
+    ``1.70 x`` the median, over the previous ``TARIFF_PERIOD_S``, of each hour's cheapest price for
+    the class across every Nebius region that sells it. Deterministic within a period, so every
+    process (control plane, client estimates) quotes the same rate.
+    """
+    from flash.providers.nebius.pricing import SPOT_GPUS
+
+    shape = SPOT_GPUS.get(gpu)
+    if shape is None:
+        return None
+    now = time.time() if now is None else now
+    end = (now // TARIFF_PERIOD_S) * TARIFF_PERIOD_S
+    start = end - TARIFF_PERIOD_S
+    cheapest: dict[int, float] = {}
+    for (platform, region), points in history().items():
+        if platform != shape.platform_in(region):
+            continue
+        for at, usd in points:
+            if start <= at < end:
+                hour = int(at // 3600)
+                cheapest[hour] = min(usd, cheapest.get(hour, math.inf))
+    if len(cheapest) < MIN_TARIFF_POINTS:
+        return None
+    ordered = sorted(cheapest.values())
+    mid = len(ordered) // 2
+    median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+    rate = TARIFF_MARKUP * Decimal(str(median))
+    return (rate / TARIFF_STEP_USD).to_integral_value(rounding=ROUND_CEILING) * TARIFF_STEP_USD

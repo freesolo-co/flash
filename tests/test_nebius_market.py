@@ -193,3 +193,42 @@ def test_fetch_reads_every_page_and_drops_bad_points(monkeypatch):
     series = market._fetch()
     assert series[("gpu-h100-sxm", "eu-north1")][0][1] == 1.01
     assert [v for _, v in series[("gpu-h200-sxm", "eu-north2")]] == [0.79]
+
+
+def test_tariff_is_1_7x_the_previous_three_days_median_cheapest_price(monkeypatch):
+    period = market.TARIFF_PERIOD_S
+    now = 100 * period + 5 * HOUR  # 5 h into a period
+    start = 99 * period
+    hours = range(72)
+    # two H200 regions: the cheaper one sets each hour's price; median of the cheapest = $1.00
+    a = [(start + h * HOUR, 1.0 if h % 2 else 0.9) for h in hours]
+    b = [(start + h * HOUR, 1.1) for h in hours]
+    current = [(100 * period + HOUR, 9.0)]  # this period: not priced in until the next update
+    _serve(
+        monkeypatch,
+        {("gpu-h200-sxm", "eu-north1"): a + current, ("gpu-h200-sxm", "us-central1"): b},
+    )
+    # median of 36 x 0.9 and 36 x 1.0 = 0.95; 1.7 x 0.95 = 1.615 -> 1.62
+    assert market.tariff_usd("H200", now=now) == Decimal("1.62")
+
+
+def test_tariff_falls_back_to_the_catalog_rate_without_history(monkeypatch):
+    from flash.providers.nebius import pricing
+
+    _serve(monkeypatch, {})
+    assert market.tariff_usd("H100", now=NOW) is None
+    assert pricing.hourly_rate("H100") == 1.26
+    assert pricing.tariff()["H200"] == 2.06
+
+
+def test_every_rate_reader_uses_the_dynamic_rate(monkeypatch):
+    from flash.providers.nebius import pricing
+
+    monkeypatch.setattr(
+        market, "tariff_usd", lambda gpu, now=None: {"H100": Decimal("1.10")}.get(gpu)
+    )
+    assert pricing.hourly_rate("H100") == 1.10
+    assert pricing.tariff()["H100"] == 1.10
+    assert pricing.tariff()["H200"] == 2.06  # no history for this class: catalog
+    assert pricing.shape_price("H100", 1) == Decimal("1.10")
+    assert pricing.quote_rate() == 2.66  # the costliest class
