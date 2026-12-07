@@ -15,7 +15,12 @@ bid; the bid only decides when Nebius stops the VM and, when capacity is tight, 
 first. A stopped Spot run requeues and resumes from its last checkpoint, so the bid sits just
 above the pool's recent high::
 
-    bid = 1.02 * max(highest hourly price of that pool in the last 7 days, live price)
+    bid = max(1.02 * highest hourly price of that pool in the last 7 days,
+              1.40 * live price)
+
+The second term keeps a VM that starts near its pool's weekly high from being stopped at once:
+Nebius moves prices every 15 minutes, and in the last week's 15-minute data the price rose by
+38% or more within an hour of a start only 5% of the time.
 
 rounded up to $0.05 so VMs share a bounded set of immutable pricing policies.
 
@@ -27,7 +32,7 @@ about 6-14% less per unit of work and every run got a GPU. A 1 h max wait costs 
 
 The customer rate (``pricing.SpotGpu.hourly_usd``) stays fixed and is unrelated to both numbers.
 Missing history never blocks a run: without it the entry check admits any price and the bid falls
-back to ``FALLBACK_BID_TARIFF_MULTIPLE`` x the class rate (at least ``BID_MULTIPLE`` x live).
+back to ``FALLBACK_BID_TARIFF_MULTIPLE`` x the class rate (at least ``BID_LIVE_HEADROOM`` x live).
 """
 
 from __future__ import annotations
@@ -47,6 +52,8 @@ ENTRY_RISE = 3.0
 MAX_WAIT_S = 3600
 BID_WINDOW_S = 7 * 86400
 BID_MULTIPLE = Decimal("1.02")
+# the bid is never less than this multiple of the live price at start (no instant preemption)
+BID_LIVE_HEADROOM = Decimal("1.40")
 BID_STEP_USD = Decimal("0.05")
 FALLBACK_BID_TARIFF_MULTIPLE = Decimal("2")
 
@@ -139,9 +146,9 @@ def bid_usd(gpu: str, nebius_region: str, live_usd: float, *, now: float | None 
     points = history().get((shape.platform_in(nebius_region), nebius_region), [])
     recent = [Decimal(str(value)) for at, value in points if at >= now - BID_WINDOW_S]
     if recent:
-        bid = BID_MULTIPLE * max([*recent, live])
+        bid = max(BID_MULTIPLE * max(recent), BID_LIVE_HEADROOM * live)
     else:
-        bid = max(FALLBACK_BID_TARIFF_MULTIPLE * shape.hourly_usd, BID_MULTIPLE * live)
+        bid = max(FALLBACK_BID_TARIFF_MULTIPLE * shape.hourly_usd, BID_LIVE_HEADROOM * live)
     return _round_up(bid)
 
 

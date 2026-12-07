@@ -31,21 +31,29 @@ def test_bid_is_two_percent_over_the_pool_week_high_rounded_up(monkeypatch):
     assert market.bid_usd("H200", "eu-north1", 0.8, now=NOW) == Decimal("2.15")
 
 
+def test_a_vm_starting_at_its_week_high_gets_forty_percent_headroom(monkeypatch):
+    _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): _flat(2.5)})
+    # live = week high = $2.50: 1.02 x 2.50 = $2.55 would stop it on the next uptick
+    assert market.bid_usd("H200", "eu-north1", 2.5, now=NOW) == Decimal("3.50")
+
+
 def test_bid_never_falls_below_the_live_price_plus_margin(monkeypatch):
     _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): _flat(0.8)})
-    assert market.bid_usd("H200", "eu-north1", 3.0, now=NOW) == Decimal("3.10")  # 3.06 -> 3.10
+    assert market.bid_usd("H200", "eu-north1", 3.0, now=NOW) == Decimal("4.20")  # 1.4 x live
 
 
 def test_bid_ignores_prices_older_than_a_week_and_uses_the_regional_platform(monkeypatch):
     old = [(NOW - 8 * 86400, 9.0)]
     _serve(monkeypatch, {("gpu-rtx6000-a", "uk-south2"): old + _flat(1.0)})
-    assert market.bid_usd("RTX Pro 6000", "uk-south2", 1.0, now=NOW) == Decimal("1.05")
+    assert market.bid_usd("RTX Pro 6000", "uk-south2", 0.5, now=NOW) == Decimal(
+        "1.05"
+    )  # 1.02 x 1.0
 
 
 def test_bid_without_history_is_twice_the_rate(monkeypatch):
     _serve(monkeypatch, {})
     assert market.bid_usd("H100", "eu-north1", 0.9, now=NOW) == Decimal("2.55")  # 2 x 1.26
-    assert market.bid_usd("H100", "eu-north1", 3.0, now=NOW) == Decimal("3.10")  # 1.02 x live
+    assert market.bid_usd("H100", "eu-north1", 3.0, now=NOW) == Decimal("4.20")  # 1.4 x live
 
 
 def test_an_explicit_fixed_cap_is_the_bid(monkeypatch):
