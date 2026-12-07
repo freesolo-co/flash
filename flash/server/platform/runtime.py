@@ -434,12 +434,17 @@ def _reconcile_handleless_run(spec) -> Retry | None:
             return retry
         return None
     try:
-        if (
-            _confirm_run_clear(spec)
-            and _recovery_block_reason(spec) is None
-            and _enqueue_resubmit(spec)
-        ):
+        clear = _confirm_run_clear(spec)
+        if clear and _recovery_block_reason(spec) is None and _enqueue_resubmit(spec):
             return None
+        if not clear:
+            _log.warning("deferring resubmit of %s: instance teardown unconfirmed", spec.run_id)
+            with contextlib.suppress(Exception):
+                _append_run_log(
+                    spec.run_id,
+                    "control plane restart: instance teardown unconfirmed; "
+                    "deferring resubmit for reconciliation",
+                )
     except Exception:
         pass
     return Retry(min(_DEFERRED_RECOVERY_RETRY_S, max(0.0, deadline_at - time.time())))
@@ -847,7 +852,8 @@ def _sweep_provider_orphans(active: set[str], known: set[str]) -> None:
 
 
 def _resubmit_recovered_runs(resubmit: list[tuple[JobSpec, str]]) -> None:
-    """Relaunch the handle-less runs, deferring any whose teardown could not be confirmed."""
+    """Hand each handle-less run to its own task; tasks of runs that may have reached a provider
+    confirm teardown first, deferring while it cannot be confirmed."""
     from flash.runner.lifecycle.status import get_status
 
     for spec, prior_state in resubmit:
@@ -873,26 +879,19 @@ def _resubmit_recovered_runs(resubmit: list[tuple[JobSpec, str]]) -> None:
                     _schedule_resubmit(spec)
             continue
         _log.info("resubmitting run %s after control-plane restart", spec.run_id)
-        if prior_state == "queued" or _confirm_run_clear(spec):
-            if _enqueue_resubmit(spec):
-                continue
-            try:
-                current = get_status(spec.run_id)
-            except Exception:
-                current = None
-            if current is None or (current.state in _RECOVERABLE and current.remote is None):
-                _schedule_resubmit(spec)
+        if prior_state != "queued":
+            # The run may have reached a provider, so its teardown must be confirmed before a fresh
+            # launch. That confirmation lists every provider account (tens of seconds a run), so it
+            # runs in the run's own reconciliation task: done here, serially, it held every later
+            # run of the backlog (queued ones included) unsupervised. The task resubmits once clear
+            # and keeps deferring, bounded by the run wall deadline, while a box may still be live.
+            _schedule_resubmit(spec)
             continue
-        # Teardown/listing could not be confirmed (a possibly-live box). DON'T race it: defer with
-        # observation bounded by the run wall deadline, then durably persist terminal success or failure.
-        _log.warning(
-            "deferring resubmit of %s: instance teardown unconfirmed; scheduling background retry",
-            spec.run_id,
-        )
-        with contextlib.suppress(Exception):
-            _append_run_log(
-                spec.run_id,
-                "control plane restart: instance teardown unconfirmed; "
-                "deferring resubmit for reconciliation",
-            )
-        _schedule_resubmit(spec)
+        if _enqueue_resubmit(spec):
+            continue
+        try:
+            current = get_status(spec.run_id)
+        except Exception:
+            current = None
+        if current is None or (current.state in _RECOVERABLE and current.remote is None):
+            _schedule_resubmit(spec)
