@@ -82,9 +82,9 @@ removed from `FLASH_NEBIUS_REGIONS` is still polled, deleted and swept, never le
 | GPU | Fixed estimate / charge rate and cap per GPU-hour |
 | --- | ---: |
 | H100 | $1.26 |
-| H200 | $1.56 |
-| B200 | $2.06 |
-| RTX Pro 6000 | $1.10 |
+| H200 | $2.06 |
+| B200 | $2.66 |
+| RTX Pro 6000 | $1.56 |
 
 The policy lives in `flash/providers/nebius/pricing.py`. Each class's rate is also its cap:
 a VM is created only while Nebius's live Spot price for that class is at or below it, and
@@ -136,9 +136,9 @@ capacity and restarts that clock. While it waits, the queue reason is
 waiting only because no price is under its cap still waits. Counts are kept under
 `RUNS_DIR/.spot-queue/offer_failures.json`, so they survive a control-plane restart.
 
-Every Spot quote is priced at the top Spot rate ($2.06 per GPU-hour), because any run may
+Every Spot quote is priced at the top Spot rate ($2.66 per GPU-hour), because any run may
 end up on a B200. Each stretch is then billed at the class it actually ran on ($1.26
-for H100, $1.56 for H200, $2.06 for B200), including runs that resume on a different class after a preemption.
+for H100, $2.06 for H200, $2.66 for B200, $1.56 for RTX Pro 6000), including runs that resume on a different class after a preemption.
 Heartbeats credit usage to the class the run is on at the time (newly reached training
 steps, or custom-session seconds), and settlement charges the accepted quote x the
 completed-work share x (usage-weighted rate / quoted rate), never more than the quote.

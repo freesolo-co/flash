@@ -337,9 +337,9 @@ def test_offers_span_every_configured_region_under_the_cap(monkeypatch):
             [
                 ("eu-north1", "gpu-h100-sxm", "0.99"),
                 ("eu-north1", "gpu-h200-sxm", "1.55"),
-                ("us-central1", "gpu-h200-sxm", "2.30"),  # over the $1.56 cap
+                ("us-central1", "gpu-h200-sxm", "2.30"),  # over the $2.06 cap
                 ("eu-west1", "gpu-h200-sxm", "1.40"),  # not configured
-                ("us-central1", "gpu-b200-sxm", "2.10"),  # over the $2.06 B200 cap
+                ("us-central1", "gpu-b200-sxm", "2.70"),  # over the $2.66 B200 cap
                 ("us-central1", "gpu-b200-sxm-a", "0.99"),  # me-west1's platform name
                 ("us-central1", "gpu-rtx6000", "0.50"),  # RTX Pro 6000, one card only
                 ("us-central1", "gpu-rtx6000-a", "0.40"),  # eu-south1/uk-south2's platform name

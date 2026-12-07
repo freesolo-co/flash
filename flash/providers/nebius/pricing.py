@@ -48,13 +48,13 @@ class SpotGpu:
 # cheapest live price among the classes a run fits; this order only breaks a tie.
 SPOT_GPUS = {
     "H100": SpotGpu("gpu-h100-sxm", 16, 200, Decimal("1.26")),
-    "H200": SpotGpu("gpu-h200-sxm", 16, 200, Decimal("1.56")),
+    "H200": SpotGpu("gpu-h200-sxm", 16, 200, Decimal("2.06")),
     # me-west1 names its B200 platform gpu-b200-sxm-a.
     "B200": SpotGpu(
         "gpu-b200-sxm",
         20,
         224,
-        Decimal("2.06"),
+        Decimal("2.66"),
         region_platforms=(("me-west1", "gpu-b200-sxm-a"),),
     ),
     # Its Blackwell sm120 needs a CUDA 13 host image. eu-south1 and uk-south2 name the platform gpu-rtx6000-a.
@@ -62,7 +62,7 @@ SPOT_GPUS = {
         "gpu-rtx6000",
         24,
         218,
-        Decimal("1.10"),
+        Decimal("1.56"),
         region_platforms=(("eu-south1", "gpu-rtx6000-a"), ("uk-south2", "gpu-rtx6000-a")),
     ),
 }
