@@ -213,7 +213,8 @@ def test_deadline_expired_before_io():
 
 
 @pytest.fixture
-def api(registry):
+def api(registry, monkeypatch, tmp_path):
+    monkeypatch.setenv("FLASH_ENV_FILES_CACHE_DIR", str(tmp_path / "env-files"))
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -242,6 +243,31 @@ def test_file_api_enforces_scope_and_paths(registry, api):
     assert client.post(f"/v1/env-files/{SLUG}", json={"paths": "environment.py"}).status_code == 400
     app.dependency_overrides[require_key] = lambda: {"org_slug": "other"}
     assert client.get(f"/v1/env-files/{SLUG}").status_code == 403
+
+
+def test_file_api_caches_extracted_package_by_digest(registry, api, monkeypatch):
+    from flash.server.domain.registry import blob_envs, env_files
+
+    client, _, _ = api
+    downloads = []
+    original = blob_envs.download_record
+    monkeypatch.setattr(
+        blob_envs, "download_record", lambda record: downloads.append(record) or original(record)
+    )
+    registry.publish(SLUG, archive())
+    assert client.get(f"/v1/env-files/{SLUG}").status_code == 200
+    preview = client.post(f"/v1/env-files/{SLUG}", json={"paths": ["environment.py"]})
+    assert preview.json()[0]["content"] == "VALUE = 1\n"
+    assert len(downloads) == 1
+    registry.publish(SLUG, archive(b"CHANGED = True\n"))
+    preview = client.post(f"/v1/env-files/{SLUG}", json={"paths": ["environment.py"]})
+    assert preview.json()[0]["content"] == "CHANGED = True\n"
+    assert len(downloads) == 2
+    monkeypatch.setattr(env_files, "CACHE_MAX_ENTRIES", 1)
+    registry.publish(SLUG, archive(b"THIRD = 3\n"))
+    client.get(f"/v1/env-files/{SLUG}")
+    cached = [p.name for p in env_files._cache_dir().iterdir()]
+    assert cached == [registry.resolve(SLUG).sha256]
 
 
 def test_internal_seed_is_create_only_and_user_keys_cannot_seed(registry, api):
