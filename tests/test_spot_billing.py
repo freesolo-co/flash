@@ -41,11 +41,11 @@ def test_every_spot_quote_uses_the_top_spot_rate():
     from flash.providers.core.allocator import _cheapest_allocation
     from flash.providers.core.base import Candidate
 
-    assert quote_rate() == 2.06  # the B200 rate, the costliest class
+    assert quote_rate() == 2.66  # the B200 rate, the costliest class
     allocation = _cheapest_allocation(
         [Candidate("spot", "H100", 1.4, 80, 1)], need=47, cost_per_step=None, provider_rank={}
     )
-    assert (allocation.gpu, allocation.hourly_usd) == ("H100", 2.06)
+    assert (allocation.gpu, allocation.hourly_usd) == ("H100", 2.66)
 
 
 @pytest.mark.parametrize(
@@ -150,7 +150,7 @@ def test_custom_session_mixing_classes_is_billed_per_attempt(tmp_path, monkeypat
     assert charged == pytest.approx(
         quote_rate() * 0.5 * (H100_RATE + H200_RATE) / (2 * quote_rate())
     )
-    assert charged == pytest.approx(0.5 * (1.26 + 1.56) / 2)  # $0.705 at the current table
+    assert charged == pytest.approx(0.5 * (1.26 + 2.06) / 2)  # $0.83 at the current table
 
 
 def test_allocation_admits_a_pinned_class_even_when_only_another_is_cheap(monkeypatch):
@@ -192,9 +192,9 @@ def test_submit_records_the_spot_tariff_only_for_spot_runs():
         == tariff()
         == {
             "H100": 1.26,
-            "H200": 1.56,
-            "B200": 2.06,
-            "RTX Pro 6000": 1.10,
+            "H200": 2.06,
+            "B200": 2.66,
+            "RTX Pro 6000": 1.56,
         }
     )
     regular = replace(spot_spec(), gpu=GpuSpec(type="H100", count=1, provider="modal"))
