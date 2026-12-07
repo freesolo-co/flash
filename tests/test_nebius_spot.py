@@ -19,9 +19,9 @@ from flash.providers.nebius.pricing import accepts_price
         ("H100", "1.26", True),  # the cap (the rate) is inclusive
         ("H100", "1.27", False),
         ("H100", "2.10", False),
-        ("H200", "1.55", True),
-        ("H200", "1.56", True),  # the cap (the rate) is inclusive
-        ("H200", "1.57", False),
+        ("H200", "2.05", True),
+        ("H200", "2.06", True),  # the cap (the rate) is inclusive
+        ("H200", "2.07", False),
         ("H200", "3.20", False),  # the former rate no longer admits
         ("L40S", "1.00", False),
         ("H100", "NaN", False),
@@ -99,7 +99,7 @@ def test_spot_estimate_is_offline_and_uses_fixed_cap(monkeypatch):
     config = {"model_id": "Qwen/Qwen3.5-9B", "method": "sft", "steps": 100, "gpu_type": "H100"}
     spot = estimate_cost(RunConfig(**config, provider="spot"))
     modal = estimate_cost(RunConfig(**config, provider="modal"))
-    assert spot.gpu_hourly_usd == 2.06  # quoted at the costliest class an H100 run may take
+    assert spot.gpu_hourly_usd == 2.66  # quoted at the costliest class an H100 run may take
     assert spot.total_usd < modal.total_usd
     assert spot.provider == "spot"
 
@@ -393,10 +393,10 @@ def test_entry_and_running_caps_do_not_change_fixed_customer_rates():
     from flash.providers.nebius.pricing import SPOT_GPUS, hourly_rate
 
     assert list(SPOT_GPUS) == ["H100", "H200", "B200", "RTX Pro 6000"]  # priority order
-    assert [hourly_rate(gpu) for gpu in SPOT_GPUS] == [1.26, 1.56, 2.06, 1.10]
+    assert [hourly_rate(gpu) for gpu in SPOT_GPUS] == [1.26, 2.06, 2.66, 1.56]
     # each class's cap is its rate
     caps = [str(shape.keep_running_usd) for shape in SPOT_GPUS.values()]
-    assert caps == ["1.26", "1.56", "2.06", "1.10"]
+    assert caps == ["1.26", "2.06", "2.66", "1.56"]
     assert not any(hasattr(shape, "entry_below_usd") for shape in SPOT_GPUS.values())
 
 
@@ -425,7 +425,7 @@ def test_rtx_pro_6000_is_one_card_and_names_its_platform_per_region():
 def test_b200_quotes_at_its_rate_and_names_its_platform_per_region():
     from flash.providers.nebius.pricing import SPOT_GPUS, quote_rate
 
-    assert quote_rate() == 2.06  # quotes use the costliest class a run may land on
+    assert quote_rate() == 2.66  # quotes use the costliest class a run may land on
     b200 = SPOT_GPUS["B200"]
     assert b200.platform_in("us-central1") == "gpu-b200-sxm"
     assert b200.platform_in("me-west1") == "gpu-b200-sxm-a"
@@ -565,7 +565,7 @@ def test_spot_quote_prefers_one_card_over_eight_h100s(monkeypatch):
         RunConfig("Qwen/Qwen3.5-9B", "grpo", 10, provider="spot")
     )
     # 85 GB fits one 96 GB RTX Pro 6000 or one H200. Job cost at the fixed rates decides:
-    # $1.10/hr x ~364 s/step beats $1.56/hr x ~300 s/step; the queue may still take an H200.
+    # $1.56/hr x ~364 s/step beats $2.06/hr x ~300 s/step; the queue may still take an H200.
     assert (provider, gpu, count) == ("spot", "RTX Pro 6000", 1)
 
 
@@ -578,7 +578,7 @@ def test_spot_quote_ranks_on_job_cost_not_hourly_rate(monkeypatch):
     monkeypatch.setitem(
         pricing.SPOT_GPUS,
         "RTX Pro 6000",
-        pricing.SpotGpu("gpu-rtx6000", 24, 218, pricing.Decimal("1.50"), counts=(1,)),
+        pricing.SpotGpu("gpu-rtx6000", 24, 218, pricing.Decimal("1.98"), counts=(1,)),
     )
     gpu, _need, count, provider, _hourly = analytical._offline_gpu_shape(
         RunConfig("Qwen/Qwen3.5-9B", "grpo", 10, provider="spot")
@@ -602,9 +602,9 @@ def test_spot_shape_price_is_class_rate_times_cards():
     from flash.providers.nebius.pricing import shape_price
 
     assert shape_price("H100", 1) == Decimal("1.26")
-    assert shape_price("H200", 1) == Decimal("1.56")
+    assert shape_price("H200", 1) == Decimal("2.06")
     assert shape_price("H100", 8) == Decimal("10.08")
-    assert shape_price("H200", 8) == Decimal("12.48")
+    assert shape_price("H200", 8) == Decimal("16.48")
 
 
 def test_spot_quote_refuses_a_run_no_single_card_holds(monkeypatch):

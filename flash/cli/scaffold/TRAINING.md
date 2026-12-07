@@ -426,8 +426,8 @@ spot = false # set true for Nebius Spot; false uses regular training
 ```
 
 Spot only uses Nebius preemptible VMs, with RTX Pro 6000, H100, H200 and B200. Each has one rate
-per GPU-hour, which is what Spot charges: $1.10 for RTX Pro 6000, $1.26 for H100, $1.56 for H200
-and $2.06 for B200. The rate is also the class's price cap: a run starts while Nebius's live Spot
+per GPU-hour, which is what Spot charges: $1.56 for RTX Pro 6000, $1.26 for H100, $2.06 for H200
+and $2.66 for B200. The rate is also the class's price cap: a run starts while Nebius's live Spot
 price is at or below it and keeps running up to it.
 
 - **Which card:** a queued run waits for every class that fits its plan (an H100 run also takes an
