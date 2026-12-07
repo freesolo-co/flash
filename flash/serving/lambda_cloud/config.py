@@ -16,15 +16,15 @@ WORKER_KEEPALIVE_SECONDS = 75
 HEARTBEAT_SECONDS = 30
 # An orphan cannot be reaped before the full startup + request budget expires.
 LEASE_SECONDS = 45 * 60 + 15 * 60 + 300
-# Published by publish-serving-image.yml from dev ab9d569a (run 46812411250); its /app/uv.lock
-# matches the repository lock since the 2026-12-02 python-deps update (#1953: httpx 0.29,
-# uvicorn 0.55, uv, regex, packaging), which the previous pin (a3031fdb, from main 76636c4e)
-# predated. Same pytorch 2.11.0-cuda13.0 base as that pin.
+# Published by publish-serving-image.yml from main e8c06c7b (run 47794645345); its /app/uv.lock
+# matches the repository lock since the 2026-12-05 filelock 4.3.0 bump (c6eb059a), which the
+# previous pin (31fb785f, from dev ab9d569a) predated: every Lambda worker booted after it failed
+# the lock check below. Checked on reserved slot 5 (2026-12-07): the boot lock check passes.
 # Workers verify that lock against their source revision at boot, so re-pin whenever uv.lock
 # changes: take the digest the workflow reports for a commit with the new lock.
 RUNTIME_IMAGE = (
     "ghcr.io/freesolo-co/freesolo-flash-serve@"
-    "sha256:31fb785f48e77a16fed37d788f953c3928e7557f7199d752d0db3412fa7adcab"
+    "sha256:1a07f6f7ea4bd78ca121fae69f9d2c07e072bd8ec630fe3fd41e50f2f842e96f"
 )
 
 
