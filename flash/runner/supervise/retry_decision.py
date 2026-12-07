@@ -362,6 +362,22 @@ def _finish_requeue(
     return _finish(state, plan, observation, attempt)
 
 
+def transition_takeover(state: RetryState, *, attempt: int) -> tuple[RetryState, RetryPlan]:
+    """Settle an attempt whose owning control plane died mid-launch, without spending budget.
+
+    Its replacement is always a new attempt (the dead owner's launch may have reached the provider
+    and published its own terminal marker). A plane rollover is not a failure of the run: a Spot
+    run can sit in the queue across several, so the takeover consumes no retry budget; cancellation
+    and the run deadline bound it. A consumed stall retry stays visible, as for any requeue.
+    """
+    return _finish_requeue(
+        state,
+        RetryPlan(True, "relaunching after a control-plane takeover (resume from last checkpoint)"),
+        FailureObservation("poll_error"),
+        attempt,
+    )
+
+
 def _spot_preemption_plan(state: RetryState, chosen) -> tuple[RetryState, RetryPlan]:
     if chosen is None or chosen.provider != "spot":
         return state, RetryPlan(False, "not retrying")

@@ -196,6 +196,7 @@ def _reserve_attempt_launch(
         failure_class,
         require_retry_authorization_from_raw,
         transition_failure,
+        transition_takeover,
     )
 
     report_status = None
@@ -232,57 +233,58 @@ def _reserve_attempt_launch(
                     return LaunchReservationResult(None, active=True)
                 if current - 1 != existing.attempt:
                     raise RuntimeError("stale launch claim no longer names the newest attempt")
-                require_retry_authorization_from_raw(spec, raw, existing.attempt)
-                claim = AttemptLaunchClaim(
-                    existing.attempt,
-                    uuid.uuid4().hex,
-                )
-            else:
-                if expected_stale_claim is not None:
-                    return LaunchReservationResult(None, active=True)
-                retry_state = RetryState.from_snapshot(spec, snapshot)
-                snapshot = retry_state.to_snapshot()
-                # a replacement over a settled previous attempt (handleless recovery, or attach
-                # reconciliation resuming a captured remote whose teardown it just confirmed) may
-                # find that attempt never reached a decision: the control plane lost it mid-poll.
-                # record that loss as a poll error, bounded by the infrastructure budget, instead
-                # of refusing the authorization and failing a run that can resume from checkpoint.
-                if current and (
-                    recover_handleless
-                    or (
-                        expected_remote is not None
-                        and expected_remote.get("attempt") == current - 1
+                # The dead owner's launch may have reached the provider before its handle was
+                # persisted, and that worker may have trained and published its own terminal
+                # marker. Reusing its attempt number made the replacement read that marker as its
+                # own (an earlier launch floor: "terminal marker is invalid or unverifiable") and
+                # fail the run without a retry. The replacement is always a NEW attempt; the
+                # stale one is settled below as a lost poll, like any other handleless takeover.
+            elif expected_stale_claim is not None:
+                return LaunchReservationResult(None, active=True)
+            retry_state = RetryState.from_snapshot(spec, snapshot)
+            snapshot = retry_state.to_snapshot()
+            # a replacement over a settled previous attempt (handleless recovery, or attach
+            # reconciliation resuming a captured remote whose teardown it just confirmed) may
+            # find that attempt never reached a decision: the control plane lost it mid-poll.
+            # record that loss as a poll error, bounded by the infrastructure budget, instead
+            # of refusing the authorization and failing a run that can resume from checkpoint.
+            if current and (
+                recover_handleless
+                or (expected_remote is not None and expected_remote.get("attempt") == current - 1)
+            ):
+                plan = retry_state.persisted_plan(current - 1)
+                if plan is None and existing is not None:
+                    retry_state, plan = transition_takeover(retry_state, attempt=current - 1)
+                    snapshot = retry_state.to_snapshot()
+                elif plan is None:
+                    retry_state, plan = transition_failure(
+                        retry_state,
+                        FailureObservation("poll_error"),
+                        attempt=current - 1,
                     )
-                ):
-                    plan = retry_state.persisted_plan(current - 1)
-                    if plan is None:
-                        retry_state, plan = transition_failure(
-                            retry_state,
-                            FailureObservation("poll_error"),
-                            attempt=current - 1,
-                        )
-                        snapshot = retry_state.to_snapshot()
-                    if not plan.retry:
-                        # classify by the decision itself: a lost poll is infra, but a terminal
-                        # decision persisted before a restart keeps its own (e.g. job) class.
-                        status.failure_class = failure_class(retry_state.last_decision.failure)
-                        state._save_status_unlocked(status, _retry_state=snapshot)
-                        if recover_handleless:
-                            return LaunchReservationResult(None, retry_plan=plan)
-                        # attach callers fail the run on a raise; a quiet None would strand it.
-                        raise RuntimeError(f"attempt {current - 1} ended: {plan.action}")
-                reservation_raw = {**raw, state._RETRY_STATE_KEY: snapshot}
-                require_retry_authorization_from_raw(spec, reservation_raw, current)
-                if current >= MAX_ATTEMPT_ID:
-                    raise RuntimeError("run attempt identity is exhausted")
+                    snapshot = retry_state.to_snapshot()
+                if not plan.retry:
+                    # classify by the decision itself: a lost poll is infra, but a terminal
+                    # decision persisted before a restart keeps its own (e.g. job) class.
+                    status.failure_class = failure_class(retry_state.last_decision.failure)
+                    state._save_status_unlocked(status, _retry_state=snapshot)
+                    if recover_handleless:
+                        return LaunchReservationResult(None, retry_plan=plan)
+                    # attach callers fail the run on a raise; a quiet None would strand it.
+                    raise RuntimeError(f"attempt {current - 1} ended: {plan.action}")
+            reservation_raw = {**raw, state._RETRY_STATE_KEY: snapshot}
+            require_retry_authorization_from_raw(spec, reservation_raw, current)
+            if current >= MAX_ATTEMPT_ID:
+                raise RuntimeError("run attempt identity is exhausted")
+            if claim_fd is None:
                 claim_fd = claim_lock.try_acquire(run_id)
-                if claim_fd is None:
-                    return LaunchReservationResult(None, active=True)
-                claim = AttemptLaunchClaim(
-                    current,
-                    uuid.uuid4().hex,
-                )
-                current += 1
+            if claim_fd is None:
+                return LaunchReservationResult(None, active=True)
+            claim = AttemptLaunchClaim(
+                current,
+                uuid.uuid4().hex,
+            )
+            current += 1
             _persist_reservation_unlocked(
                 run_id,
                 status,
