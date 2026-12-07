@@ -201,11 +201,22 @@ def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None, cost_of=N
     While it waits, status and log say why, where the run stands among Flash's queued Spot runs,
     and a rough ETA when recent allocations support one.
     """
+    from flash._internal.background import parked
+
+    gpus = (gpu,) if isinstance(gpu, str) else tuple(gpu)
+
+    # Waiting for a GPU can take hours and does no supervision work, so it must not hold one of the
+    # training lane's active slots: runs admitted beyond the lane's bound would otherwise never be
+    # dispatched into this queue at all (no position, no log line) until a run ahead finished.
+    with parked():
+        return _wait_for_price(gpus, run_id, gpu_count, deadline_at, log, cost_of)
+
+
+def _wait_for_price(gpus, run_id, gpu_count, deadline_at, log, cost_of):
     from flash.runner.lifecycle.startup import record_startup_stage
     from flash.runner.lifecycle.status import _update
     from flash.runner.supervise.errors import _RunCancelled
 
-    gpus = (gpu,) if isinstance(gpu, str) else tuple(gpu)
     started = time.time()
 
     while time.time() < deadline_at:

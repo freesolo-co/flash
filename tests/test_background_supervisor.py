@@ -341,3 +341,47 @@ def test_queued_replacement_does_not_reap_a_newly_adopted_worker(monkeypatch):
         runtime, "_confirm_run_clear", lambda _spec: pytest.fail("must not reap an adopted worker")
     )
     assert runtime._resubmit_task(spec) is None
+
+
+def test_parked_task_frees_its_active_slot_for_the_next_admitted_task():
+    # Live incident: Spot-queued runs waited for GPUs holding all 64 active training slots, so 50
+    # more admitted runs were never dispatched -- no queue position, no log, no supervision.
+    from flash._internal.background import parked
+
+    owner = Supervisor({"training": Limits(1, 3)})
+    waiting = threading.Event()
+    gpu_free = threading.Event()
+    second_started = threading.Event()
+    third_started = threading.Event()
+    first_done = threading.Event()
+
+    def queued_run():
+        with parked():
+            waiting.set()
+            assert gpu_free.wait(5)
+        # leaving the queue never blocks, even though the next task now holds the only slot
+        first_done.set()
+        pause(3600)
+
+    def next_run():
+        second_started.set()
+        pause(3600)
+
+    try:
+        assert owner.submit("first", "training", queued_run)
+        assert waiting.wait(1)
+        assert owner.submit("second", "training", next_run)
+        assert second_started.wait(1), "a parked task must not hold its lane's active slot"
+        gpu_free.set()
+        assert first_done.wait(1), "unparking must not wait for a free slot"
+        assert owner.submit("third", "training", third_started.set)
+        assert not third_started.wait(0.2), "an over-subscribed lane must not dispatch more"
+    finally:
+        assert owner.close(1)
+
+
+def test_parked_is_a_no_op_outside_a_supervised_task():
+    from flash._internal.background import parked
+
+    with parked():
+        pass

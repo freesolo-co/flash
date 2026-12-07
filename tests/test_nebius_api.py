@@ -523,6 +523,40 @@ def test_cheapest_class_wins_then_cheapest_region(monkeypatch):
     assert chosen == Offer("H100", 1, 0.99, "eu-north1")
 
 
+def test_a_spot_queue_wait_does_not_hold_a_training_slot(monkeypatch):
+    # A run waiting in the Spot queue does no supervision work; it parks its training-lane slot so
+    # runs admitted beyond the lane's active bound still reach the queue.
+    import threading
+
+    from flash._internal.background import Limits, Supervisor
+
+    owner = Supervisor({"training": Limits(1, 2)})
+    in_queue = threading.Event()
+    other_started = threading.Event()
+    offers = [Offer("H100", 1, 0.99, "eu-north1")]
+    _queue(monkeypatch, offers, {"eu-north1"})
+
+    def affordable(**_kw):
+        in_queue.set()
+        assert other_started.wait(5), "the queued run kept its training slot"
+        return offers
+
+    monkeypatch.setattr(queue, "affordable_offers", affordable)
+    chosen = []
+
+    def queued_run():
+        chosen.append(queue.wait_for_price("H100", "run", deadline_at=time.time() + 100))
+
+    try:
+        assert owner.submit("queued", "training", queued_run)
+        assert in_queue.wait(1)
+        assert owner.submit("other", "training", other_started.set)
+        assert other_started.wait(5)
+    finally:
+        assert owner.close(5)
+    assert chosen == [offers[0]]
+
+
 def test_a_full_region_is_skipped_for_one_with_a_free_slot(monkeypatch):
     offers = [Offer("H100", 1, 0.99, "eu-north1"), Offer("H200", 1, 1.50, "us-central1")]
     _queue(monkeypatch, offers, {"us-central1"})
