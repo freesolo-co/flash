@@ -14,11 +14,14 @@ Each runs `python -m flash.serving.vm.server`: the serving router (`build_servin
 - the Lambda fleet (launch, heartbeat, reap, reconcile) and its lease ledger, in SQLite;
 - shared capacity between Lambda workers and the Modal `*_ModalGPU` engines;
 - provider choice per request (Lambda when active and ready, else the Modal GPU engine);
-- in main, the DeepSeek pool floor controller (former Modal `scale_pool` cron).
+- in main, the DeepSeek pool floor controller (former Modal `scale_pool` cron);
+- in main, the reserved 9B Base H100s when `FLASH_VM_RESERVED_H100` is `acquire` or `serve`
+  ([docs/reserved-h100-serving.md](../../docs/reserved-h100-serving.md)).
 
 Modal hosts only the on-demand GPU engines. Env files (mode 600, root) carry the router
 credentials, `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET`, `LAMBDA_API_KEY` and the switches
-`FLASH_VM_LAMBDA_CONTROL` and `FLASH_VM_DEEPSEEK_SCALER` (see `flash/serving/vm/server.py`).
+`FLASH_VM_LAMBDA_CONTROL`, `FLASH_VM_DEEPSEEK_SCALER` and `FLASH_VM_RESERVED_H100` (see
+`flash/serving/vm/server.py`).
 Dev refuses to start with production backend or Supabase wiring.
 
 ## Deploys
