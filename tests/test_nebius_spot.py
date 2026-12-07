@@ -227,6 +227,64 @@ def test_orphan_sweep_compares_original_run_ids(monkeypatch, run_id, callbacks):
     assert result == deleted == ["terminal"]
 
 
+def test_orphan_sweep_deletes_preempted_vms_of_active_runs(monkeypatch):
+    owner = {"flash-owner": "flash-training"}
+
+    def vm(name, run, state, *, labels=owner, preemptible=True, reconciling=None):
+        return {
+            "metadata": {
+                "id": f"computeinstance-{name}",
+                "labels": {**labels, "flash-run": run},
+                "created_at": "2026-12-07T00:00:00Z",
+            },
+            "spec": {"preemptible": {"on_preemption": "STOP"}} if preemptible else {},
+            "status": {"state": state, "reconciling": reconciling},
+        }
+
+    instances = [
+        vm("preempted", "active", "STOPPED"),  # a requeued run's preempted VM
+        vm("running", "active", "RUNNING"),
+        vm("starting", "active", "STARTING"),
+        vm("creating", "active", "STOPPED", reconciling=True),  # just created, not preempted
+        vm("foreign", "active", "STOPPED", labels={"owner": "someone"}),
+        vm("ondemand", "active", "STOPPED", preemptible=False),
+        vm("finished", "terminal", "STOPPED"),  # a finished run's VM: the normal sweep owns it
+    ]
+    monkeypatch.setattr(api, "list_instances", lambda: instances)
+    monkeypatch.setattr(api, "_delete_requested", {})
+    terminated, requested = [], []
+    monkeypatch.setattr(api, "terminate", terminated.append)
+    monkeypatch.setattr(api, "call", lambda *args, **kw: requested.append(args[4]) or {})
+    result = get_provider("spot").sweep_orphans({"active"}, {"active", "terminal"})
+    assert terminated == ["computeinstance-finished"]
+    assert requested == ["computeinstance-preempted"]
+    assert result == ["computeinstance-finished", "computeinstance-preempted"]
+
+
+def test_orphan_sweep_survives_a_failed_preempted_vm_delete(monkeypatch):
+    item = {
+        "metadata": {
+            "id": "computeinstance-preempted",
+            "labels": {"flash-owner": "flash-training", "flash-run": "active"},
+        },
+        "spec": {"preemptible": {}},
+        "status": {"state": "STOPPED"},
+    }
+    monkeypatch.setattr(api, "list_instances", lambda: [item])
+    monkeypatch.setattr(api, "_delete_requested", {})
+
+    def refuse(*args, **kwargs):
+        raise api.NebiusApiError(code="FailedPrecondition")
+
+    monkeypatch.setattr(api, "call", refuse)
+    assert get_provider("spot").sweep_orphans({"active"}, {"active"}) == []
+    accepted = []
+    monkeypatch.setattr(api, "call", lambda *args, **kw: accepted.append(args[4]) or {})
+    assert get_provider("spot").sweep_orphans({"active"}, {"active"}) == [
+        "computeinstance-preempted"
+    ]
+
+
 def test_capsule_rejects_public_container_before_using_worker_sas(monkeypatch):
     from contextlib import contextmanager
 
@@ -304,6 +362,51 @@ def test_stopped_spot_worker_requeues_until_price_recovers(monkeypatch):
     queue.wait_for_price("H100", spec.run_id, deadline_at=500, log=io.StringIO())
     assert now[0] == queued_at + 120
     assert states == ["queued", "queued", "provisioning"]
+
+
+def test_poll_deletes_the_preempted_vm_as_soon_as_it_stops(monkeypatch):
+    from flash.core.spec import GpuSpec, JobSpec, TrainSpec
+    from flash.providers.nebius import jobs
+    from flash.providers.nebius.handles import SpotJobHandle
+
+    now = [100.0]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    monkeypatch.setattr(time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
+    spec = JobSpec(
+        run_id="flash-test",
+        gpu=GpuSpec(provider="spot", max_retries=0),
+        train=TrainSpec(hf_repo="org/artifacts"),
+    )
+    handle = SpotJobHandle(
+        instance_id="computeinstance-test",
+        gpu="H100",
+        hourly_usd=1,
+        attempt=0,
+        started_ts=90,
+        name="flash-test-a0",
+        run_id=spec.run_id,
+        hf_repo=spec.train.hf_repo,
+        phase=spec.phase,
+        scope="test",
+    )
+    vm = {
+        "metadata": {
+            "id": "computeinstance-test",
+            "labels": {"flash-owner": "flash-training", "flash-run": spec.run_id},
+        },
+        "spec": {"preemptible": {"on_preemption": "STOP"}},
+        "status": {"state": "STOPPED"},
+    }
+    deletes = []
+    monkeypatch.setattr(jobs, "require_scope", lambda handle: None)
+    monkeypatch.setattr(jobs, "make_artifact_text_reader", lambda *a, **kw: lambda **kw: None)
+    monkeypatch.setattr(jobs, "heartbeat_reader_for", lambda *a, **kw: None)
+    monkeypatch.setattr(api, "_delete_requested", {})
+    monkeypatch.setattr(api, "_instance", lambda instance_id, **kw: vm)
+    monkeypatch.setattr(api, "call", lambda *args, **kw: deletes.append(args) or {})
+    result = jobs.poll(handle, spec, log=io.StringIO(), deadline_at=500)
+    assert result.failure == "job_preempted"
+    assert deletes == [("compute", "instance", "delete", "--id", "computeinstance-test")]
 
 
 @pytest.mark.parametrize(

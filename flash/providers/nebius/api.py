@@ -6,6 +6,7 @@ import ipaddress
 import json
 import re
 import time
+from datetime import datetime
 from decimal import Decimal
 
 from flash.providers.core.base import CapacityUnavailableError, UnreconciledCreateError
@@ -121,11 +122,106 @@ def _state(item):
     return state
 
 
-def get_instance(instance_id, *, deadline_at=None):
+# A settled STOPPED VM at least this old was stopped (preempted or shut down), never just created:
+# a fresh VM reads STOPPED only while Nebius is still reconciling it (see _state).
+STOPPED_DELETE_MIN_AGE_S = 60.0
+# One delete request's CLI budget; the request is not confirmed, a later pass re-checks.
+DELETE_REQUEST_TIMEOUT_S = 30
+# How long this process waits before requesting the same VM's deletion again.
+DELETE_REQUEST_TTL_S = 60.0
+_delete_requested = {}  # instance id -> when its deletion was last requested
+
+
+def _created_at(item):
+    raw = (item.get("metadata") or {}).get("created_at")
+    if not isinstance(raw, str):
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def stopped_preemptible(item, *, min_age_s=STOPPED_DELETE_MIN_AGE_S, now=None):
+    """True for a Flash-owned preemptible VM that settled in STOPPED.
+
+    Nebius stops a preempted VM (on_preemption STOP) and keeps charging it to the region's
+    preemptible-VM quota until it is deleted (2026-12-07: stopped VMs held slots while 45 runs
+    queued). Flash never restarts a stopped VM (every poll and reconcile treats it as dead), so it
+    only holds a slot. A VM younger than ``min_age_s`` is left to its own create's reconciliation.
+    """
+    if not _owned(item) or (item.get("spec") or {}).get("preemptible") is None:
+        return False
+    if _state(item) != "STOPPED":
+        return False
+    created = _created_at(item)
+    return created is None or (time.time() if now is None else now) - created >= min_age_s
+
+
+def request_delete(item, *, deadline_at=None):
+    """Ask Nebius to delete one Flash-owned VM without waiting; True once deletion is requested.
+
+    Idempotent and never fatal: a failed or timed-out request returns False and is retried by the
+    next pass (the attempt's cleanup, the queue's slot check or the orphan sweep). A VM already
+    deleting, or requested within ``DELETE_REQUEST_TTL_S``, is not requested again.
+    """
+    if not _owned(item):
+        return False
+    instance_id = (item.get("metadata") or {}).get("id")
+    if not isinstance(instance_id, str) or not _INSTANCE_ID.fullmatch(instance_id):
+        return False
+    if str((item.get("status") or {}).get("state", "")).upper() == "DELETING":
+        return True
+    now = time.time()
+    if now - _delete_requested.get(instance_id, float("-inf")) < DELETE_REQUEST_TTL_S:
+        return True
+    for stale in [key for key, at in _delete_requested.items() if now - at >= DELETE_REQUEST_TTL_S]:
+        _delete_requested.pop(stale, None)
+    _delete_requested[instance_id] = now
+    try:
+        call(
+            "compute",
+            "instance",
+            "delete",
+            "--id",
+            instance_id,
+            deadline_at=deadline_at,
+            timeout_s=DELETE_REQUEST_TIMEOUT_S,
+            profile=item.get(PROFILE_KEY, ""),
+        )
+    except (NebiusApiError, TimeoutError):
+        _delete_requested.pop(instance_id, None)
+        return False
+    return True
+
+
+def delete_stopped(rows, *, deadline_at=None):
+    """Request deletion of every Flash-owned preemptible VM in ``rows`` that settled in STOPPED.
+
+    Returns the ids whose deletion was requested. Starting, running, still-reconciling and
+    non-Flash VMs are never touched.
+    """
+    return [
+        item["metadata"]["id"]
+        for item in rows
+        if stopped_preemptible(item) and request_delete(item, deadline_at=deadline_at)
+    ]
+
+
+def get_instance(instance_id, *, deadline_at=None, delete_if_stopped=False):
+    """The VM's normalized status, or None once it is gone.
+
+    ``delete_if_stopped``: a VM that settled in STOPPED or ERROR is dead to the poll, which fails
+    the attempt over at once, so request its deletion now instead of after the terminal reread,
+    the retry decision and the next attempt's cleanup: a preempted Spot VM holds a
+    preemptible-VM quota slot until it is deleted.
+    """
     item = _instance(instance_id, deadline_at=deadline_at)
     if item is None:
         return None
     state = _state(item)
+    if delete_if_stopped and state in {"STOPPED", "ERROR"}:
+        request_delete(item, deadline_at=deadline_at)
     if state == "RUNNING":
         status = "running"
     elif state in {"STOPPED", "DELETING"}:
