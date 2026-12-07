@@ -351,6 +351,11 @@ def _enqueue_resubmit(spec) -> bool:
         source_snapshot_from_status(status, required=True)
     except Exception as exc:
         _fail_blocked_recovery(spec, str(exc), expected_remote=None)
+        # Never resubmitted, so its resubmit task's reap will not run: reap a phantom here.
+        with contextlib.suppress(Exception):
+            from flash.runner.supervise.recovery import _gc_run_sandboxes
+
+            _gc_run_sandboxes(spec)
         return False
     try:
         current_supervisor().submit(("run", spec.run_id), "training", partial(_resubmit_task, spec))
@@ -361,6 +366,7 @@ def _enqueue_resubmit(spec) -> bool:
 
 def _resubmit_task(spec) -> Retry | None:
     from flash.runner.lifecycle.deadlines import _remaining_run_wall_seconds
+    from flash.runner.supervise.recovery import _gc_run_sandboxes
 
     checkpoint()
     status = get_status(spec.run_id)
@@ -370,6 +376,11 @@ def _resubmit_task(spec) -> Retry | None:
         or status.cleanup_confirmed_remote is not None
     ):
         return None
+    # Reap a half-rented instance from a crashed pre-handle attempt before the fresh allocation.
+    # It runs here, in this run's own task, so one slow provider listing delays only this run.
+    with contextlib.suppress(Exception):
+        _gc_run_sandboxes(spec)
+    checkpoint()
     delay = min(_DEFERRED_RECOVERY_RETRY_S, max(1.0, _remaining_run_wall_seconds(spec.run_id)))
     if status.state != "queued" and not _confirm_run_clear(spec):
         if not _recovery_wall_deadline_is_open(spec) and _fail_blocked_recovery(
@@ -798,15 +809,20 @@ def _classify_recoverable_runs(
                         exc_info=True,
                     )
                 continue
-            # reap run-scoped resources from the parseable public spec before touching the private
-            # warm-start snapshot. source drift or snapshot tampering must not strand an endpoint.
-            with contextlib.suppress(Exception):
-                _gc_run_sandboxes(spec)
+            # The per-run provider reap happens in the run's own resubmit task, right before its fresh
+            # launch: it lists every project of every provider account (~10 s a run on Spot), so
+            # doing it here, serially for every handle-less run, kept the whole backlog (and the
+            # periodic scan, dispatched only after this pass) unsupervised for tens of minutes after
+            # each lease handover.
             try:
                 spec = reallocation_spec_from_status(status, verify_source=True)
                 # refresh the warm-start marker so recovery keeps an aged source protected.
                 _mark_warmstart_source(spec, spec.run_id)
             except Exception as exc:
+                # This run is never resubmitted, so reap here from the parseable public spec:
+                # source drift or snapshot tampering must not strand an endpoint.
+                with contextlib.suppress(Exception):
+                    _gc_run_sandboxes(spec)
                 _log.warning(
                     "marking run %s failed: persisted recovery inputs could not be restored",
                     status.run_id,
@@ -843,7 +859,12 @@ def _resubmit_recovered_runs(resubmit: list[tuple[JobSpec, str]]) -> None:
                     applied = _fail_blocked_recovery(spec, reason)
                 except Exception:
                     applied = False
-            if not applied:
+            if applied:
+                with contextlib.suppress(Exception):
+                    from flash.runner.supervise.recovery import _gc_run_sandboxes
+
+                    _gc_run_sandboxes(spec)
+            else:
                 try:
                     current = get_status(spec.run_id)
                 except Exception:
