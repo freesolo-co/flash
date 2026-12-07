@@ -340,6 +340,27 @@ def pricing_policy(gpu, project, *, region, deadline_at, profile="", max_price=N
         raise NebiusApiError("Nebius Spot pricing policy could not be created") from None
 
 
+def _bid_policy(gpu, config, offer, *, deadline_at):
+    """The pricing policy at today's market bid (``market.bid_usd``) for a VM from ``offer``."""
+    from flash.providers.nebius.market import bid_usd
+
+    try:
+        return pricing_policy(
+            gpu,
+            config.project_id,
+            region=config.nebius_region,
+            deadline_at=deadline_at,
+            profile=config.profile,
+            max_price=bid_usd(gpu, config.nebius_region, offer.hourly_usd),
+        )
+    except (NebiusApiError, TimeoutError):
+        # nothing was created yet: wait in the queue rather than fail the run.
+        raise CapacityUnavailableError(
+            "Nebius Spot pricing policy unavailable; requeuing",
+            cause="pricing policy unavailable",
+        ) from None
+
+
 def _cancel_earlier_attempts(run_id, attempt, *, deadline_at):
     """Delete this run's VMs from earlier attempts before creating a new one.
 
@@ -621,23 +642,7 @@ def create(
                 "Could not confirm earlier Nebius attempts are deleted; requeuing",
                 cause="earlier attempt cleanup unavailable",
             ) from None
-    try:
-        from flash.providers.nebius.market import bid_usd
-
-        policy_id = pricing_policy(
-            gpu,
-            config.project_id,
-            region=config.nebius_region,
-            deadline_at=deadline_at,
-            profile=config.profile,
-            max_price=bid_usd(gpu, config.nebius_region, offer.hourly_usd),
-        )
-    except (NebiusApiError, TimeoutError):
-        # nothing was created yet: wait in the queue rather than fail the run.
-        raise CapacityUnavailableError(
-            "Nebius Spot pricing policy unavailable; requeuing",
-            cause="pricing policy unavailable",
-        ) from None
+    policy_id = _bid_policy(gpu, config, offer, deadline_at=deadline_at)
     filesystem_id = _weight_cache_filesystem(config, weight_cache)
     body = _instance_body(
         name=name,
