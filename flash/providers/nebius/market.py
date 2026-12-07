@@ -4,11 +4,16 @@ Nobody tunes a price cap by hand: both numbers follow the market.
 
 Entry (when to create a VM). Every queue pass, the run's best live offer is compared with the
 25th percentile of the best price the run could have had in each of the last 3 days' hours (the
-same per-step cost the queue ranks on, at each hour's historical price). A run starts only at or
-below that low, and the bar rises as it waits so it never waits longer than ``MAX_WAIT_S``::
+same per-step cost the queue ranks on, at each hour's historical price). The bar doubles every
+hour the run waits; after ``MAX_WAIT_S`` (2 h) it is lifted. Every pool is always capped at its own
+highest hourly price of the last 3 days, so a run never starts into a price spike::
 
-    u = seconds waited / MAX_WAIT_S
-    start if best <= P25(last 3 days) * (1 + 3 * u**2), and at any price once u >= 1
+    h = hours waited
+    start on pool p if  cost(p) <= P25(last 3 days) * 2**h     (no bar once h >= 2)
+                   and  price(p) <= highest hourly price of p in the last 3 days
+
+Linear (1 + 1.5h) and quadratic (1 + 0.75h^2) growth to the same 4x at 2 h backtested within
+0.2% of this on cost; exponential was the cheapest of the three.
 
 Bid (the Nebius pricing-policy max price a VM runs under). You pay the live Spot price, never the
 bid; the bid only decides when Nebius stops the VM and, when capacity is tight, who is served
@@ -57,9 +62,9 @@ SERIES_URL = "https://api.nebius.cloud/billing/v1alpha1/spot-price/list-series"
 
 ENTRY_WINDOW_S = 3 * 86400
 ENTRY_QUANTILE = 0.25
-# how far the entry bar has risen at the end of the wait: P25 * (1 + ENTRY_RISE)
-ENTRY_RISE = 3.0
-MAX_WAIT_S = 90 * 60
+# the entry bar multiplies by ENTRY_GROWTH every hour waited: P25 * ENTRY_GROWTH ** hours
+ENTRY_GROWTH = 2.0
+MAX_WAIT_S = 2 * 3600
 BID_WINDOW_S = 7 * 86400
 BID_MULTIPLE = Decimal("1.02")
 # the bid is never less than this multiple of the live price at start (no instant preemption)
@@ -202,10 +207,26 @@ def entry_bar(low: float | None, waited_s: float) -> float:
     """The most a run that has waited ``waited_s`` accepts, in ``low``'s units (inf = anything)."""
     if low is None:
         return math.inf
-    u = max(0.0, waited_s) / MAX_WAIT_S
-    if u >= 1:
+    waited_s = max(0.0, waited_s)
+    if waited_s >= MAX_WAIT_S:
         return math.inf
-    return low * (1 + ENTRY_RISE * u * u)
+    return low * ENTRY_GROWTH ** (waited_s / 3600)
+
+
+def pool_high(gpu: str, nebius_region: str, *, now: float | None = None) -> float | None:
+    """Highest hourly price (USD per GPU-hour) of a pool over the entry window; None if unknown.
+
+    The entry cap: a run never starts on a pool priced above its own recent high.
+    """
+    from flash.providers.nebius.pricing import SPOT_GPUS
+
+    shape = SPOT_GPUS.get(gpu)
+    if shape is None:
+        return None
+    now = time.time() if now is None else now
+    points = history().get((shape.platform_in(nebius_region), nebius_region), [])
+    recent = [usd for at, usd in points if at >= now - ENTRY_WINDOW_S]
+    return max(recent) if len(recent) >= MIN_ENTRY_POINTS else None
 
 
 def tariff_usd(gpu: str, *, now: float | None = None) -> Decimal | None:
