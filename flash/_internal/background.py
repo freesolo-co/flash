@@ -53,6 +53,11 @@ class _Task:
     due: float
     stop: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
+    # Nesting depth of ``parked()``: a parked task only waits, so it does not use its lane's slot.
+    parked: int = 0
+
+
+_running: contextvars.ContextVar[_Task | None] = contextvars.ContextVar("task", default=None)
 
 
 def current_supervisor() -> Supervisor:
@@ -75,6 +80,29 @@ def pause(seconds: float) -> None:
         time.sleep(seconds)
     elif stop.wait(seconds):
         raise TaskStopped
+
+
+@contextlib.contextmanager
+def parked() -> Iterator[None]:
+    """Release the calling task's lane slot while it only waits on something external.
+
+    A run waiting in a provider queue can wait for hours. Holding its slot meanwhile let a full
+    lane of waiting runs keep every later admitted run from being dispatched at all: no queue
+    position, no log line, no supervision. A parked task stays owned and outstanding; it only stops
+    counting toward ``Limits.active``. Leaving never blocks, because the caller has just won the
+    resource it waited for: the lane may briefly run over its active bound and the dispatcher
+    starts nothing new until it is back under it. A no-op outside a supervised task.
+    """
+    owner = _current.get()
+    task = _running.get()
+    if owner is None or task is None:
+        yield
+        return
+    owner._park(task, 1)
+    try:
+        yield
+    finally:
+        owner._park(task, -1)
 
 
 class Supervisor:
@@ -195,12 +223,17 @@ class Supervisor:
                 self._condition.wait(remaining)
             return True
 
+    def _park(self, task: _Task, delta: int) -> None:
+        with self._condition:
+            task.parked += delta
+            self._condition.notify_all()
+
     def _dispatch(self) -> None:
         with self._condition:
             while self._accepting:
                 active = dict.fromkeys(self._limits, 0)
                 for task in self._tasks.values():
-                    if task.thread is not None:
+                    if task.thread is not None and not task.parked:
                         active[task.lane] += 1
                 wait: float | None = None
                 for key, task in list(self._tasks.items()):
@@ -232,6 +265,7 @@ class Supervisor:
     def _run(self, key: Hashable, task: _Task) -> None:
         result = None
         token = _stop.set(task.stop)
+        running = _running.set(task)
         try:
             with self.bind():
                 checkpoint()
@@ -242,8 +276,10 @@ class Supervisor:
         except Exception:
             _log.exception("background task %r failed", key)
         finally:
+            _running.reset(running)
             _stop.reset(token)
             with self._condition:
+                task.parked = 0
                 if isinstance(result, Retry) and self._accepting and not task.stop.is_set():
                     task.due = self._clock() + max(0.0, result.delay)
                     task.thread = None
