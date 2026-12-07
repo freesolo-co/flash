@@ -5908,6 +5908,11 @@ def test_recover_runs_fails_descriptorless_no_handle_run(monkeypatch, tmp_path):
 
     server_runtime.recover_runs()
 
+    # A run that may have reached a provider is confirmed clear in its own reconciliation task.
+    deadline = time.monotonic() + 10
+    while runner_status.get_status("nohandle-1").state != "failed":
+        assert time.monotonic() < deadline, "recovery task never settled the run"
+        time.sleep(0.01)
     assert gced == ["nohandle-1"]
     assert reaped == ["nohandle-1"]
     assert resubmitted == []
@@ -6022,6 +6027,8 @@ def test_recover_runs_blocks_expired_handleless_resubmit(monkeypatch, tmp_path):
 def test_recover_runs_defers_resubmit_when_instance_not_confirmed_reaped(monkeypatch, tmp_path):
     # an unconfirmed Vast delete may leave a live phantom. recovery must defer while
     # ``run_instances_remaining`` reports it, or a second worker can write the same Azure artifacts.
+    import threading
+
     import flash.server.platform.db as db_mod
 
     monkeypatch.setattr(runner_state, "RUNS_DIR", str(tmp_path / "runs"))
@@ -6065,12 +6072,20 @@ def test_recover_runs_defers_resubmit_when_instance_not_confirmed_reaped(monkeyp
     from flash.providers.core import registry as providers_mod
 
     monkeypatch.setattr(providers_mod, "configured_providers", lambda: [_FakeVast()])
-    # Disable the background retry budget so the defer is a clean no-op for this assertion (no lingering
-    # daemon thread polling a torn-down tmp db); the reschedule behavior has its own test below.
-    monkeypatch.setattr(rt, "_reconcile_handleless_run", lambda _spec: None)
+    # One reconciliation pass, then stop, so no daemon thread keeps polling a torn-down tmp db; the
+    # reschedule behavior has its own test below.
+    passes = threading.Event()
+    reconcile = rt._reconcile_handleless_run
+
+    def reconcile_once(recovered_spec):
+        reconcile(recovered_spec)
+        passes.set()
+
+    monkeypatch.setattr(rt, "_reconcile_handleless_run", reconcile_once)
 
     server_runtime.recover_runs()
 
+    assert passes.wait(timeout=10), "the run's reconciliation task must run"
     assert reaped == ["phantom-1"], "must still attempt the force-reap"
     assert resubmitted == [], "must NOT resubmit while an instance for the run may still be live"
     assert runner_status.get_status("phantom-1").state != "failed", (
@@ -6193,6 +6208,91 @@ def test_recover_runs_resubmits_queued_run_despite_unconfigurable_vast(monkeypat
         "a never-provisioned queued run resubmits despite unconfigurable Vast"
     )
     assert runner_status.get_status("queued-1").state != "failed"
+
+
+def test_recover_runs_does_not_serialize_provider_reaps_before_any_resubmit(monkeypatch, tmp_path):
+    # Live incident: the per-run provider reap lists every project of every Spot account (~10 s a
+    # run) and a provisioning run's teardown confirmation lists them again. Done serially inside
+    # recovery, 111 handle-less runs left the whole backlog unsupervised for ~25 min after each lease
+    # handover, and back-to-back rollovers restarted that pass before it reached the resubmits. Both
+    # now run in each run's own task, still before that run's fresh launch, so recovery returns
+    # without waiting on any of them.
+    import threading
+
+    import flash.server.platform.db as db_mod
+
+    monkeypatch.setattr(runner_state, "RUNS_DIR", str(tmp_path / "runs"))
+    monkeypatch.setattr(runner_state, "RESULTS_DIR", str(tmp_path / "results"))
+    monkeypatch.setattr(db_mod, "DB_PATH", str(tmp_path / "s.db"))
+    import flash.server.asgi.app as app_mod
+
+    importlib.reload(app_mod)
+
+    run_ids = ["provisioning-slow-1", "queued-slow-1", "queued-slow-2"]
+    for run_id in run_ids:
+        runner_state._save_status(
+            runner_state.RunStatus(
+                run_id=run_id,
+                state=run_id.split("-")[0],
+                spec={
+                    "model": "Qwen/Qwen3.5-9B",
+                    "project": "11111111-1111-4111-8111-111111111111",
+                    "algorithm": "grpo",
+                    "train": {"epochs": 1, "max_examples": 1},
+                    "gpu": {},
+                    "run_id": run_id,
+                },
+                remote=None,
+                source_snapshot=_SOURCE_SNAPSHOT,
+            )
+        )
+    monkeypatch.setattr(app_mod.db, "all_runs", lambda: [{"run_id": r} for r in run_ids])
+
+    provider_listing = threading.Event()
+    events: list[tuple[str, str]] = []
+    lock = threading.Lock()
+
+    def slow_reap(spec):
+        assert provider_listing.wait(timeout=10)
+        with lock:
+            events.append(("reap", spec.run_id))
+
+    monkeypatch.setattr(runner_recovery, "_gc_run_sandboxes", slow_reap)
+    import flash.server.platform.runtime as rt
+
+    def slow_teardown_confirmation(spec):
+        # a run that may have reached a provider is confirmed clear (one more full listing) first.
+        assert provider_listing.wait(timeout=10)
+        return True
+
+    monkeypatch.setattr(rt, "_confirm_run_clear", slow_teardown_confirmation)
+    launched = threading.Semaphore(0)
+
+    def fake_run_job(s, **_kwargs):
+        with lock:
+            events.append(("launch", s.run_id))
+        launched.release()
+
+    monkeypatch.setattr(runner_lifecycle, "_run_job", fake_run_job)
+    from flash.providers.core import registry as providers_mod
+
+    monkeypatch.setattr(providers_mod, "configured_providers", list)
+
+    import contextvars
+
+    # The lease holder runs recovery off the event loop, bound to the application's supervisor.
+    context = contextvars.copy_context()
+    scan = threading.Thread(target=context.run, args=(server_runtime.recover_runs,), daemon=True)
+    scan.start()
+    scan.join(timeout=5)
+    assert not scan.is_alive(), "recovery must not wait on per-run provider reaps"
+    assert events == []
+
+    provider_listing.set()
+    for _ in run_ids:
+        assert launched.acquire(timeout=10), "every recovered run must be resubmitted"
+    for run_id in run_ids:
+        assert events.index(("reap", run_id)) < events.index(("launch", run_id))
 
 
 def test_recover_runs_resubmits_when_no_capability_provider_recorded(monkeypatch, tmp_path):
