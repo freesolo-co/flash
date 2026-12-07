@@ -82,10 +82,11 @@ def test_entry_low_needs_enough_history(monkeypatch):
     assert market.entry_low([("H100", "eu-north1")], lambda g, u: u, now=NOW) is None
 
 
-def test_entry_bar_rises_quadratically_and_opens_after_one_hour():
+def test_entry_bar_rises_quadratically_and_opens_after_ninety_minutes():
     assert market.entry_bar(1.0, 0) == 1.0
-    assert market.entry_bar(1.0, HOUR / 2) == pytest.approx(1.75)
-    assert market.entry_bar(1.0, HOUR) == math.inf
+    assert market.entry_bar(1.0, 45 * 60) == pytest.approx(1.75)
+    assert market.entry_bar(1.0, 89 * 60) < math.inf
+    assert market.entry_bar(1.0, 90 * 60) == math.inf
     assert market.entry_bar(None, 0) == math.inf
 
 
@@ -105,11 +106,11 @@ def test_queue_waits_above_the_low_and_starts_at_it(monkeypatch, one_region):
     kept, why = queue._entry_check(dear, ("H200",), 1, None, 0)
     assert kept == []
     assert "100% above its 3-day low" in why
-    assert "60 more min" in why
+    assert "90 more min" in why
     cheap = [Offer("H200", 1, 0.8, "eu-north1")]
     assert queue._entry_check(cheap, ("H200",), 1, None, 0) == (cheap, None)
     # after the max wait any price is taken
-    assert queue._entry_check(dear, ("H200",), 1, None, HOUR) == (dear, None)
+    assert queue._entry_check(dear, ("H200",), 1, None, 1.5 * HOUR) == (dear, None)
 
 
 def test_queue_compares_cost_per_step_so_a_faster_card_can_be_at_its_low(monkeypatch, one_region):

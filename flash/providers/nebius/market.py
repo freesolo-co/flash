@@ -26,8 +26,8 @@ rounded up to $0.05 so VMs share a bounded set of immutable pricing policies.
 
 The constants were chosen by backtesting 30 days of Nebius prices with simulated concurrent
 queues (2-6 runs/hour, 8-24 VM slots per region): against the fixed per-class cap this cost
-about 6-14% less per unit of work and every run got a GPU. A 1 h max wait costs ~1% more than
-4 h but finishes runs ~0.5 h sooner; a 2% bid margin stopped about one run in 80-140 for price
+about 6-14% less per unit of work and every run got a GPU. A 1.5 h max wait sits between 1 h and
+4 h on cost (within ~1%) and bounds how long a run waits for price; a 2% bid margin stopped about one run in 80-140 for price
 (a new 7-day high) at the same cost as a 50% margin.
 
 The customer rate (``pricing.SpotGpu.hourly_usd``) stays fixed and is unrelated to both numbers.
@@ -49,7 +49,7 @@ ENTRY_WINDOW_S = 3 * 86400
 ENTRY_QUANTILE = 0.25
 # how far the entry bar has risen at the end of the wait: P25 * (1 + ENTRY_RISE)
 ENTRY_RISE = 3.0
-MAX_WAIT_S = 3600
+MAX_WAIT_S = 90 * 60
 BID_WINDOW_S = 7 * 86400
 BID_MULTIPLE = Decimal("1.02")
 # the bid is never less than this multiple of the live price at start (no instant preemption)
