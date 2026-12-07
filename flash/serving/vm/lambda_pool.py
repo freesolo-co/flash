@@ -48,6 +48,10 @@ class Replica:
         self.retiring = False
         self.was_ready = False  # became ready once: no longer "booting" even while unhealthy
         self.unhealthy_since = None
+        # Reserved H100 slot (vm/reserved.py): pinned, never launched, leased or released here.
+        self.reserved_slot = None
+        self.instance_id = self.ip = None
+        self.quarantined = False  # reserved watchdog verdict; routing avoids, fails open
 
     def routable(self):
         return self.ready and not self.retiring
@@ -69,6 +73,73 @@ class LambdaPool:
         self.waiters = 0
         self._changed = asyncio.Condition()
         self.capacity = sequence_capacity(model)
+        self.router = None  # reserved.Router once reserved replicas are synced in
+
+    # ---- reserved H100 slots (vm/reserved.py) -------------------------------------------------
+    def _reserved(self):
+        return [r for r in self.replicas.values() if r.reserved_slot is not None and r.routable()]
+
+    @property
+    def exclusive(self):
+        """Served only by its reserved slots: no on-demand launches, no Modal fallback."""
+        return bool(self._reserved())
+
+    async def sync_reserved(self, serving, transport_factory):
+        """Make the pool's reserved replicas match ``serving`` (qualified records by slot)."""
+        from . import reserved
+
+        if self.router is None:
+            self.router = reserved.Router()
+        for slot, record in serving.items():
+            replica = self.replicas.get(reserved.owner(slot))
+            if replica is not None and (
+                replica.retiring
+                or (replica.instance_id, replica.ip) != (record["instance_id"], record["ip"])
+            ):
+                self._drop_reserved(replica)
+                replica = None
+            if replica is None:
+                replica = Replica(reserved.owner(slot), self.model, record["revision"], None)
+                replica.reserved_slot, replica.tls = slot, record["tls"]
+                replica.instance_id, replica.ip = record["instance_id"], record["ip"]
+                replica.transport = transport_factory(record["ip"], record["tls"])
+                replica.ready = replica.was_ready = replica.launched = True
+                self.replicas[replica.owner] = replica
+                logger.info("Reserved H100 slot %s routed (%s)", slot, record["instance_id"])
+            health = reserved.SlotState.load(record.get("health"))
+            replica.quarantined = not health.healthy
+        for replica in list(self.replicas.values()):
+            if replica.reserved_slot is not None and replica.reserved_slot not in serving:
+                self._drop_reserved(replica)
+        await self._notify()
+
+    def _drop_reserved(self, replica):
+        """Stop routing to a reserved replica; its transport closes once its requests finish."""
+        replica.retiring = True
+        self.replicas.pop(replica.owner, None)
+        logger.info("Reserved H100 slot %s unrouted", replica.reserved_slot)
+        if not replica.in_flight:
+            asyncio.get_running_loop().create_task(replica.aclose())
+
+    async def register_reserved(self, call, key):
+        """Register on ``key``'s home slots; succeed if any slot does."""
+        from .reserved import REGISTER_TIMEOUT_SECONDS
+
+        homes = self.router.home(self._reserved(), key)
+
+        async def bounded(replica):
+            async with asyncio.timeout(REGISTER_TIMEOUT_SECONDS):
+                return await call(replica.transport)
+
+        results = await asyncio.gather(*(bounded(r) for r in homes), return_exceptions=True)
+        failures = [r for r in results if isinstance(r, BaseException)]
+        for replica, result in zip(homes, results, strict=True):
+            if isinstance(result, BaseException):
+                logger.warning(
+                    "Reserved slot %s register failed: %r", replica.reserved_slot, result
+                )
+        if failures and len(failures) == len(homes):
+            raise failures[0]
 
     # ---- routing -------------------------------------------------------------------------------
     def stats(self):
@@ -80,7 +151,9 @@ class LambdaPool:
             backlog=self.waiters + overflow,
         )
 
-    def _pick(self, avoid=None):
+    def _pick(self, avoid=None, key=None):
+        if reserved := self._reserved():
+            return self.router.pick(reserved, self.capacity, avoid, key)
         current = [
             r
             for r in self.replicas.values()
@@ -93,14 +166,17 @@ class LambdaPool:
         return min(newest, key=lambda r: r.in_flight)
 
     @contextlib.asynccontextmanager
-    async def acquire(self, deadline, avoid=None):
-        """A routable replica with a free sequence slot, waiting (as a queued Modal input did)."""
-        replica = self._pick(avoid)
+    async def acquire(self, deadline, avoid=None, key=None):
+        """A routable replica with a free sequence slot, waiting (as a queued Modal input did).
+
+        ``key``: the checkpoint's affinity key, used only to place it on a reserved slot.
+        """
+        replica = self._pick(avoid, key)
         if replica is None:
             self.waiters += 1
             try:
                 async with self._changed:
-                    while (replica := self._pick(avoid)) is None:
+                    while (replica := self._pick(avoid, key)) is None:
                         if avoid is not None and not self._others(avoid):
                             raise WorkerError("No other Lambda worker is available", 503)
                         remaining = deadline - time.monotonic()
@@ -117,10 +193,13 @@ class LambdaPool:
         finally:
             replica.in_flight -= 1
             replica.last_active = time.monotonic()
+            if replica.reserved_slot is not None and replica.retiring and not replica.in_flight:
+                await replica.aclose()  # unrouted while this request ran
             await self._notify()
 
     def _others(self, avoid):
-        return any(r.routable() for r in self.replicas.values() if r.owner != avoid)
+        candidates = self._reserved() or self.replicas.values()
+        return any(r.routable() for r in candidates if r.owner != avoid)
 
     async def _notify(self):
         async with self._changed:
@@ -135,7 +214,13 @@ class LambdaPool:
         """Launch toward ``wanted`` (one at a time) and retire idle replicas above the floor."""
         if self.maximum == 0:
             return
-        live = [r for r in self.replicas.values() if not r.retiring]
+        live = [r for r in self.replicas.values() if not r.retiring and r.reserved_slot is None]
+        if self.exclusive:
+            # Reserved slots serve this model: launch nothing; on-demand workers drain and go.
+            for replica in live:
+                if replica.ready and not replica.in_flight:
+                    self.retire(replica)
+            return
         # Older-release workers only drain: they neither count toward nor block new launches.
         current = [r for r in live if r.revision == self.host.revision]
         booting = [r for r in current if not (r.ready or r.was_ready)]
@@ -149,7 +234,9 @@ class LambdaPool:
             current = replica.revision == self.host.revision
             old = not current and newest_ready
             idle = now - replica.last_active > LAMBDA_PROXY_SCALEDOWN_SECONDS
-            remaining = [r for r in self.replicas.values() if not r.retiring]
+            remaining = [
+                r for r in self.replicas.values() if not r.retiring and r.reserved_slot is None
+            ]
             above_floor = len(remaining) > self.target
             # Never scale away the last current-release worker while an old release drains.
             last_current = current and not any(

@@ -7,7 +7,8 @@ Replaces three Modal CPU pieces with one process:
 - the Lambda proxy classes: ``LambdaPool`` owns each Lambda VM and calls it over the pinned
   ``WorkerTransport`` (one retry on another worker before any output, as ``reserved_retry``);
 - ``freesolo-lambda-serving-control``: ``Fleet`` mutations serialized behind one lock, the
-  one-minute reaper/reconcile tick, provider choice, and DeepSeek's ``scale_pool`` loop.
+  one-minute reaper/reconcile tick, provider choice, and DeepSeek's ``scale_pool`` loop;
+- the reserved-H100 acquire and watchdog functions and per-slot proxies (``reserved.py``).
 """
 
 import asyncio
@@ -25,6 +26,7 @@ from flash.serving.lambda_cloud.pool_capacity import BackgroundRefresh, SharedCa
 from flash.serving.lambda_cloud.transport import WorkerError
 from flash.serving.src.engine.model_config import gpu_for
 
+from . import reserved
 from .lambda_pool import LambdaPool, PrimaryPool, Replica
 from .ledger import SqliteLedger, open_database
 
@@ -46,6 +48,7 @@ class VmEnginePool:
         database_path,
         lambda_control,
         deepseek_scaler,
+        reserved_mode="off",
         lambda_api=None,
         modal_engine=None,
         deepinfer=None,
@@ -87,6 +90,13 @@ class VmEnginePool:
         self._deepinfer = deepinfer
         self._tasks = []
         self.shutting_down = False
+        self.reserved = None
+        if reserved_mode != "off":
+            if self.fleet is None or environment != "main":
+                raise ValueError("reserved H100 serving needs main with Lambda control")
+            self.reserved = reserved.ReservedFleet(
+                self, reserved_mode, SqliteLedger(db, reserved.LEDGER_TABLE)
+            )
 
     # ---- Modal GPU engines (the only Modal compute left) -----------------------------------------
     def _modal_gpu_engine(self, model):
@@ -114,6 +124,8 @@ class VmEnginePool:
             await self.capacity.reconcile_model(model)
 
     async def _choose(self, model):
+        if self.pools.get(model) is not None and self.pools[model].exclusive:
+            return "lambda"  # reserved H100 slots only: no on-demand pool, no Modal fallback
         if not self.active:
             return "modal"
         choice = await self.capacity.choose(model)
@@ -126,6 +138,8 @@ class VmEnginePool:
             self._tasks.append(asyncio.create_task(self._control()))
         if self.deepseek_scaler:
             self._tasks.append(asyncio.create_task(self._scale_deepseek()))
+        if self.reserved is not None:
+            self._tasks.append(asyncio.create_task(self.reserved.run()))
 
     async def _control(self):
         while not self.active:
@@ -269,10 +283,11 @@ class VmEnginePool:
                 body["payload"], body["record"], expected_checkpoint, body["generation_id"]
             )
         pool, deadline, avoid = self.pools[base_model], self._deadline(), None
+        key = reserved.affinity_key(record)
         for attempt in range(2):
             owner = None
             try:
-                async with pool.acquire(deadline, avoid) as replica:
+                async with pool.acquire(deadline, avoid, key) as replica:
                     owner = replica.owner
                     return await replica.transport.call("/generate", body)
             except WorkerError as exc:
@@ -291,7 +306,9 @@ class VmEnginePool:
             stream = self._modal_stream(base_model, payload, record, expected_checkpoint)
         else:
             stream = self._lambda_stream(
-                base_model, self._body(payload, record, expected_checkpoint)
+                base_model,
+                self._body(payload, record, expected_checkpoint),
+                reserved.affinity_key(record),
             )
         try:
             async for event in stream:
@@ -321,12 +338,12 @@ class VmEnginePool:
             async for event in events:
                 yield event
 
-    async def _lambda_stream(self, base_model, body):
+    async def _lambda_stream(self, base_model, body, key=None):
         pool, deadline, avoid = self.pools[base_model], self._deadline(), None
         for attempt in range(2):
             owner = None
             try:
-                async with pool.acquire(deadline, avoid) as replica:
+                async with pool.acquire(deadline, avoid, key) as replica:
                     owner = replica.owner
                     async with contextlib.aclosing(replica.transport.stream(body)) as events:
                         async for event in events:
@@ -344,7 +361,12 @@ class VmEnginePool:
         generation = getattr(record, "deployment_generation", None)
         if await self._provider(base_model) == "lambda":
             body = {"record": payload, "deployment_generation": generation}
-            await self.pools[base_model].each_routable(lambda t: t.call("/register", body))
+            pool = self.pools[base_model]
+            if pool.exclusive:
+                key = reserved.affinity_key(record)
+                await pool.register_reserved(lambda t: t.call("/register", body), key)
+                return
+            await pool.each_routable(lambda t: t.call("/register", body))
             return
         await self._modal_engine(base_model).register.remote.aio(payload, generation)
 
@@ -375,6 +397,7 @@ class VmEnginePool:
                             "in_flight": r.in_flight,
                             "revision": r.revision[:12],
                             "gpu": r.health.get("configured_gpu"),
+                            "reserved_slot": r.reserved_slot,
                         }
                         for r in pool.replicas.values()
                     ],
@@ -382,4 +405,7 @@ class VmEnginePool:
                 for model, pool in self.pools.items()
                 if pool.replicas or pool.target or pool.waiters
             },
+            "reserved_h100": (
+                None if self.reserved is None else self.reserved.status(self.pools[reserved.MODEL])
+            ),
         }
