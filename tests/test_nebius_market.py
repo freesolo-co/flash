@@ -25,27 +25,27 @@ def _serve(monkeypatch, series):
     monkeypatch.setattr(market, "history", lambda: series)
 
 
-def test_bid_is_one_and_a_half_times_the_pool_week_high_rounded_up(monkeypatch):
+def test_bid_is_two_percent_over_the_pool_week_high_rounded_up(monkeypatch):
     _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): _flat(0.8, spike=2.1)})
-    # 1.5 x $2.10 = $3.15 -> $3.25
-    assert market.bid_usd("H200", "eu-north1", 0.8, now=NOW) == Decimal("3.25")
+    # 1.02 x $2.10 = $2.142 -> $2.15
+    assert market.bid_usd("H200", "eu-north1", 0.8, now=NOW) == Decimal("2.15")
 
 
-def test_bid_never_falls_below_one_and_a_half_times_the_live_price(monkeypatch):
+def test_bid_never_falls_below_the_live_price_plus_margin(monkeypatch):
     _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): _flat(0.8)})
-    assert market.bid_usd("H200", "eu-north1", 3.0, now=NOW) == Decimal("4.50")
+    assert market.bid_usd("H200", "eu-north1", 3.0, now=NOW) == Decimal("3.10")  # 3.06 -> 3.10
 
 
 def test_bid_ignores_prices_older_than_a_week_and_uses_the_regional_platform(monkeypatch):
     old = [(NOW - 8 * 86400, 9.0)]
     _serve(monkeypatch, {("gpu-rtx6000-a", "uk-south2"): old + _flat(1.0)})
-    assert market.bid_usd("RTX Pro 6000", "uk-south2", 1.0, now=NOW) == Decimal("1.50")
+    assert market.bid_usd("RTX Pro 6000", "uk-south2", 1.0, now=NOW) == Decimal("1.05")
 
 
 def test_bid_without_history_is_twice_the_rate(monkeypatch):
     _serve(monkeypatch, {})
-    assert market.bid_usd("H100", "eu-north1", 0.9, now=NOW) == Decimal("2.75")  # 2 x 1.26
-    assert market.bid_usd("H100", "eu-north1", 2.0, now=NOW) == Decimal("3.00")  # 1.5 x live
+    assert market.bid_usd("H100", "eu-north1", 0.9, now=NOW) == Decimal("2.55")  # 2 x 1.26
+    assert market.bid_usd("H100", "eu-north1", 3.0, now=NOW) == Decimal("3.10")  # 1.02 x live
 
 
 def test_an_explicit_fixed_cap_is_the_bid(monkeypatch):
@@ -74,10 +74,10 @@ def test_entry_low_needs_enough_history(monkeypatch):
     assert market.entry_low([("H100", "eu-north1")], lambda g, u: u, now=NOW) is None
 
 
-def test_entry_bar_rises_quadratically_and_opens_after_four_hours():
+def test_entry_bar_rises_quadratically_and_opens_after_one_hour():
     assert market.entry_bar(1.0, 0) == 1.0
-    assert market.entry_bar(1.0, 2 * HOUR) == pytest.approx(1.75)
-    assert market.entry_bar(1.0, 4 * HOUR) == math.inf
+    assert market.entry_bar(1.0, HOUR / 2) == pytest.approx(1.75)
+    assert market.entry_bar(1.0, HOUR) == math.inf
     assert market.entry_bar(None, 0) == math.inf
 
 
@@ -97,11 +97,11 @@ def test_queue_waits_above_the_low_and_starts_at_it(monkeypatch, one_region):
     kept, why = queue._entry_check(dear, ("H200",), 1, None, 0)
     assert kept == []
     assert "100% above its 3-day low" in why
-    assert "240 more min" in why
+    assert "60 more min" in why
     cheap = [Offer("H200", 1, 0.8, "eu-north1")]
     assert queue._entry_check(cheap, ("H200",), 1, None, 0) == (cheap, None)
     # after the max wait any price is taken
-    assert queue._entry_check(dear, ("H200",), 1, None, 4 * HOUR) == (dear, None)
+    assert queue._entry_check(dear, ("H200",), 1, None, HOUR) == (dear, None)
 
 
 def test_queue_compares_cost_per_step_so_a_faster_card_can_be_at_its_low(monkeypatch, one_region):

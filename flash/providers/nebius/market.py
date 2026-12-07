@@ -12,19 +12,22 @@ below that low, and the bar rises as it waits so it never waits longer than ``MA
 
 Bid (the Nebius pricing-policy max price a VM runs under). You pay the live Spot price, never the
 bid; the bid only decides when Nebius stops the VM and, when capacity is tight, who is served
-first. A stopped Spot run restarts from scratch, so the bid sits well above recent prices::
+first. A stopped Spot run requeues and resumes from its last checkpoint, so the bid sits just
+above the pool's recent high::
 
-    bid = 1.5 * max(highest hourly price of that pool in the last 7 days, live price)
+    bid = 1.02 * max(highest hourly price of that pool in the last 7 days, live price)
 
-rounded up to $0.25 so VMs share a small set of immutable pricing policies.
+rounded up to $0.05 so VMs share a bounded set of immutable pricing policies.
 
 The constants were chosen by backtesting 30 days of Nebius prices with simulated concurrent
 queues (2-6 runs/hour, 8-24 VM slots per region): against the fixed per-class cap this cost
-6-15% less per unit of work, never stopped a run for price, and every run got a GPU.
+about 6-14% less per unit of work and every run got a GPU. A 1 h max wait costs ~1% more than
+4 h but finishes runs ~0.5 h sooner; a 2% bid margin stopped about one run in 80-140 for price
+(a new 7-day high) at the same cost as a 50% margin.
 
 The customer rate (``pricing.SpotGpu.hourly_usd``) stays fixed and is unrelated to both numbers.
 Missing history never blocks a run: without it the entry check admits any price and the bid falls
-back to ``FALLBACK_BID_TARIFF_MULTIPLE`` x the class rate (at least 1.5 x the live price).
+back to ``FALLBACK_BID_TARIFF_MULTIPLE`` x the class rate (at least ``BID_MULTIPLE`` x live).
 """
 
 from __future__ import annotations
@@ -41,10 +44,10 @@ ENTRY_WINDOW_S = 3 * 86400
 ENTRY_QUANTILE = 0.25
 # how far the entry bar has risen at the end of the wait: P25 * (1 + ENTRY_RISE)
 ENTRY_RISE = 3.0
-MAX_WAIT_S = 4 * 3600
+MAX_WAIT_S = 3600
 BID_WINDOW_S = 7 * 86400
-BID_MULTIPLE = Decimal("1.5")
-BID_STEP_USD = Decimal("0.25")
+BID_MULTIPLE = Decimal("1.02")
+BID_STEP_USD = Decimal("0.05")
 FALLBACK_BID_TARIFF_MULTIPLE = Decimal("2")
 
 # history changes hourly; refetch at most this often per process (a failed fetch retries sooner)
