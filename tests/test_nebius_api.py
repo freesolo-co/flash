@@ -42,6 +42,7 @@ def configure(monkeypatch, regions=None):
 def nebius_env(monkeypatch):
     configure(monkeypatch)
     monkeypatch.setattr(api, "CREATE_RECHECK_SECONDS", 0)
+    monkeypatch.setattr(api, "_delete_requested", {})
 
 
 def labels(run_id="test", attempt=0):
@@ -389,6 +390,108 @@ def test_slot_count_includes_other_owners_and_skips_deleting(fake):
     calls = len(fake.calls)
     assert capacity.slot_available("us-central1")
     assert len(fake.calls) == calls
+    assert fake.deleted == []
+
+
+def _old(vm, age_s=600):
+    created = datetime.now(UTC) - timedelta(seconds=age_s)
+    vm["metadata"]["created_at"] = created.isoformat().replace("+00:00", "Z")
+    return vm
+
+
+def test_slot_check_deletes_owned_preempted_vms_and_frees_their_slots(fake):
+    project = REGIONS["eu-north1"]["project_id"]
+    stopped = [_old(owned_vm(id=f"computeinstance-stopped{i}", state="STOPPED")) for i in range(2)]
+    others = [
+        # another owner's stopped VM still counts and is never touched
+        _old(owned_vm(id="computeinstance-foreign", labels={"owner": "x"}, state="STOPPED")),
+        # a just-created VM Nebius still reconciles reads STOPPED: it is starting, not preempted
+        owned_vm(id="computeinstance-fresh", status={"state": "STOPPED", "reconciling": True}),
+        # settled STOPPED but only seconds old: left to its own create's reconciliation
+        _old(owned_vm(id="computeinstance-young", state="STOPPED"), age_s=5),
+        owned_vm(id="computeinstance-starting", state="STARTING"),
+        *[_old(owned_vm(id=f"computeinstance-run{i}")) for i in range(4)],
+    ]
+    fake.instances[project] = stopped + others
+    assert len(fake.instances[project]) == REGIONS["eu-north1"]["preemptible_vm_limit"]
+    # 10 VMs held the 10-slot region full; the two preempted ones are deleted and stop counting
+    assert capacity.slot_available("eu-north1")
+    assert sorted(fake.deleted) == ["computeinstance-stopped0", "computeinstance-stopped1"]
+    assert capacity.preemptible_in_use("eu-north1") == len(others)
+    assert sorted(fake.deleted) == ["computeinstance-stopped0", "computeinstance-stopped1"]
+    # the delete went out as the account owning the region
+    assert {
+        profile
+        for args, profile in zip(fake.calls, fake.profiles, strict=True)
+        if args[:3] == ("compute", "instance", "delete")
+    } == {config.regions()["eu-north1"].profile}
+
+
+def test_a_failed_delete_is_not_fatal_and_is_retried(fake, monkeypatch):
+    project = REGIONS["eu-north1"]["project_id"]
+    fake.instances[project] = [_old(owned_vm(id="computeinstance-stopped", state="STOPPED"))]
+    real = fake.__call__
+    failures = [client.NebiusApiError(code="FailedPrecondition"), TimeoutError()]
+
+    def flaky(*args, **kwargs):
+        if args[:3] == ("compute", "instance", "delete") and failures:
+            fake.calls.append(args)
+            raise failures.pop(0)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(api, "call", flaky)
+    # a refused and a timed-out request: still counted, nothing raised, not remembered as sent
+    assert capacity.preemptible_in_use("eu-north1") == 1
+    assert capacity.preemptible_in_use("eu-north1") == 1
+    assert fake.deleted == []
+    assert api._delete_requested == {}
+    # the next pass deletes it
+    assert capacity.preemptible_in_use("eu-north1") == 0
+    assert fake.deleted == ["computeinstance-stopped"]
+
+
+def test_a_requested_delete_is_not_repeated_within_its_ttl(fake, monkeypatch):
+    vm = _old(owned_vm(id="computeinstance-stopped", state="STOPPED"))
+    monkeypatch.setattr(
+        api, "call", lambda *args, **kwargs: fake.calls.append(args) or {}
+    )  # Nebius accepted the delete but still lists the VM as STOPPED
+    assert api.delete_stopped([vm]) == ["computeinstance-stopped"]
+    assert api.delete_stopped([vm]) == ["computeinstance-stopped"]
+    assert [args[:3] for args in fake.calls] == [("compute", "instance", "delete")]
+    deleting = _old(owned_vm(id="computeinstance-deleting", state="DELETING"))
+    assert api.request_delete(deleting)
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "deleted"),
+    [
+        ({"state": "STOPPED"}, True),  # preempted
+        ({"state": "ERROR"}, True),
+        ({"state": "STOPPED", "reconciling": True}, False),  # still being created or stopped
+        ({"state": "STARTING"}, False),
+        ({"state": "RUNNING"}, False),
+    ],
+)
+def test_the_poll_deletes_a_preempted_vm_the_moment_it_sees_it(fake, status, deleted):
+    project = REGIONS["eu-north1"]["project_id"]
+    fake.instances[project] = [owned_vm(status=status)]
+    found = api.get_instance("computeinstance-test", delete_if_stopped=True)
+    assert found["status"] in {"stopped", "error", "stopping", "starting", "running"}
+    assert fake.deleted == (["computeinstance-test"] if deleted else [])
+    # without the flag (cleanup's own reads) nothing is deleted
+    fake.instances[project] = [owned_vm(id="computeinstance-other", status=status)]
+    api.get_instance("computeinstance-other")
+    assert "computeinstance-other" not in fake.deleted
+
+
+def test_never_deletes_a_vm_flash_does_not_own():
+    foreign = _old(owned_vm(labels={"owner": "someone"}, state="STOPPED"))
+    on_demand = _old(owned_vm(spec={}, state="STOPPED"))
+    assert not api.stopped_preemptible(foreign)
+    assert not api.request_delete(foreign)
+    assert not api.stopped_preemptible(on_demand)
+    assert api.delete_stopped([foreign, on_demand]) == []
 
 
 # --- queue selection -------------------------------------------------------------------------

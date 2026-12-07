@@ -120,6 +120,12 @@ class SpotProvider:
                 continue
             api.terminate(item["metadata"]["id"])
             deleted.append(item["metadata"]["id"])
+        # A preempted VM of a still-active run (requeued, or left by a crash or restart) holds a
+        # preemptible-VM quota slot until deleted, and nothing ever restarts a stopped VM.
+        swept = set(deleted)
+        deleted += api.delete_stopped(
+            [item for item in instances if item["metadata"]["id"] not in swept]
+        )
         return deleted
 
 

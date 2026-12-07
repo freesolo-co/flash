@@ -103,7 +103,11 @@ def poll(handle, spec, *, log=None, deadline_at=None):
         done_reader=reader("DONE"),
         marker_reader=reader(f"spot_attempt{h.attempt}.json"),
         metrics_reader=reader("metrics.json"),
-        fetch_instance=lambda: api.get_instance(h.instance_id, deadline_at=deadline_at),
+        # A preempted VM stops and keeps its preemptible-VM quota slot until deleted: delete it the
+        # moment the poll sees it stopped, not after the terminal reread and retry cleanup.
+        fetch_instance=lambda: api.get_instance(
+            h.instance_id, deadline_at=deadline_at, delete_if_stopped=True
+        ),
         poll_error_exceptions=(api.NebiusApiError,),
         status_field="status",
         running_status="running",
