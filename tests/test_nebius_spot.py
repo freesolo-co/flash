@@ -15,14 +15,9 @@ from flash.providers.nebius.pricing import accepts_price
     ("gpu", "value", "accepted"),
     [
         ("H100", "0.79", True),
-        ("H100", "0.99", True),
-        ("H100", "1.26", True),  # the cap (the rate) is inclusive
-        ("H100", "1.27", False),
-        ("H100", "2.10", False),
-        ("H200", "2.05", True),
-        ("H200", "2.06", True),  # the cap (the rate) is inclusive
-        ("H200", "2.07", False),
-        ("H200", "3.20", False),  # the former rate no longer admits
+        ("H100", "1.27", True),  # the customer rate is not a cap: the market decides admission
+        ("H100", "2.10", True),
+        ("H200", "3.20", True),
         ("L40S", "1.00", False),
         ("H100", "NaN", False),
         ("H100", "Infinity", False),
@@ -32,6 +27,19 @@ from flash.providers.nebius.pricing import accepts_price
 )
 def test_price_caps(gpu, value, accepted):
     assert accepts_price(gpu, value, currency="usd", unit="GPU hour") is accepted
+
+
+def test_an_explicit_fixed_cap_still_bounds_admission(monkeypatch):
+    from dataclasses import replace
+    from decimal import Decimal
+
+    from flash.providers.nebius import pricing
+
+    monkeypatch.setattr(pricing, "SPOT_GPUS", dict(pricing.SPOT_GPUS))
+    pricing.SPOT_GPUS["H100"] = replace(pricing.SPOT_GPUS["H100"], keep_running_usd=Decimal("1.00"))
+    assert accepts_price("H100", "1.00", currency="usd", unit="GPU hour")  # inclusive
+    assert not accepts_price("H100", "1.01", currency="usd", unit="GPU hour")
+    assert not accepts_price("H100", "0.50", currency="eur", unit="GPU hour")
 
 
 def test_spot_cannot_fall_back_to_modal():
@@ -497,9 +505,8 @@ def test_entry_and_running_caps_do_not_change_fixed_customer_rates():
 
     assert list(SPOT_GPUS) == ["H100", "H200", "B200", "RTX Pro 6000"]  # priority order
     assert [hourly_rate(gpu) for gpu in SPOT_GPUS] == [1.26, 2.06, 2.66, 1.56]
-    # each class's cap is its rate
-    caps = [str(shape.keep_running_usd) for shape in SPOT_GPUS.values()]
-    assert caps == ["1.26", "2.06", "2.66", "1.56"]
+    # no class has a fixed cap: the entry threshold and the bid follow the market
+    assert all(shape.keep_running_usd is None for shape in SPOT_GPUS.values())
     assert not any(hasattr(shape, "entry_below_usd") for shape in SPOT_GPUS.values())
 
 

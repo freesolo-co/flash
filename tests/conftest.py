@@ -606,3 +606,14 @@ def _offline_azure_transport(monkeypatch):
         raise AssertionError("unstubbed Azure request in offline tests")
 
     monkeypatch.setattr(RequestsTransport, "send", blocked)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_spot_price_history(monkeypatch, request):
+    """Never read Nebius's live price history in tests: an empty history admits every offer and
+    bids the fallback. Tests of ``market`` itself opt out with ``@pytest.mark.live_market``."""
+    if request.node.get_closest_marker("live_market"):
+        return
+    from flash.providers.nebius import market
+
+    monkeypatch.setattr(market, "history", dict)

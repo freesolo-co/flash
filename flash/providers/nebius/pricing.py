@@ -1,12 +1,12 @@
-"""One fixed Spot rate per GPU class, in USD per GPU-hour, and the price cap Flash holds at.
+"""One fixed Spot rate per GPU class, in USD per GPU-hour: what Flash estimates and charges.
 
-These are user-selected thresholds, not current market prices or capacity guarantees.
-``hourly_usd`` is what Flash estimates and charges. ``keep_running_usd`` is the cap: a VM is created
-only while Nebius's live Spot price is at or below it, and it is the max price of the Nebius Spot
-pricing policy the VM runs under, which keeps a running VM up to it. The cap equals the rate unless
-a class sets it apart. The queue takes the lowest estimated job cost (live price x step time on that
-class, or the live price when the run cannot be priced) whatever the class; insertion order
-(H100, H200, B200, RTX Pro 6000) only breaks a tie.
+``hourly_usd`` is the customer rate. It does not limit what Flash pays Nebius: the price a run
+waits for and the max price its VM runs under follow the market (``flash.providers.nebius.market``).
+``keep_running_usd`` is unset in the catalog; set, it is an explicit fixed cap (paid smoke tests
+lower it to bound their spend): a VM is created only at or below it, and it is the VM's max price.
+The queue takes the lowest estimated job cost (live price x step time on that class, or the live
+price when the run cannot be priced) whatever the class; insertion order (H100, H200, B200,
+RTX Pro 6000) only breaks a tie.
 """
 
 from dataclasses import dataclass
@@ -21,18 +21,14 @@ class SpotGpu:
     platform: str
     cpu: int
     memory_gib: int
-    # the charged rate, and by default the one cap: start at or below it, keep running up to it
+    # the charged rate (fixed; unrelated to the market-following entry threshold and bid)
     hourly_usd: Decimal
     # Spot rents one card per VM, whatever the class: runs that need more are refused, not sharded.
     counts: tuple[int, ...] = (1,)
-    # the cap and pricing-policy max price. Unset, it is the rate.
+    # an explicit fixed cap and pricing-policy max price; unset (the default) follows the market
     keep_running_usd: Decimal | None = None
     # regions whose Nebius platform for this class has another name, as (region, platform)
     region_platforms: tuple[tuple[str, str], ...] = ()
-
-    def __post_init__(self) -> None:
-        if self.keep_running_usd is None:
-            object.__setattr__(self, "keep_running_usd", self.hourly_usd)
 
     def platform_in(self, region: str) -> str:
         """The Nebius platform this class runs on in ``region``."""
@@ -44,8 +40,8 @@ class SpotGpu:
         return f"{count}gpu-{self.cpu * count}vcpu-{self.memory_gib * count}gb"
 
 
-# Each class's rate is what Flash charges and the most it pays Nebius (its cap). The queue takes the
-# cheapest live price among the classes a run fits; this order only breaks a tie.
+# Each class's rate is what Flash charges. The queue takes the lowest estimated job cost among the
+# classes a run fits; this order only breaks a tie.
 SPOT_GPUS = {
     "H100": SpotGpu("gpu-h100-sxm", 16, 200, Decimal("1.26")),
     "H200": SpotGpu("gpu-h200-sxm", 16, 200, Decimal("2.06")),
@@ -91,7 +87,9 @@ def accepts_price(gpu: str, value, *, currency: str, unit: str) -> bool:
         return False  # not a Spot class
     try:
         price = Decimal(str(value))
-        return price.is_finite() and 0 < price <= shape.keep_running_usd
+        if not (price.is_finite() and price > 0):
+            return False
+        return shape.keep_running_usd is None or price <= shape.keep_running_usd
     except (ValueError, ArithmeticError):
         return False
 

@@ -307,7 +307,7 @@ def test_quota_refusal_is_the_queue_reason_with_position_and_unknown_eta(monkeyp
 def test_no_affordable_offer_is_reported_as_price_cap(monkeypatch):
     _save_run("queued")
     text, startup = _wait_once(monkeypatch)
-    assert "Spot queued (no GPU below the price cap:" in text
+    assert "Spot queued (waiting for a lower Spot price: no Nebius Spot price is listed" in text
     assert "position 1 of 1" in text
     assert startup["queue"]["reason"] == "no_gpu_below_price_cap"
 

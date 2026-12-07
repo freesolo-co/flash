@@ -277,14 +277,21 @@ def terminate(instance_id):
     raise NebiusApiError("Nebius deletion is not confirmed")
 
 
-def pricing_policy(gpu, project, *, region, deadline_at, profile=""):
-    """Reconcile a deterministic immutable Spot pricing policy; never silently raise the cap."""
+def pricing_policy(gpu, project, *, region, deadline_at, profile="", max_price=None):
+    """Reconcile a deterministic immutable Spot pricing policy at ``max_price``; never change one.
+
+    ``max_price`` (USD per GPU-hour) is the bid a new VM runs under (``market.bid_usd``); policies
+    are named by platform and price, so each distinct bid gets its own policy and VMs already
+    running under another keep theirs.
+    """
     shape = SPOT_GPUS[gpu]
     platform = shape.platform_in(region)
-    name = (
-        "flashspot"
-        + hashlib.sha256(f"{platform}:{shape.keep_running_usd}".encode()).hexdigest()[:20]
-    )
+    if max_price is None:
+        max_price = shape.keep_running_usd or 2 * shape.hourly_usd
+    max_price = Decimal(str(max_price))
+    if not (max_price.is_finite() and max_price > 0):
+        raise NebiusApiError("Nebius Spot max price must be positive")
+    name = "flashspot" + hashlib.sha256(f"{platform}:{max_price}".encode()).hexdigest()[:20]
 
     def find():
         for policy in items(
@@ -300,10 +307,9 @@ def pricing_policy(gpu, project, *, region, deadline_at, profile=""):
                 spec = policy["spec"]
                 if (
                     spec["compute_instance_spec"]["v1"]["platform"] != platform
-                    or Decimal(str(spec["pricing"]["max_price_v1"]["max_price"]))
-                    != shape.keep_running_usd
+                    or Decimal(str(spec["pricing"]["max_price_v1"]["max_price"])) != max_price
                 ):
-                    raise NebiusApiError("Nebius Spot policy differs from Flash's fixed cap")
+                    raise NebiusApiError("Nebius Spot policy differs from its named max price")
                 return policy["metadata"]["id"]
         return None
 
@@ -322,7 +328,7 @@ def pricing_policy(gpu, project, *, region, deadline_at, profile=""):
             "--compute-instance-spec-v1-platform",
             platform,
             "--pricing-max-price-v1-max-price",
-            str(shape.keep_running_usd),
+            str(max_price),
             deadline_at=deadline_at,
             profile=profile,
         )
@@ -332,6 +338,27 @@ def pricing_policy(gpu, project, *, region, deadline_at, profile=""):
         if existing:
             return existing
         raise NebiusApiError("Nebius Spot pricing policy could not be created") from None
+
+
+def _bid_policy(gpu, config, offer, *, deadline_at):
+    """The pricing policy at today's market bid (``market.bid_usd``) for a VM from ``offer``."""
+    from flash.providers.nebius.market import bid_usd
+
+    try:
+        return pricing_policy(
+            gpu,
+            config.project_id,
+            region=config.nebius_region,
+            deadline_at=deadline_at,
+            profile=config.profile,
+            max_price=bid_usd(gpu, config.nebius_region, offer.hourly_usd),
+        )
+    except (NebiusApiError, TimeoutError):
+        # nothing was created yet: wait in the queue rather than fail the run.
+        raise CapacityUnavailableError(
+            "Nebius Spot pricing policy unavailable; requeuing",
+            cause="pricing policy unavailable",
+        ) from None
 
 
 def _cancel_earlier_attempts(run_id, attempt, *, deadline_at):
@@ -615,20 +642,7 @@ def create(
                 "Could not confirm earlier Nebius attempts are deleted; requeuing",
                 cause="earlier attempt cleanup unavailable",
             ) from None
-    try:
-        policy_id = pricing_policy(
-            gpu,
-            config.project_id,
-            region=config.nebius_region,
-            deadline_at=deadline_at,
-            profile=config.profile,
-        )
-    except (NebiusApiError, TimeoutError):
-        # nothing was created yet: wait in the queue rather than fail the run.
-        raise CapacityUnavailableError(
-            "Nebius Spot pricing policy unavailable; requeuing",
-            cause="pricing policy unavailable",
-        ) from None
+    policy_id = _bid_policy(gpu, config, offer, deadline_at=deadline_at)
     filesystem_id = _weight_cache_filesystem(config, weight_cache)
     body = _instance_body(
         name=name,

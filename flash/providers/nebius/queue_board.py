@@ -45,7 +45,7 @@ REASON_CYCLING = "spot_capacity_cycling"
 REASON_TEXT = {
     REASON_ACCOUNT: "provider account billing problem",
     REASON_QUOTA: "GPU quota full",
-    REASON_PRICE: "no GPU below the price cap",
+    REASON_PRICE: "waiting for a lower Spot price",
     REASON_LOOKUP: "Spot market temporarily unreadable",
     REASON_CYCLING: "no Spot capacity yet; retrying every GPU and region",
 }
