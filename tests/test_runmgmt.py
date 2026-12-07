@@ -1546,7 +1546,8 @@ def test_multiprocess_launch_claim_cannot_be_stolen_until_owner_exits(monkeypatc
         expected_stale_claim=first,
     )
     assert recovered.claim is not None
-    assert recovered.claim.attempt == first.attempt
+    # the dead owner's launch may have reached the provider: its replacement is a new attempt.
+    assert recovered.claim.attempt == first.attempt + 1
     assert recovered.claim.token != first.token
     runner_attempts.release_launch_claim(spec.run_id, recovered.claim)
 
@@ -2447,10 +2448,10 @@ def test_reserved_attempt_survives_handleless_restart_without_reusing_zero(monke
         transition_state="provisioning",
     ).claim
     assert recovered is not None
-    assert recovered.attempt == 0
+    assert recovered.attempt == 1
     assert recovered.token != first.token
     raw = runner_status._load_status_json(spec.run_id)
-    assert raw[runner_state._NEXT_ATTEMPT_KEY] == 1
+    assert raw[runner_state._NEXT_ATTEMPT_KEY] == 2
     assert raw[runner_state._RUN_DEADLINE_AT_KEY] == 300.0
 
 
@@ -3345,7 +3346,11 @@ def test_full_training_queue_does_not_reserve_handleless_launch(monkeypatch, tmp
         owner.close(1)
 
 
-def test_handleless_stale_claim_is_reclaimed_without_poll_error(monkeypatch, tmp_path):
+def test_handleless_stale_claim_is_replaced_by_a_new_attempt_without_spending_budget(
+    monkeypatch, tmp_path
+):
+    # Live incident (2026-12-07): the replacement reused the dead owner's attempt number, read that
+    # attempt's own terminal marker as unverifiable and failed six runs without a retry.
     import flash.server.platform.runtime as runtime
     from flash.core.spec import JobSpec
 
@@ -3362,11 +3367,43 @@ def test_handleless_stale_claim_is_reclaimed_without_poll_error(monkeypatch, tmp
     assert runtime._start_handleless_resubmit(spec, "provisioning") is True
 
     replacement = started[0][2]
-    assert replacement.attempt == original.attempt == 0
+    assert original.attempt == 0
+    assert replacement.attempt == 1
     assert replacement.token != original.token
     retry_state = runner_status._load_status_json(spec.run_id)[runner_state._RETRY_STATE_KEY]
-    assert retry_state["last_decision"] is None
-    assert runner_status._load_status_json(spec.run_id)[runner_state._NEXT_ATTEMPT_KEY] == 1
+    assert retry_state["infra_used"] == 0, "a control-plane takeover must not spend retry budget"
+    assert retry_state["last_decision"]["attempt"] == 0
+    assert retry_state["last_decision"]["plan"]["retry"] is True
+    assert runner_status._load_status_json(spec.run_id)[runner_state._NEXT_ATTEMPT_KEY] == 2
+
+
+def test_repeated_takeovers_always_launch_fresh_attempts_within_budget(monkeypatch, tmp_path):
+    # A Spot run can sit in the queue (holding its launch claim) across many plane rollovers. Each
+    # takeover must get a fresh attempt number, and none may spend the run's retry budget.
+    from flash.core.spec import JobSpec
+
+    monkeypatch.setattr(runner_state, "RUNS_DIR", str(tmp_path / "runs"))
+    spec = JobSpec(run_id="many-takeovers", model="Qwen/Qwen3.5-9B", algorithm="sft")
+    runner_state._save_status(
+        runner_state.RunStatus(run_id=spec.run_id, state="provisioning", spec=spec.to_dict())
+    )
+    claim = runner_attempts.reserve_verified_attempt_launch(spec.run_id)
+    assert claim is not None
+    attempts = [claim.attempt]
+    for _ in range(8):
+        runner_attempts.release_launch_claim(spec.run_id, claim)
+        claim = runner_attempts.reserve_handleless_recovery_launch(
+            spec.run_id,
+            expected_state="provisioning",
+            provider_clear_confirmed=True,
+            expected_stale_claim=claim,
+        ).claim
+        assert claim is not None
+        attempts.append(claim.attempt)
+    assert attempts == list(range(9))
+    raw = runner_status._load_status_json(spec.run_id)
+    assert raw[runner_state._RETRY_STATE_KEY]["infra_used"] == 0
+    runner_attempts.release_launch_claim(spec.run_id, claim)
 
 
 def test_successful_supervision_settles_the_terminal_remote(monkeypatch, tmp_path):
