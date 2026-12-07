@@ -28,6 +28,17 @@ def download(slug, revision=""):
         return registry.download(registry.resolve(slug, revision))
 
 
+def resolve(slug, revision=""):
+    """The head (or pinned) revision record: one small read, no archive download."""
+    with api_errors(), azure.open_registry() as registry:
+        return registry.resolve(slug, revision)
+
+
+def download_record(record):
+    with api_errors(), azure.open_registry() as registry:
+        return registry.download(record)
+
+
 def delete(slug):
     with api_errors(), azure.open_registry() as registry:
         return registry.delete(slug)

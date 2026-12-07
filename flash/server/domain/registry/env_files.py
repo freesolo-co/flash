@@ -2,28 +2,87 @@
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import tempfile
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
 from flash.envs.loading.pull import _extract_environment_package_archive
-from flash.server.domain.registry.envs import EnvPublishError, download_package
+from flash.server.domain.registry import blob_envs
+from flash.server.domain.registry.envs import EnvPublishError, resolve_package
 
 MAX_FILES = 50
 MAX_PREVIEW_BYTES = 1024 * 1024
 MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
 
 
+# extracted packages, content-addressed by the archive's sha256 (immutable: a republish
+# moves the head to a new digest), so the file browser reads one small head record per
+# request instead of downloading and unpacking the whole archive on every click.
+CACHE_MAX_ENTRIES = 8
+CACHE_MAX_BYTES = 2 * 1024 * 1024 * 1024
+_cache_lock = threading.Lock()
+
+
+def _cache_dir() -> Path:
+    configured = os.environ.get("FLASH_ENV_FILES_CACHE_DIR", "").strip()
+    root = Path(configured) if configured else Path(tempfile.gettempdir()) / "flash-env-files"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _tree_bytes(path: Path) -> int:
+    return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+
+
+def _evict(cache: Path, keep: Path) -> None:
+    entries = sorted(
+        (p for p in cache.iterdir() if p.is_dir() and re.fullmatch(r"[0-9a-f]{64}", p.name)),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    total = 0
+    for index, entry in enumerate(entries):
+        total += _tree_bytes(entry)
+        if entry != keep and (index >= CACHE_MAX_ENTRIES or total > CACHE_MAX_BYTES):
+            shutil.rmtree(entry, ignore_errors=True)
+
+
+def _extracted(sha256: str, load) -> Path:
+    cache = _cache_dir()
+    final = cache / sha256
+    root = final / "package"
+    if root.is_dir():
+        os.utime(final)
+        return root
+    with _cache_lock:
+        if root.is_dir():
+            return root
+        data = load()
+        staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=cache))
+        try:
+            try:
+                _extract_environment_package_archive(data, staging)
+            except (RuntimeError, ValueError) as exc:
+                raise EnvPublishError("environment archive is invalid", status=502) from exc
+            try:
+                os.rename(staging, final)
+            except OSError:
+                if not root.is_dir():
+                    raise
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        _evict(cache, final)
+    return root
+
+
 @contextmanager
 def package_root(slug: str, key: dict):
-    data = download_package(slug=slug, key=key)
-    with tempfile.TemporaryDirectory(prefix="flash-env-preview-") as tmp:
-        try:
-            root = _extract_environment_package_archive(data, Path(tmp))
-        except (RuntimeError, ValueError) as exc:
-            raise EnvPublishError("environment archive is invalid", status=502) from exc
-        yield root
+    record = resolve_package(slug=slug, key=key)
+    yield _extracted(record.sha256, lambda: blob_envs.download_record(record))
 
 
 def file_path(root: Path, relative: str) -> Path:

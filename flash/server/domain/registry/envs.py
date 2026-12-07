@@ -305,6 +305,13 @@ def download_package(*, slug: str, key: dict, revision: str = "") -> bytes:
     return blob_envs.download(canonical, revision) if revision else blob_envs.download(canonical)
 
 
+def resolve_package(*, slug: str, key: dict):
+    """Authorize a download and resolve the current head without fetching the archive."""
+    canonical = canonical_env_id(slug)
+    _require_namespace_access(canonical, key, action="download")
+    return blob_envs.resolve(canonical)
+
+
 def list_namespace_slugs(*, key: dict) -> list[str]:
     """List packages belonging to the authenticated organization."""
     return blob_envs.list_slugs(namespace_for(key))
