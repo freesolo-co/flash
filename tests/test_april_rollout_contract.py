@@ -433,7 +433,7 @@ def _ids(text):
     ("generated", "stops", "kept"),
     [
         ("abc</a>tail", ["</a>"], len("abc</a>")),
-        ("abc</a>", ["</a>"], None),  # ended at the stop, as vLLM returns it
+        ("abc</a>", ["</a>"], len("abc</a>")),  # split stop ending on the last token
         ("abc", ["</a>"], None),
         ("x<s>y</a>z", ["</a>", "<s>"], len("x<s>")),  # the earliest stop wins
         ("abc</a>tail", [""], None),

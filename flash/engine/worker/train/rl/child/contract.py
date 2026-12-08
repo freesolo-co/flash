@@ -179,11 +179,11 @@ class ContractRolloutClient(ObservedRolloutClient):
 
 
 def missed_stop_length(tokenizer, token_ids, stop_sequences):
-    """Tokens to keep when a resumed generation ran past a stop string, else None.
+    """Tokens a resumed generation keeps when it contains a stop string, else None.
 
     vLLM matches stop strings only within one request's output, so a stop string split across an
     APRIL pause is not seen by either segment. vLLM ends a generation at the token that completes a
-    stop string; this returns that length when it falls before the end of ``token_ids``.
+    stop string; this returns that length, which may be the whole output (stop on the last token).
     """
     stops = [value for value in stop_sequences if value]
     ids = list(token_ids)
@@ -201,7 +201,8 @@ def missed_stop_length(tokenizer, token_ids, stop_sequences):
             high = middle
         else:
             low = middle + 1
-    return low if low < len(ids) else None
+    # may equal len(ids): a split stop completed on the last allowed token still ends by stop
+    return low
 
 
 def agent_model_identity(agent):
