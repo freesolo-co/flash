@@ -412,7 +412,10 @@ def test_grpo_rejects_empty_response_batches_before_advantages(monkeypatch, mask
             "tensordict": {"TensorDict": object},
             "verl": {"DataProto": object},
             "verl.workers.utils.padding": {"response_to_nested": object},
-            "flash.engine.worker.train.core.child.trainer": {"FlashSyncTrainer": BaseTrainer},
+            "flash.engine.worker.train.core.child.trainer": {
+                "FlashSyncTrainer": BaseTrainer,
+                "FlashColocateAsyncTrainer": BaseTrainer,
+            },
         },
     )
     recipe = _import_recipe(monkeypatch, "flash.engine.worker.train.rl.child.trainer")

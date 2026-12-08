@@ -6696,7 +6696,10 @@ def test_the_generation_size_is_the_configured_rollout_count():
     src = " ".join(inspect.getsource(rl_runner._start_reward_runtime).split())
     construction = src[src.index("RewardObservabilityBuffer(") :]
     construction = construction[: construction.index("wandb_link")]
-    assert 'generation_size=int(inp["prompts_per_step"]) * int(inp["group_size"])' in construction
+    assert (
+        'generation_size=0 if april else int(inp["prompts_per_step"]) * int(inp["group_size"])'
+        in construction
+    )
     overrides = rl_verl.build_verl_overrides(_overrides_cfg())
     assert "trainer.test_freq=-1" in overrides
     assert "trainer.val_before_train=False" in overrides

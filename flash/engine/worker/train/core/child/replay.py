@@ -2,7 +2,7 @@
 
 import time
 
-from verl.trainer.ppo.v1.replay_buffer import ReplayBuffer
+from verl.trainer.ppo.v1.replay_buffer import ReplayBuffer, ReplayBufferAsync
 
 from flash.engine.worker.train.core.child.replay_guard import (
     _ACTOR_PROBE_SECONDS,
@@ -16,7 +16,9 @@ from flash.engine.worker.train.core.child.replay_guard import (
 )
 
 
-class BoundedReplayBuffer(ReplayBuffer):
+class _ReplayGuard:
+    """Fail fast on failed prompts, dead rollout actors and stalled sampling."""
+
     def __init__(self, trainer, **kwargs):
         self.trainer = trainer
         super().__init__(poll_interval=_REPLAY_POLL_SECONDS, **kwargs)
@@ -58,3 +60,11 @@ class BoundedReplayBuffer(ReplayBuffer):
             self._next_probe = now + _ACTOR_PROBE_SECONDS
         if now - self._unchanged_since >= _REPLAY_STALL_SECONDS:
             _raise_stall(self._sampling_step, statuses)
+
+
+class BoundedReplayBuffer(_ReplayGuard, ReplayBuffer):
+    pass
+
+
+class BoundedReplayBufferAsync(_ReplayGuard, ReplayBufferAsync):
+    """APRIL sampling: upstream refills failed groups, but the guard fails the run first."""

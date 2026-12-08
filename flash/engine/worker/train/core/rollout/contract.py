@@ -130,8 +130,20 @@ def token_digest(prompt, response, logprobs, mask):
     return digest([prompt, response, logs, mask])
 
 
-def validate_result_header(request, result):
-    exact_fields(result, ("request", "load_ack", "termination", "sampling", "token_digest"))
+RESULT_NAMES = ("request", "load_ack", "termination", "sampling", "token_digest")
+SEGMENT_NAMES = (
+    "index",
+    "policy",
+    "load_ack",
+    "termination",
+    "prompt_digest",
+    "token_count",
+    "token_digest",
+)
+
+
+def validate_result_header(request, result, *, partial=False):
+    exact_fields(result, (*RESULT_NAMES, "segments") if partial else RESULT_NAMES)
     if RolloutRequest.decode(result["request"]) != request:
         raise ValueError("rollout result does not match its requested policy or attempt")
     text(result["load_ack"], "load acknowledgement")
@@ -143,8 +155,84 @@ def validate_result_header(request, result):
         raise ValueError("cancelled rollout cannot be accepted for training")
 
 
-def validate_result(request, result, token_ids, logprobs):
-    validate_result_header(request, result)
+def validate_result(request, result, token_ids, logprobs, *, prompt_ids=None, partial=False):
+    validate_result_header(request, result, partial=partial)
     validate_tokens(token_ids, logprobs)
     if result["token_digest"] != digest([token_ids, logprobs]):
         raise ValueError("rollout result token/probability digest mismatch")
+    if partial:
+        if prompt_ids is None:
+            raise ValueError("partial rollout validation requires the turn's prompt tokens")
+        validate_segments(request, result, len(token_ids))
+        offset = 0
+        for segment in result["segments"]:
+            end = offset + segment["token_count"]
+            if segment["prompt_digest"] != digest(list(prompt_ids) + list(token_ids[:offset])):
+                raise ValueError("partial rollout segment resumed from a different context")
+            if segment["token_digest"] != digest([token_ids[offset:end], logprobs[offset:end]]):
+                raise ValueError("partial rollout segment token/probability digest mismatch")
+            offset = end
+
+
+def same_lineage(policy, reference):
+    """Whether two policy identities differ only in their version within one run."""
+    return (
+        policy.run_id,
+        policy.base_revision,
+        policy.tokenizer_digest,
+        policy.template_digest,
+    ) == (
+        reference.run_id,
+        reference.base_revision,
+        reference.tokenizer_digest,
+        reference.template_digest,
+    ) and policy.adapter_revision == f"{policy.run_id}/policy/{policy.policy_version}"
+
+
+def validate_segments(request, result, token_count):
+    """Check one turn's partial-rollout segments; return the policy versions that generated it.
+
+    APRIL aborts unfinished generations before each weight update and resumes them, under the next
+    policy, from the tokens they already produced. A turn is then a sequence of segments: every
+    segment but the last was cancelled by that abort, the last ended normally, and each records the
+    policy the engine had acknowledged when it was admitted. Versions never decrease, start no
+    earlier than the policy the turn was requested under, and share that policy's run lineage.
+    """
+    segments = result.get("segments")
+    if not isinstance(segments, list) or not segments:
+        raise ValueError("partial rollout result must list its generation segments")
+    previous = request.policy.policy_version
+    if not same_lineage(request.policy, request.policy):
+        raise ValueError("partial rollout request policy has an invalid adapter lineage")
+    total = 0
+    versions = []
+    for index, segment in enumerate(segments):
+        exact_fields(segment, SEGMENT_NAMES)
+        if integer(segment["index"], "segment index") != index:
+            raise ValueError("partial rollout segments are out of order")
+        policy = PolicyIdentity.decode(segment["policy"])
+        if not same_lineage(policy, request.policy):
+            raise ValueError("partial rollout segment policy belongs to another run")
+        if policy.policy_version < previous:
+            raise ValueError("partial rollout segment policy versions must not decrease")
+        previous = policy.policy_version
+        versions.append(previous)
+        text(segment["load_ack"], "segment load acknowledgement")
+        text(segment["prompt_digest"], "segment prompt digest")
+        text(segment["token_digest"], "segment token digest")
+        total += integer(segment["token_count"], "segment token count")
+        last = index == len(segments) - 1
+        if not last and segment["termination"] != "cancelled":
+            raise ValueError("only the final partial rollout segment may end normally")
+        if last and segment["termination"] not in {"stop", "length", "cancelled"}:
+            raise ValueError("unknown partial rollout segment termination")
+    if segments[0]["prompt_digest"] != request.prompt_digest:
+        raise ValueError("partial rollout does not start from its requested context")
+    if total != token_count:
+        raise ValueError("partial rollout segments do not cover the turn's tokens")
+    final = segments[-1]["termination"]
+    if result["termination"] != ("length" if final == "cancelled" else final):
+        raise ValueError("partial rollout termination does not match its final segment")
+    if final == "cancelled" and token_count != result["sampling"].get("max_tokens"):
+        raise ValueError("a cancelled final segment must end exactly at the token limit")
+    return min(versions), max(versions)

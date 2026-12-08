@@ -26,6 +26,7 @@ class ContractRolloutClient(ObservedRolloutClient):
         super().__init__(client)
         self._scope = ContextVar("rollout_contract", default=None)
         self._model_identity = None
+        self._partial = None
 
     @contextmanager
     def episode_contract(self, agent, identity):
@@ -33,6 +34,7 @@ class ContractRolloutClient(ObservedRolloutClient):
             raise ValueError("rollout V1 GRPO adapter supports training episodes only")
         if self._model_identity is None:
             self._model_identity = agent_model_identity(agent)
+            self._partial = partial_rollouts(agent)
         policy = policy_identity(self._model_identity, identity["optimizer_step"] - 1)
         definition = agent.config.actor_rollout_ref.rollout.logprobs_mode
         token = self._scope.set(
@@ -77,7 +79,14 @@ class ContractRolloutClient(ObservedRolloutClient):
             **kwargs,
         )
         result = output.extra_fields.get(RESULT_FIELD)
-        validate_result(request, result, output.token_ids, output.log_probs)
+        validate_result(
+            request,
+            result,
+            output.token_ids,
+            output.log_probs,
+            prompt_ids=prompt_ids,
+            partial=self._partial,
+        )
         scope["turns"].append(
             (list(prompt_ids), list(output.token_ids), list(output.log_probs), result)
         )
@@ -150,7 +159,9 @@ class ContractRolloutClient(ObservedRolloutClient):
             output.response_logprobs,
             output.response_mask,
             run_id=scope["policy"].run_id,
-            optimizer_step=scope["identity"]["optimizer_step"],
+            # a partial rollout's training step is chosen later; ingestion bounds its policies
+            optimizer_step=None if self._partial else scope["identity"]["optimizer_step"],
+            partial=self._partial,
         )
         output.extra_fields.pop(RESULT_FIELD, None)
         output.extra_fields[EPISODE_FIELD] = receipt
@@ -169,6 +180,11 @@ def agent_model_identity(agent):
     )
 
 
+def partial_rollouts(agent):
+    options = agent.config.actor_rollout_ref.model.runtime_options
+    return options.get("rollout_mode", "sync") == "april"
+
+
 def expected_policy(agent, version):
     if not hasattr(agent, "_rollout_model_identity"):
         agent._rollout_model_identity = agent_model_identity(agent)
@@ -183,7 +199,13 @@ def validate_queue_rollouts(
     accepted,
     expected_policy,
     logprob_definition,
+    partial=False,
 ):
+    """Check every queued row's receipt before it can enter optimization.
+
+    ``expected_policy`` maps a submission step to the policy that step's requests must name. Partial
+    rollouts are trained at ``optimizer_step`` but may have been submitted at an earlier step.
+    """
     import transfer_queue as tq
 
     fields = tq.kv_batch_get(
@@ -210,8 +232,12 @@ def validate_queue_rollouts(
             fields["response_mask"][index].tolist(),
             run_id=run_id,
             optimizer_step=optimizer_step,
+            partial=partial,
         )
-        if request.policy != expected_policy or request.logprob_definition != logprob_definition:
+        if (
+            request.policy != expected_policy(request.optimizer_step - 1)
+            or request.logprob_definition != logprob_definition
+        ):
             raise ValueError("rollout policy or logprob definition does not match the trainer")
         for field, expected in (
             ("index", request.sample_index),
@@ -220,7 +246,9 @@ def validate_queue_rollouts(
         ):
             if integer(fields[field][index], field) != expected:
                 raise ValueError("rollout receipt identity does not match its training row")
-        key = (request.sample_index, request.rollout_ordinal)
+        # APRIL can train a slow generation of an example next to a later generation of the same
+        # example; they differ by submission step. Sync rows all share the trained step.
+        key = (request.optimizer_step, request.sample_index, request.rollout_ordinal)
         if key in pending or key in accepted:
             raise ValueError("duplicate logical rollout at training ingestion")
         pending.add(key)

@@ -22,7 +22,12 @@ def test_request_identity_survives_upstream_routing_and_tensor_ingestion(monkeyp
         validate_queue_rollouts,
     )
     from flash.engine.worker.train.rl.child.transport import RolloutContractTransport
-    from tests.test_versioned_rollout_contract import Server, episode_output, load, request
+    from tests.test_versioned_rollout_contract import (
+        Server,
+        episode_output,
+        expected_policy,
+        load,
+    )
 
     server = Server()
     routed_ids = []
@@ -74,7 +79,7 @@ def test_request_identity_survives_upstream_routing_and_tensor_ingestion(monkeyp
         run_id="run-a",
         optimizer_step=1,
         accepted=set(),
-        expected_policy=request().policy,
+        expected_policy=expected_policy,
         logprob_definition="processed_logprobs",
     )
 
@@ -195,8 +200,11 @@ def test_trainer_validates_before_native_batch_padding(monkeypatch):
     )
 
     def validate(batch, **kwargs):
-        assert kwargs["expected_policy"].policy_version == 0
+        # requests name the policy before their submission step: version 0 for step 1
+        assert kwargs["expected_policy"](0).policy_version == 0
+        assert kwargs["expected_policy"](3).adapter_revision == "run-a/policy/3"
         assert kwargs["optimizer_step"] == 1
+        assert kwargs["partial"] is False
         events.append("validated")
 
     def balance(self, batch, metrics, **kwargs):

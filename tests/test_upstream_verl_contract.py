@@ -11,7 +11,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _config(algorithm):
+def _config(algorithm, **options):
     from flash.engine.worker.train.core.child.launch import configure
     from flash.engine.worker.train.core.child.options import RuntimeOptions
 
@@ -24,7 +24,47 @@ def _config(algorithm):
         from tests.test_rl_train import _overrides_cfg
 
         overrides = build_verl_overrides(_overrides_cfg())
-    return configure(RuntimeOptions(algorithm, 10, "ready"), overrides)
+    return configure(RuntimeOptions(algorithm, 10, "ready", **options), overrides)
+
+
+def test_april_rollouts_select_upstream_colocated_async_with_dropless_staleness():
+    from verl.trainer.ppo.v1.replay_buffer import ReplayBufferAsync
+    from verl.utils.config import validate_config
+
+    from flash.engine.worker.train.core.child.replay import BoundedReplayBufferAsync
+    from flash.engine.worker.train.core.rollout.modes import (
+        APRIL_MAX_POLICY_SPAN,
+        APRIL_WARMUP_BATCHES,
+    )
+    from flash.engine.worker.train.rl.child.trainer import (
+        FlashAprilGrpoTrainer,
+        FlashGrpoTrainer,
+        grpo_trainer_class,
+    )
+    from flash.engine.worker.train.rl.child.transport import PartialRolloutContractTransport
+
+    sync = _config("grpo")
+    assert sync.trainer.v1.trainer_mode == "sync"
+    assert grpo_trainer_class(sync) is FlashGrpoTrainer
+    config = _config("grpo", rollout_mode="april")
+    validate_config(config, use_reference_policy=False, use_critic=False)
+    v1 = config.trainer.v1
+    assert v1.trainer_mode == "colocate_async"
+    assert v1.colocate_async.num_warmup_batches == APRIL_WARMUP_BATCHES
+    assert v1.sampler.max_off_policy_threshold == APRIL_MAX_POLICY_SPAN
+    assert v1.sampler.max_off_policy_strategy == "wait"
+    assert config.actor_rollout_ref.model.runtime_options["rollout_mode"] == "april"
+    assert grpo_trainer_class(config) is FlashAprilGrpoTrainer
+    assert issubclass(BoundedReplayBufferAsync, ReplayBufferAsync)
+
+    trainer = FlashAprilGrpoTrainer.__new__(FlashAprilGrpoTrainer)
+    trainer.config = config
+    clients = []
+    trainer.llm_server_manager = SimpleNamespace(
+        get_client=lambda client_cls: clients.append(client_cls)
+    )
+    trainer.get_llm_client()
+    assert clients == [PartialRolloutContractTransport]
 
 
 @pytest.mark.parametrize("algorithm", ["sft", "grpo"])

@@ -7,8 +7,15 @@ from tensordict import TensorDict
 from verl import DataProto
 from verl.workers.utils.padding import response_to_nested
 
-from flash.engine.worker.train.core.child.trainer import FlashSyncTrainer
-from flash.engine.worker.train.rl.child.contract import expected_policy, validate_queue_rollouts
+from flash.engine.worker.train.core.child.trainer import (
+    FlashColocateAsyncTrainer,
+    FlashSyncTrainer,
+)
+from flash.engine.worker.train.rl.child.contract import (
+    expected_policy,
+    partial_rollouts,
+    validate_queue_rollouts,
+)
 from flash.engine.worker.train.rl.child.credit import apply_per_turn_credit
 
 
@@ -26,11 +33,17 @@ def require_trainable_responses(batch):
         )
 
 
-class FlashGrpoTrainer(FlashSyncTrainer):
+class FlashGrpoPolicy:
     def get_llm_client(self):
-        from flash.engine.worker.train.rl.child.transport import RolloutContractTransport
+        from flash.engine.worker.train.rl.child.transport import (
+            PartialRolloutContractTransport,
+            RolloutContractTransport,
+        )
 
-        return self.llm_server_manager.get_client(client_cls=RolloutContractTransport)
+        transport = (
+            PartialRolloutContractTransport if partial_rollouts(self) else RolloutContractTransport
+        )
+        return self.llm_server_manager.get_client(client_cls=transport)
 
     def _balance_batch(self, batch, metrics, **kwargs):
         if getattr(self, "_rollout_contract_step", None) != self.global_steps:
@@ -38,11 +51,12 @@ class FlashGrpoTrainer(FlashSyncTrainer):
             self._accepted_rollouts = set()
         validate_queue_rollouts(
             batch,
-            expected_policy=expected_policy(self, self.global_steps - 1),
+            expected_policy=lambda version: expected_policy(self, version),
             logprob_definition=self.config.actor_rollout_ref.rollout.logprobs_mode,
             run_id=self.runtime.rollout_run_id,
             optimizer_step=self.global_steps,
             accepted=self._accepted_rollouts,
+            partial=partial_rollouts(self),
         )
         return super()._balance_batch(batch, metrics, **kwargs)
 
@@ -57,6 +71,23 @@ class FlashGrpoTrainer(FlashSyncTrainer):
         # rollout correction can reject the last trainable tokens after advantage calculation.
         require_trainable_responses(batch)
         return super()._update_actor(batch, metrics)
+
+
+class FlashGrpoTrainer(FlashGrpoPolicy, FlashSyncTrainer):
+    pass
+
+
+class FlashAprilGrpoTrainer(FlashGrpoPolicy, FlashColocateAsyncTrainer):
+    pass
+
+
+def grpo_trainer_class(config):
+    mode = config.trainer.v1.trainer_mode
+    if mode == "sync":
+        return FlashGrpoTrainer
+    if mode == "colocate_async":
+        return FlashAprilGrpoTrainer
+    raise ValueError(f"unsupported GRPO trainer mode {mode!r}")
 
 
 def _object_column(values):

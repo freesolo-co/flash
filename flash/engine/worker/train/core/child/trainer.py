@@ -1,9 +1,10 @@
-"""Shared synchronous trainer policy using upstream Verl's V1 lifecycle hooks."""
+"""Shared trainer policy using upstream Verl's V1 lifecycle hooks (sync and APRIL)."""
 
 import contextlib
 
 from omegaconf import OmegaConf
 from verl.trainer.ppo.utils import Role
+from verl.trainer.ppo.v1.trainer_colocate_async import PPOTrainerColocateAsync
 from verl.trainer.ppo.v1.trainer_sync import PPOTrainerSync
 
 from flash.engine.worker.runtime.phases import training_phase
@@ -11,12 +12,17 @@ from flash.engine.worker.train.core.child import checkpoint_schedule
 from flash.engine.worker.train.core.child.options import RuntimeOptions
 from flash.engine.worker.train.core.child.queue import _init_transfer_queue
 from flash.engine.worker.train.core.child.readiness import publish_ready
-from flash.engine.worker.train.core.child.replay import BoundedReplayBuffer
+from flash.engine.worker.train.core.child.replay import (
+    BoundedReplayBuffer,
+    BoundedReplayBufferAsync,
+)
 from flash.engine.worker.train.core.child.tracking import publish_tracking_link
 from flash.engine.worker.train.core.lifecycle.timing import checkpoint_phase
 
 
-class FlashSyncTrainer(PPOTrainerSync):
+class FlashTrainerPolicy:
+    """Flash's lifecycle policy, independent of the upstream rollout scheduling mode."""
+
     def __init__(self, config):
         self.runtime = RuntimeOptions.decode(dict(config.actor_rollout_ref.model.runtime_options))
         super().__init__(config)
@@ -30,10 +36,12 @@ class FlashSyncTrainer(PPOTrainerSync):
 
     def _build_replay_buffer(self):
         sampler = self.config.trainer.v1.sampler
-        return BoundedReplayBuffer(
+        mode = self.config.trainer.v1.trainer_mode
+        buffer = BoundedReplayBuffer if mode == "sync" else BoundedReplayBufferAsync
+        return buffer(
             self,
-            trainer_mode="sync",
-            trainer_config=self.config.trainer.v1.sync,
+            trainer_mode=mode,
+            trainer_config=self.config.trainer.v1.get(mode, {}),
             max_off_policy_threshold=sampler.max_off_policy_threshold,
             max_off_policy_strategy=sampler.max_off_policy_strategy,
             sampler_kwargs=sampler.sampler_kwargs,
@@ -72,13 +80,21 @@ class FlashSyncTrainer(PPOTrainerSync):
         return super().on_train_begin()
 
 
+class FlashSyncTrainer(FlashTrainerPolicy, PPOTrainerSync):
+    pass
+
+
+class FlashColocateAsyncTrainer(FlashTrainerPolicy, PPOTrainerColocateAsync):
+    """APRIL: abort unfinished rollouts when a step has enough groups, resume after the update."""
+
+
 class FlashTaskRunner:
     def run(self, config):
         import transfer_queue as tq
 
         options = RuntimeOptions.decode(dict(config.actor_rollout_ref.model.runtime_options))
         from flash.engine.worker.train.rl.child.rollout import FlashGrpoManager
-        from flash.engine.worker.train.rl.child.trainer import FlashGrpoTrainer
+        from flash.engine.worker.train.rl.child.trainer import grpo_trainer_class
 
         OmegaConf.resolve(config)
         trainer = None
@@ -88,7 +104,7 @@ class FlashTaskRunner:
         _init_transfer_queue(tq.init, config.transfer_queue)
         try:
             with training_phase("trainer_initialization"):
-                trainer = FlashGrpoTrainer(config=config)
+                trainer = grpo_trainer_class(config)(config=config)
                 trainer.init()
             manager = FlashGrpoManager.create(
                 config=config,

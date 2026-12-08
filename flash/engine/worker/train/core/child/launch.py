@@ -55,6 +55,8 @@ def configure(options, overrides):
             )
             config.trainer.use_v1 = True
             config.trainer.v1.trainer_mode = "sync"
+            if options.rollout_mode == "april":
+                configure_april(config)
             config.transfer_queue.enable = True
             agent = config.actor_rollout_ref.rollout.agent
             agent.agent_loop_manager_class = (
@@ -68,6 +70,20 @@ def configure(options, overrides):
             engine.strategy = "flash_" + str(engine.strategy)
     auto_set_device(config)
     return config
+
+
+def configure_april(config):
+    """Active partial rollouts on the colocated engine (verl ``colocate_async``)."""
+    from flash.engine.worker.train.core.rollout.modes import (
+        APRIL_MAX_POLICY_SPAN,
+        APRIL_WARMUP_BATCHES,
+    )
+
+    v1 = config.trainer.v1
+    v1.trainer_mode = "colocate_async"
+    v1.colocate_async.num_warmup_batches = APRIL_WARMUP_BATCHES
+    v1.sampler.max_off_policy_threshold = APRIL_MAX_POLICY_SPAN
+    v1.sampler.max_off_policy_strategy = "wait"
 
 
 def run(algorithm, argv=None):
