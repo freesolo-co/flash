@@ -228,12 +228,28 @@ def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None, cost_of=N
         return _wait_for_price(gpus, run_id, gpu_count, deadline_at, log, cost_of)
 
 
+def _queued_since(run_id: str) -> float:
+    """When ``run_id`` joined the Spot queue: the price wait counts from here.
+
+    The queue board is on disk and keeps a run's entry time while it waits, so a control-plane
+    restart (every deploy) resumes the wait instead of starting the 4 h over. A run that got a VM
+    leaves the board, so after a preemption its wait starts fresh. Unknown: now.
+    """
+    now = time.time()
+    try:
+        view = queue_board.view(run_id)
+        entered = float(view.entered_at) if view is not None else now
+    except Exception:
+        return now
+    return entered if 0 < entered <= now else now
+
+
 def _wait_for_price(gpus, run_id, gpu_count, deadline_at, log, cost_of):
     from flash.runner.lifecycle.startup import record_startup_stage
     from flash.runner.lifecycle.status import _update
     from flash.runner.supervise.errors import _RunCancelled
 
-    started = time.time()
+    started = _queued_since(run_id)
 
     while time.time() < deadline_at:
         _raise_if_cancelled(run_id)

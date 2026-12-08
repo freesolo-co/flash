@@ -985,3 +985,33 @@ def test_startup_script_is_valid_cloud_config_within_the_size_limit(monkeypatch)
     assert refs == ["pyz", "py"]
     assert "/mnt/local" not in bootstrap.WORKER
     assert "foundrypf" not in bootstrap.WORKER
+
+
+def test_the_price_wait_survives_a_control_plane_restart(monkeypatch):
+    """A run already queued for 5 h (per the on-disk queue board) has waited 5 h, not 0."""
+    from flash.providers.nebius import queue_board
+
+    offers = [Offer("H100", 1, 1.0, "eu-north1")]
+    _queue(monkeypatch, offers, {"eu-north1"})
+    entered = time.time() - 5 * 3600
+    monkeypatch.setattr(queue_board, "view", lambda run: SimpleNamespace(entered_at=entered))
+    waited = []
+
+    def entry_check(offers, gpus, count, cost_of, waited_s):
+        waited.append(waited_s)
+        return offers, None
+
+    monkeypatch.setattr(queue, "_entry_check", entry_check)
+    queue.wait_for_price("H100", "run", deadline_at=time.time() + 100)
+    assert waited[0] >= 5 * 3600 - 5
+
+
+def test_a_run_new_to_the_queue_starts_its_wait_now(monkeypatch):
+    from flash.providers.nebius import queue_board
+
+    monkeypatch.setattr(queue_board, "view", lambda run: None)
+    assert abs(queue._queued_since("run") - time.time()) < 5
+    monkeypatch.setattr(
+        queue_board, "view", lambda run: SimpleNamespace(entered_at=time.time() + 60)
+    )
+    assert abs(queue._queued_since("run") - time.time()) < 5  # a clock-skewed future entry: now
