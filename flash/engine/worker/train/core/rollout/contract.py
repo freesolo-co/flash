@@ -206,10 +206,16 @@ def validate_segments(request, result, token_count):
         raise ValueError("partial rollout request policy has an invalid adapter lineage")
     total = 0
     versions = []
+    previous_index = -1
     for index, segment in enumerate(segments):
         exact_fields(segment, SEGMENT_NAMES)
-        if integer(segment["index"], "segment index") != index:
+        # engine segment numbers increase; a structured-output turn interrupted by a pause restarts
+        # from its prompt, so the dropped attempt's numbers are skipped. the first kept segment must
+        # start from the requested context and each later one from the tokens before it.
+        segment_index = integer(segment["index"], "segment index")
+        if segment_index <= previous_index:
             raise ValueError("partial rollout segments are out of order")
+        previous_index = segment_index
         policy = PolicyIdentity.decode(segment["policy"])
         if not same_lineage(policy, request.policy):
             raise ValueError("partial rollout segment policy belongs to another run")

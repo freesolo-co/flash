@@ -424,6 +424,8 @@ def _validate_effective_spec(public_spec: JobSpec, worker_spec: JobSpec) -> None
         # platform-managed artifact repo: stripped from the public spec (digest-protected), so the
         # reconstructed public spec carries only the default. exclude it from the structural check.
         "hf_repo",
+        # operator rollout-scheduler override: managed, so the public spec never carries it.
+        "rollout_mode",
     ]
     # rank and alpha diverge between the halves ONLY on a warm start, where the source adapter's
     # topology is authoritative and _prepared_warm_start_specs() writes it onto the worker spec.
@@ -434,7 +436,11 @@ def _validate_effective_spec(public_spec: JobSpec, worker_spec: JobSpec) -> None
     if public_ref or internal_ref:
         excluded_train_fields += ["lora_rank", "lora_alpha"]
     for train_field in excluded_train_fields:
-        effective_train[train_field] = public_train.get(train_field)
+        # mirror presence as well as value: to_internal_dict omits some unset keys (rollout_mode)
+        if train_field in public_train:
+            effective_train[train_field] = public_train[train_field]
+        else:
+            effective_train.pop(train_field, None)
     effective["train"] = effective_train
     public_environment = dict(public["environment"])
     effective_environment = dict(effective["environment"])
