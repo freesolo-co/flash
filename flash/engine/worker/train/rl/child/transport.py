@@ -38,11 +38,16 @@ class PartialRolloutContractTransport(FullyAsyncLLMServerClient):
             raise ValueError("partial rollouts require an explicit positive max_tokens")
         if SEGMENT_FIELD in params:
             raise ValueError("rollout segment envelope was already attached")
+        # a grammar cannot resume mid-response: an interrupted structured-output turn restarts from
+        # its prompt under the new policy, and the aborted attempt is dropped from the turn
+        restart = params.get("structured_outputs") is not None
         token_ids, log_probs, results, versions = [], [], [], []
         first_extra = None
+        calls = 0
         while True:
             call = dict(params, max_tokens=limit - len(token_ids))
-            call[SEGMENT_FIELD] = {"index": len(results)}
+            call[SEGMENT_FIELD] = {"index": calls}
+            calls += 1
             output = await super(FullyAsyncLLMServerClient, self).generate(
                 request_id,
                 prompt_ids=list(prompt_ids) + token_ids,
@@ -62,6 +67,9 @@ class PartialRolloutContractTransport(FullyAsyncLLMServerClient):
             aborted = output.stop_reason in _ABORTED
             if not aborted or len(token_ids) >= limit:
                 break
+            if restart:
+                token_ids, log_probs, results, versions = [], [], [], []
+                first_extra = None
             # upstream waits the same interval before resuming an aborted request
             await asyncio.sleep(1)
         last_result = results[-1][0]

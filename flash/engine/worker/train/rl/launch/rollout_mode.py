@@ -1,14 +1,12 @@
 """Choose the GRPO rollout scheduler for a run: Flash decides, users never configure it.
 
 APRIL (active partial rollouts) pauses unfinished generations across each weight update and resumes
-them under the new policy, so a step never waits on its slowest rollout. It applies only where a
-pause cannot change what the run generates or how it is graded:
-
-- single-turn: a multi-turn episode keeps one policy per environment interaction;
-- no structured outputs: a resumed request would restart the grammar from the response start;
-- no stop sequences: a stop string split by a pause would not be matched after the resume;
-- at least (warm-up + 1) batches of distinct prompts: the warm-up and first batches share a
-  submission step, and rollout identities would collide if they revisited an example.
+them under the new policy, so a step never waits on its slowest rollout. Single- and multi-turn
+episodes, images and stop sequences all resume (a stop string split by a pause is cut where vLLM
+would have stopped, see ``missed_stop_length``); a structured-output turn cannot resume its grammar
+mid-response, so an interrupted one restarts from its prompt under the new policy. Only a dataset
+with fewer than (warm-up + 1) batches of distinct prompts cannot use APRIL: the warm-up and first
+batches share a submission step, and rollout identities would collide if they revisited an example.
 
 Every other run is scheduled synchronously. An operator override on the internal spec
 (``train.rollout_mode``) forces one scheduler, and an ineligible forced APRIL fails at launch.
@@ -23,20 +21,26 @@ from flash.engine.worker.train.core.rollout.modes import APRIL, APRIL_WARMUP_BAT
 # 2 seeds x 30 steps, 1.39-1.50x per step and -31% cost, held-out index APRIL - sync = -0.5 points
 # (95% CI -1.8..+0.6), within noise.
 AUTO_APRIL = True
-# Longest completion cap APRIL is chosen for automatically. The A/Bs ran caps up to 1,536 tokens;
-# published losses from partial rollouts (RollVerify, arXiv 2610.09914) were at 32K, where a
+# Longest per-turn completion cap APRIL is chosen for automatically. The A/Bs ran caps up to 1,536
+# tokens; published losses from partial rollouts (RollVerify, arXiv 2610.09914) were at 32K, where a
 # rollout's tokens span more policies. Longer caps stay synchronous until measured.
 AUTO_APRIL_MAX_COMPLETION_TOKENS = 4096
+# Whether multi-turn runs are chosen automatically. 2026-12-08 A/Bs (9B-Base, H200, 30 steps, one
+# seed): tau (7.7 turns, uniform ~2.6K-token episodes) was 1.13x SLOWER (57.5 -> 64.8 s/step, the
+# pause and resume of long contexts cost more than the 2 s of tail it removed) at equal reward;
+# miniwob (7 turns, screenshots, structured outputs) was 1.40x faster and -29% cost, but its reward
+# trailed sync late (0.343 vs 0.405 over steps 17-24). Multi-turn stays synchronous until a
+# multi-seed held-out A/B shows a win.
+AUTO_APRIL_MULTI_TURN = False
+# Whether single-turn runs with stop sequences / structured outputs are chosen automatically. Their
+# APRIL handling (cut at a split stop string, restart an interrupted grammar) is unit-tested but has
+# no single-turn live A/B yet; operators can force it to measure one.
+AUTO_APRIL_STOP_SEQUENCES = False
+AUTO_APRIL_STRUCTURED_OUTPUTS = False
 
 
-def april_blocker(train, *, multi_turn: bool, prompt_count: int, prompts_per_step: int) -> str:
+def april_blocker(train, *, prompt_count: int, prompts_per_step: int) -> str:
     """Why APRIL cannot schedule this run, or "" when it can."""
-    if multi_turn:
-        return "multi-turn episodes keep one policy per environment interaction"
-    if getattr(train, "structured_outputs", ""):
-        return "a resumed structured-output generation would restart its grammar"
-    if getattr(train, "stop_sequences", ()):
-        return "a stop sequence split by a pause would not be matched after the resume"
     needed = (APRIL_WARMUP_BATCHES + 1) * int(prompts_per_step)
     if int(prompt_count) < needed:
         return f"needs at least {needed} training prompts, the dataset has {prompt_count}"
@@ -53,9 +57,7 @@ def choose_rollout_mode(
 ) -> str:
     """The scheduler for this run; logs the choice and its reason."""
     forced = getattr(train, "rollout_mode", None) if train is not None else None
-    blocker = april_blocker(
-        train, multi_turn=multi_turn, prompt_count=prompt_count, prompts_per_step=prompts_per_step
-    )
+    blocker = april_blocker(train, prompt_count=prompt_count, prompts_per_step=prompts_per_step)
     if forced == APRIL and blocker:
         raise ValueError(f"rollout_mode override 'april' cannot schedule this run: {blocker}")
     if forced in (SYNC, APRIL):
@@ -70,8 +72,14 @@ def choose_rollout_mode(
                 f"{AUTO_APRIL_MAX_COMPLETION_TOKENS}-token limit for automatic APRIL"
             ),
         )
+    elif multi_turn and not AUTO_APRIL_MULTI_TURN:
+        mode, reason = SYNC, "automatic APRIL is off for multi-turn runs"
+    elif getattr(train, "stop_sequences", ()) and not AUTO_APRIL_STOP_SEQUENCES:
+        mode, reason = SYNC, "automatic APRIL is off for runs with stop sequences"
+    elif getattr(train, "structured_outputs", "") and not AUTO_APRIL_STRUCTURED_OUTPUTS:
+        mode, reason = SYNC, "automatic APRIL is off for structured-output runs"
     elif AUTO_APRIL:
-        mode, reason = APRIL, "eligible single-turn run"
+        mode, reason = APRIL, f"eligible {'multi' if multi_turn else 'single'}-turn run"
     else:
         mode, reason = SYNC, "automatic APRIL is off"
     print(f"[rl-verl] rollout scheduler: {mode} ({reason})", flush=True)
