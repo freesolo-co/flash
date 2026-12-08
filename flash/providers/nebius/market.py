@@ -26,13 +26,14 @@ first. A stopped Spot run requeues and resumes from its last checkpoint, so the 
 above the pool's recent high::
 
     bid = max(1.02 * highest hourly price of that pool in the last 7 days,
-              1.40 * live price)
+              1.20 * live price)
 
 The second term keeps a VM that starts near its pool's weekly high from being stopped at once:
-Nebius moves prices every 15 minutes, and in the last week's 15-minute data the price rose by
-38% or more within an hour of a start only 5% of the time.
+Nebius moves prices every 15 minutes, so the bid stays at least 20% over the price the VM started
+at. (The backtest used 1.40: a 38%+ rise within an hour of a start happened only 5% of the time.
+1.20 bids less at the cost of more price stops for runs that start near the weekly high.)
 
-rounded up to $0.05 so VMs share a bounded set of immutable pricing policies.
+The bid is rounded up to $0.06 so VMs share a bounded set of immutable pricing policies.
 
 The constants were chosen by backtesting 30 days of Nebius prices with simulated concurrent
 queues (2-6 runs/hour, 8-24 VM slots per region): against the fixed per-class cap this cost
@@ -77,8 +78,8 @@ CAP_QUANTILE = 0.90
 BID_WINDOW_S = 7 * 86400
 BID_MULTIPLE = Decimal("1.02")
 # the bid is never less than this multiple of the live price at start (no instant preemption)
-BID_LIVE_HEADROOM = Decimal("1.40")
-BID_STEP_USD = Decimal("0.05")
+BID_LIVE_HEADROOM = Decimal("1.20")
+BID_STEP_USD = Decimal("0.06")
 FALLBACK_BID_TARIFF_MULTIPLE = Decimal("2")
 
 TARIFF_PERIOD_S = 3 * 86400
