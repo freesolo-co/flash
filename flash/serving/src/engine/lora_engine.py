@@ -123,9 +123,11 @@ class _LoraEngineImpl(TextPromptTokenizer):
         self.engine = AsyncLLMEngine.from_engine_args(
             AsyncEngineArgs(**kwargs), stat_loggers=[self.engine_stats.factory]
         )
-        from flash.serving.src.engine.warmup import warmup
+        from flash.serving.src.engine.warmup import warmup, warmup_images
 
         await warmup(self.engine, self.tokenizer, int(kwargs.get("max_num_seqs", 8)))
+        if supports_image_input(self.base_model) and getattr(self, "processor", None) is not None:
+            await warmup_images(self)
         # No in-engine kernel-patching hook runs here (2026-07-05 35B outage post-mortem): under
         # vLLM V1 the model executes in a SEPARATE EngineCore process, so patching this process's
         # vLLM classes never reaches the running model — and a prior attempt's extra CUDA context +

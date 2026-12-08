@@ -82,12 +82,16 @@ def test_entry_low_needs_enough_history(monkeypatch):
     assert market.entry_low([("H100", "eu-north1")], lambda g, u: u, now=NOW) is None
 
 
-def test_entry_bar_doubles_every_hour_and_lifts_after_four_hours():
+def test_entry_bar_rises_linearly_and_lifts_after_four_hours():
     assert market.entry_bar(1.0, 0) == 1.0
-    assert market.entry_bar(1.0, HOUR / 2) == pytest.approx(2**0.5)
-    assert market.entry_bar(1.0, HOUR) == pytest.approx(2.0)
+    assert market.entry_bar(1.0, -60) == 1.0  # clock skew never lowers the bar below the low
+    assert market.entry_bar(1.0, HOUR / 2) == pytest.approx(1.75)
+    assert market.entry_bar(1.0, HOUR) == pytest.approx(2.5)
     assert market.entry_bar(1.0, 2 * HOUR) == pytest.approx(4.0)
-    assert market.entry_bar(1.0, 4 * HOUR - 60) < 16.0
+    assert market.entry_bar(0.8, 2 * HOUR) == pytest.approx(3.2)  # scales with the low
+    # equal steps of wait raise the bar by equal amounts
+    assert market.entry_bar(1.0, 3 * HOUR) - market.entry_bar(1.0, 2 * HOUR) == pytest.approx(1.5)
+    assert market.entry_bar(1.0, 4 * HOUR - 60) == pytest.approx(1 + 1.5 * (4 - 1 / 60))
     assert market.entry_bar(1.0, 4 * HOUR) == math.inf
     assert market.entry_bar(None, 0) == math.inf
 
@@ -113,6 +117,9 @@ def test_queue_waits_above_the_low_and_starts_at_it(monkeypatch, one_region):
     assert "240 more min" in why
     cheap = [Offer("H200", 1, 0.8, "eu-north1")]
     assert queue._entry_check(cheap, ("H200",), 1, None, 0) == (cheap, None)
+    # twice the low: the bar (0.80 * (1 + 1.5 h)) reaches it after 40 min, not before
+    assert queue._entry_check(dear, ("H200",), 1, None, 30 * 60)[0] == []
+    assert queue._entry_check(dear, ("H200",), 1, None, 40 * 60) == (dear, None)
     # after the max wait any price is taken
     assert queue._entry_check(dear, ("H200",), 1, None, 4 * HOUR) == (dear, None)
 
