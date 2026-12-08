@@ -33,13 +33,6 @@ logger = logging.getLogger(__name__)
 READY_POLL_SECONDS = 15
 # A ready worker whose /health keeps failing this long is released and replaced.
 UNHEALTHY_GRACE_SECONDS = 180
-# Reserved overflow spill. Exclusive reserved slots normally make a request wait for a free
-# sequence (seconds, on a warm GPU). Once requests have been waiting for SPILL_AFTER_SECONDS
-# (an overflow episode: waiters with no gap longer than SPILL_GAP_SECONDS), a request that finds
-# every reserved slot full goes to the model's Modal engine instead. 2026-12-07: with one slot
-# qualified, 9B Base sat at the 64-sequence cap for 70 minutes (p95 11 s) while Modal was idle.
-SPILL_AFTER_SECONDS = 30
-SPILL_GAP_SECONDS = 15
 
 
 class Replica:
@@ -81,9 +74,6 @@ class LambdaPool:
         self._changed = asyncio.Condition()
         self.capacity = sequence_capacity(model)
         self.router = None  # reserved.Router once reserved replicas are synced in
-        self._overflow_since = None  # start of the current reserved overflow episode
-        self._overflow_seen = 0.0  # last moment a request waited or was spilled
-        self.spilled = 0
 
     # ---- reserved H100 slots (vm/reserved.py) -------------------------------------------------
     def _reserved(self):
@@ -93,28 +83,6 @@ class LambdaPool:
     def exclusive(self):
         """Served only by its reserved slots: no on-demand launches, no Modal fallback."""
         return bool(self._reserved())
-
-    def note_overflow(self, now=None):
-        """A request found every reserved slot full (it waits or is spilled)."""
-        now = time.monotonic() if now is None else now
-        if self._overflow_since is None or now - self._overflow_seen > SPILL_GAP_SECONDS:
-            self._overflow_since = now
-        self._overflow_seen = now
-
-    def should_spill(self, key=None, now=None):
-        """Whether this request goes to Modal: exclusive reserved slots, a sustained overflow
-        episode, and no reserved slot with a free sequence for it right now."""
-        if not self.exclusive or self._overflow_since is None:
-            return False
-        now = time.monotonic() if now is None else now
-        if now - self._overflow_seen > SPILL_GAP_SECONDS:
-            self._overflow_since = None  # the episode ended
-            return False
-        if now - self._overflow_since < SPILL_AFTER_SECONDS or self._pick(None, key) is not None:
-            return False
-        self.note_overflow(now)  # spilled demand keeps the episode open: no wait/spill flapping
-        self.spilled += 1
-        return True
 
     async def sync_reserved(self, serving, transport_factory):
         """Make the pool's reserved replicas match ``serving`` (qualified records by slot)."""
@@ -209,8 +177,6 @@ class LambdaPool:
             try:
                 async with self._changed:
                     while (replica := self._pick(avoid, key)) is None:
-                        if self.exclusive:
-                            self.note_overflow()
                         if avoid is not None and not self._others(avoid):
                             raise WorkerError("No other Lambda worker is available", 503)
                         remaining = deadline - time.monotonic()
