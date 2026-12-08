@@ -1,6 +1,8 @@
 """One fixed Spot rate per GPU class, in USD per GPU-hour: what Flash estimates and charges.
 
-``hourly_usd`` is the customer rate. It does not limit what Flash pays Nebius: the price a run
+``rate_usd`` is the customer rate: ``market.tariff_usd`` (1.70 x the previous 3 days' median
+cheapest price, recomputed every 3 days), else the catalog ``hourly_usd``. It does not limit what
+Flash pays Nebius: the price a run
 waits for and the max price its VM runs under follow the market (``flash.providers.nebius.market``).
 ``keep_running_usd`` is unset in the catalog; set, it is an explicit fixed cap (paid smoke tests
 lower it to bound their spend): a VM is created only at or below it, and it is the VM's max price.
@@ -70,13 +72,25 @@ SPOT_GPUS = {
 LEGACY_SPOT_RATES = {"H100": Decimal("2.00"), "H200": Decimal("2.50")}
 
 
+def rate_usd(gpu: str) -> Decimal:
+    """The customer rate per GPU-hour now: the 3-day market rate, else the catalog rate."""
+    name = canonical_gpu(gpu)
+    try:
+        from flash.providers.nebius.market import tariff_usd
+
+        dynamic = tariff_usd(name)
+    except Exception:
+        dynamic = None
+    return dynamic if dynamic is not None else SPOT_GPUS[name].hourly_usd
+
+
 def tariff() -> dict[str, float]:
     """Current per-GPU-hour rate of every Spot class, as recorded on a run at submission."""
-    return {gpu: float(shape.hourly_usd) for gpu, shape in SPOT_GPUS.items()}
+    return {gpu: float(rate_usd(gpu)) for gpu in SPOT_GPUS}
 
 
 def hourly_rate(gpu: str) -> float:
-    return float(SPOT_GPUS[canonical_gpu(gpu)].hourly_usd)
+    return float(rate_usd(gpu))
 
 
 def accepts_price(gpu: str, value, *, currency: str, unit: str) -> bool:
@@ -99,7 +113,7 @@ MAX_SPOT_CARDS = max(count for shape in SPOT_GPUS.values() for count in shape.co
 
 def shape_price(gpu: str, count: int) -> Decimal:
     """Fixed rental price of ``count`` cards of ``gpu`` per hour: what Spot allocation ranks on."""
-    return SPOT_GPUS[canonical_gpu(gpu)].hourly_usd * count
+    return rate_usd(gpu) * count
 
 
 def priority(gpu: str) -> int:
@@ -113,7 +127,7 @@ def quote_rate() -> float:
     first), so quotes are an upper bound; settlement bills each stretch at the class it actually
     ran on (``flash.runner.accounting.spot_usage``).
     """
-    return max(float(shape.hourly_usd) for shape in SPOT_GPUS.values())
+    return max(float(rate_usd(gpu)) for gpu in SPOT_GPUS)
 
 
 def interchangeable(gpu: str, count: int) -> tuple[str, ...]:

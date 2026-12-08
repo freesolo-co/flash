@@ -20,7 +20,7 @@ def cmd_gpus(args) -> int:
     """List validated managed GPU classes, VRAM, and estimated $/hr."""
     from flash.providers.core.base import GPU_INFO
     from flash.providers.modal.pricing import static_rates as modal_static_rates
-    from flash.providers.nebius.pricing import SPOT_GPUS
+    from flash.providers.nebius.pricing import SPOT_GPUS, rate_usd
 
     modal_rates = modal_static_rates()
     infos = sorted(
@@ -30,11 +30,13 @@ def cmd_gpus(args) -> int:
         "Tip: GPU allocation is automatic.\n"
         "The allocator picks the cheapest validated class that fits; GPU classes are not "
         "user-selectable.\n"
-        'Set provider = "spot" (or spot = true) for Nebius Spot. Spot rates are fixed '
-        "estimates and charges.\n"
+        'Set provider = "spot" (or spot = true) for Nebius Spot. The Spot rates listed are what '
+        "a run is quoted and charged.\n"
         "Spot classes: H100, H200, B200, RTX Pro 6000 (a run takes the cheapest live Nebius price). "
-        "One fixed rate each, $1.26, $2.06, $2.66 and $1.56 per GPU-hour, whatever Nebius charges. "
-        "A queued run waits up to 4 hours for a price near the last 3 days' low, then takes the "
+        "One rate each, recomputed every 3 days as 1.7x the previous 3 days' median Nebius price "
+        "(fallback $1.26, $2.06, $2.66 and $1.56 per GPU-hour); a run keeps the rate it was quoted. "
+        "A queued run waits up to 4 hours for a price near the last 3 days' low (never above a pool's "
+        "7-day 90th-percentile price), then takes the "
         "fitting class with the lowest job cost; a running VM keeps running through price swings.\n"
         'Set provider = "lambda" for Lambda Cloud on-demand (A10, A100 SXM 40GB, H100, B200; no H200) '
         "at Lambda's live list price."
@@ -42,8 +44,7 @@ def cmd_gpus(args) -> int:
     if render.styled():
         rows = [(info.name, info.vram_gb, modal_rates.get(info.name)) for info in infos]
         rows += [
-            (name + " (Spot)", GPU_INFO[name].vram_gb, float(shape.hourly_usd))
-            for name, shape in SPOT_GPUS.items()
+            (name + " (Spot)", GPU_INFO[name].vram_gb, float(rate_usd(name))) for name in SPOT_GPUS
         ]
         print(tables.gpus_table(rows, tip))
         return 0
@@ -55,7 +56,7 @@ def cmd_gpus(args) -> int:
     for info in infos:
         modal_rate = modal_rates.get(info.name)
         print(f"{info.name:<16}{info.vram_gb:>5}G{fmt_rate(modal_rate):>11}")
-    for name, shape in SPOT_GPUS.items():
-        print(f"{name + ' (Spot)':<16}{GPU_INFO[name].vram_gb:>5}G{float(shape.hourly_usd):>11.3f}")
+    for name in SPOT_GPUS:
+        print(f"{name + ' (Spot)':<16}{GPU_INFO[name].vram_gb:>5}G{float(rate_usd(name)):>11.3f}")
     print(f"\n{tip}")
     return 0

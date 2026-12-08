@@ -89,10 +89,11 @@ def _queue_reason(
 def _entry_check(offers, gpus, gpu_count, cost_of, waited_s):
     """``(offers at or below the market entry bar, why the rest wait)``; see ``market``.
 
-    The bar is the 3-day P25 of the run's best hourly cost, rising with the wait so no run waits
-    past ``market.MAX_WAIT_S``. Costs are per step when ``cost_of`` prices every fitting class (live
-    and historical prices alike), else $/GPU-hour. Any failure here admits every offer: the market
-    check may only save money, never strand a run.
+    The bar is the 3-day P25 of the run's best hourly cost, doubling every hour waited and lifted
+    after ``market.MAX_WAIT_S``; every pool is also capped at
+    the P90 of its own price over 7 days. Costs are
+    per step when ``cost_of`` prices every fitting class (live and historical prices alike), else
+    $/GPU-hour. Any failure here admits every offer: the market check may only save money.
     """
     from flash.providers.nebius import market
     from flash.providers.nebius.config import regions
@@ -117,7 +118,22 @@ def _entry_check(offers, gpus, gpu_count, cost_of, waited_s):
         def value(gpu, usd):
             return float(usd) * factor[gpu] if gpu in factor else None
 
-        pools = {(o.gpu, sites[o.region].nebius_region) for o in offers if o.region in sites}
+        def region_of(o):
+            return sites[o.region].nebius_region if o.region in sites else None
+
+        def under_cap(o):
+            high = market.pool_cap(o.gpu, region_of(o)) if region_of(o) else None
+            return high is None or o.hourly_usd <= high * (1 + 1e-9)
+
+        capped = [o for o in offers if under_cap(o)]
+        if not capped:
+            best = min(offers, key=lambda o: value(o.gpu, o.hourly_usd))
+            return [], (
+                f"every live Spot price is above its pool's usual high (7-day P90; best ${best.hourly_usd:.2f}"
+                f"/GPU-hour, {best.gpu}); waiting for prices to come back down"
+            )
+        offers = capped
+        pools = {(o.gpu, region_of(o)) for o in offers if region_of(o)}
         low = market.entry_low(pools, value)
         bar = market.entry_bar(low, waited_s)
         kept = [o for o in offers if value(o.gpu, o.hourly_usd) <= bar * (1 + 1e-9)]
