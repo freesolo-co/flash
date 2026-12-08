@@ -5,12 +5,12 @@ Nobody tunes a price cap by hand: both numbers follow the market.
 Entry (when to create a VM). Every queue pass, the run's best live offer is compared with the
 25th percentile of the best price the run could have had in each of the last 3 days' hours (the
 same per-step cost the queue ranks on, at each hour's historical price). The bar doubles every
-hour the run waits; after ``MAX_WAIT_S`` (2 h) it is lifted. Every pool is always capped at its own
-highest hourly price of the last 3 days, so a run never starts into a price spike::
+hour the run waits; after ``MAX_WAIT_S`` (4 h) it is lifted. Every pool is always capped at the
+90th percentile of its own hourly price over the last 7 days, so a run never starts into a spike::
 
     h = hours waited
-    start on pool p if  cost(p) <= P25(last 3 days) * 2**h     (no bar once h >= 2)
-                   and  price(p) <= highest hourly price of p in the last 3 days
+    start on pool p if  cost(p) <= P25(last 3 days) * 2**h     (no bar once h >= 4)
+                   and  price(p) <= P90(hourly price of p, last 7 days)
 
 Linear (1 + 1.5h) and quadratic (1 + 0.75h^2) growth to the same 4x at 2 h backtested within
 0.2% of this on cost; exponential was the cheapest of the three.
@@ -31,8 +31,9 @@ rounded up to $0.05 so VMs share a bounded set of immutable pricing policies.
 
 The constants were chosen by backtesting 30 days of Nebius prices with simulated concurrent
 queues (2-6 runs/hour, 8-24 VM slots per region): against the fixed per-class cap this cost
-about 6-14% less per unit of work and every run got a GPU. A 1.5 h max wait sits between 1 h and
-4 h on cost (within ~1%) and bounds how long a run waits for price; a 2% bid margin stopped about one run in 80-140 for price
+about 6-14% less per unit of work and every run got a GPU. Lifting the bar at 2 h or 4 h made no
+difference at 4 accounts' capacity (32 VMs per region: average wait 0.7 h, none over 4 h); 4 h
+leaves the most room for a cheap price. A 2% bid margin stopped about one run in 80-140 for price
 (a new 7-day high) at the same cost as a 50% margin.
 
 Customer rate (what Flash charges per GPU-hour), recomputed every 3 days::
@@ -64,7 +65,10 @@ ENTRY_WINDOW_S = 3 * 86400
 ENTRY_QUANTILE = 0.25
 # the entry bar multiplies by ENTRY_GROWTH every hour waited: P25 * ENTRY_GROWTH ** hours
 ENTRY_GROWTH = 2.0
-MAX_WAIT_S = 2 * 3600
+MAX_WAIT_S = 4 * 3600
+# no pool starts above this quantile of its own hourly price over this window
+CAP_WINDOW_S = 7 * 86400
+CAP_QUANTILE = 0.90
 BID_WINDOW_S = 7 * 86400
 BID_MULTIPLE = Decimal("1.02")
 # the bid is never less than this multiple of the live price at start (no instant preemption)
@@ -213,10 +217,11 @@ def entry_bar(low: float | None, waited_s: float) -> float:
     return low * ENTRY_GROWTH ** (waited_s / 3600)
 
 
-def pool_high(gpu: str, nebius_region: str, *, now: float | None = None) -> float | None:
-    """Highest hourly price (USD per GPU-hour) of a pool over the entry window; None if unknown.
+def pool_cap(gpu: str, nebius_region: str, *, now: float | None = None) -> float | None:
+    """The entry cap (USD per GPU-hour) of a pool: P90 of its hourly price over 7 days, or None.
 
-    The entry cap: a run never starts on a pool priced above its own recent high.
+    A run never starts on a pool priced above it, even after the wait. In the backtest this cost
+    no runs, and versus the 3-day max it saved ~0.7% for ~1.5 h more average wait.
     """
     from flash.providers.nebius.pricing import SPOT_GPUS
 
@@ -225,8 +230,10 @@ def pool_high(gpu: str, nebius_region: str, *, now: float | None = None) -> floa
         return None
     now = time.time() if now is None else now
     points = history().get((shape.platform_in(nebius_region), nebius_region), [])
-    recent = [usd for at, usd in points if at >= now - ENTRY_WINDOW_S]
-    return max(recent) if len(recent) >= MIN_ENTRY_POINTS else None
+    recent = sorted(usd for at, usd in points if at >= now - CAP_WINDOW_S)
+    if len(recent) < MIN_ENTRY_POINTS:
+        return None
+    return recent[min(len(recent) - 1, int(CAP_QUANTILE * len(recent)))]
 
 
 def tariff_usd(gpu: str, *, now: float | None = None) -> Decimal | None:

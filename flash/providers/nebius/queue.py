@@ -90,7 +90,8 @@ def _entry_check(offers, gpus, gpu_count, cost_of, waited_s):
     """``(offers at or below the market entry bar, why the rest wait)``; see ``market``.
 
     The bar is the 3-day P25 of the run's best hourly cost, doubling every hour waited and lifted
-    after ``market.MAX_WAIT_S``; every pool is also capped at its own 3-day high price. Costs are
+    after ``market.MAX_WAIT_S``; every pool is also capped at
+    the P90 of its own price over 7 days. Costs are
     per step when ``cost_of`` prices every fitting class (live and historical prices alike), else
     $/GPU-hour. Any failure here admits every offer: the market check may only save money.
     """
@@ -121,14 +122,14 @@ def _entry_check(offers, gpus, gpu_count, cost_of, waited_s):
             return sites[o.region].nebius_region if o.region in sites else None
 
         def under_cap(o):
-            high = market.pool_high(o.gpu, region_of(o)) if region_of(o) else None
+            high = market.pool_cap(o.gpu, region_of(o)) if region_of(o) else None
             return high is None or o.hourly_usd <= high * (1 + 1e-9)
 
         capped = [o for o in offers if under_cap(o)]
         if not capped:
             best = min(offers, key=lambda o: value(o.gpu, o.hourly_usd))
             return [], (
-                f"every live Spot price is above its pool's 3-day high (best ${best.hourly_usd:.2f}"
+                f"every live Spot price is above its pool's usual high (7-day P90; best ${best.hourly_usd:.2f}"
                 f"/GPU-hour, {best.gpu}); waiting for prices to come back down"
             )
         offers = capped

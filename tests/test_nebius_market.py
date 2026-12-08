@@ -82,12 +82,13 @@ def test_entry_low_needs_enough_history(monkeypatch):
     assert market.entry_low([("H100", "eu-north1")], lambda g, u: u, now=NOW) is None
 
 
-def test_entry_bar_doubles_every_hour_and_lifts_after_two_hours():
+def test_entry_bar_doubles_every_hour_and_lifts_after_four_hours():
     assert market.entry_bar(1.0, 0) == 1.0
     assert market.entry_bar(1.0, HOUR / 2) == pytest.approx(2**0.5)
     assert market.entry_bar(1.0, HOUR) == pytest.approx(2.0)
-    assert market.entry_bar(1.0, 2 * HOUR - 60) < 4.0
-    assert market.entry_bar(1.0, 2 * HOUR) == math.inf
+    assert market.entry_bar(1.0, 2 * HOUR) == pytest.approx(4.0)
+    assert market.entry_bar(1.0, 4 * HOUR - 60) < 16.0
+    assert market.entry_bar(1.0, 4 * HOUR) == math.inf
     assert market.entry_bar(None, 0) == math.inf
 
 
@@ -102,16 +103,18 @@ def one_region(monkeypatch):
 
 
 def test_queue_waits_above_the_low_and_starts_at_it(monkeypatch, one_region):
-    _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): _flat(0.8, spike=2.0)})
+    # 60 h at $0.80 and 12 h at $2.00: low (P25) $0.80, cap (P90) $2.00
+    usual = _flat(0.8, hours=60) + [(NOW - (60 + h) * HOUR, 2.0) for h in range(12)]
+    _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): usual})
     dear = [Offer("H200", 1, 1.6, "eu-north1")]
     kept, why = queue._entry_check(dear, ("H200",), 1, None, 0)
     assert kept == []
     assert "100% above its 3-day low" in why
-    assert "120 more min" in why
+    assert "240 more min" in why
     cheap = [Offer("H200", 1, 0.8, "eu-north1")]
     assert queue._entry_check(cheap, ("H200",), 1, None, 0) == (cheap, None)
     # after the max wait any price is taken
-    assert queue._entry_check(dear, ("H200",), 1, None, 2 * HOUR) == (dear, None)
+    assert queue._entry_check(dear, ("H200",), 1, None, 4 * HOUR) == (dear, None)
 
 
 def test_queue_compares_cost_per_step_so_a_faster_card_can_be_at_its_low(monkeypatch, one_region):
@@ -235,12 +238,14 @@ def test_every_rate_reader_uses_the_dynamic_rate(monkeypatch):
     assert pricing.quote_rate() == 2.66  # the costliest class
 
 
-def test_no_pool_starts_above_its_own_three_day_high_even_after_the_wait(monkeypatch, one_region):
-    _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): _flat(0.8, spike=1.5)})
+def test_no_pool_starts_above_its_own_seven_day_p90_even_after_the_wait(monkeypatch, one_region):
+    # 60 hours at $0.80 and 13 at $1.50: the 7-day P90 is $1.50
+    usual = _flat(0.8, hours=60) + [(NOW - (60 + h) * HOUR, 1.5) for h in range(13)]
+    _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): usual})
     spike = [Offer("H200", 1, 1.6, "eu-north1")]
     kept, why = queue._entry_check(spike, ("H200",), 1, None, 5 * HOUR)
     assert kept == []
-    assert "above its pool's 3-day high" in why
+    assert "above its pool's usual high" in why
     at_high = [Offer("H200", 1, 1.5, "eu-north1")]
     assert queue._entry_check(at_high, ("H200",), 1, None, 5 * HOUR) == (at_high, None)
 
@@ -263,4 +268,12 @@ def test_the_cap_is_per_pool_so_a_full_cheap_pool_never_strands_a_run(monkeypatc
         {("gpu-h200-sxm", "eu-north1"): _flat(0.8), ("gpu-h200-sxm", "us-central1"): _flat(2.5)},
     )
     dear = [Offer("H200", 1, 2.5, "us-central1")]
-    assert queue._entry_check(dear, ("H200",), 1, None, 2 * HOUR) == (dear, None)
+    assert queue._entry_check(dear, ("H200",), 1, None, 4 * HOUR) == (dear, None)
+
+
+def test_pool_cap_is_the_seven_day_p90(monkeypatch):
+    monkeypatch.setattr(market.time, "time", lambda: NOW)
+    prices = [1.0] * 150 + [2.0] * 10  # the top 6% is a spike
+    points = [(NOW - (168 - i) * HOUR, p) for i, p in enumerate(prices)]
+    _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): points})
+    assert market.pool_cap("H200", "eu-north1") == 1.0  # not the $2.00 spike
