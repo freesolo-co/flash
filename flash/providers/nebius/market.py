@@ -4,16 +4,21 @@ Nobody tunes a price cap by hand: both numbers follow the market.
 
 Entry (when to create a VM). Every queue pass, the run's best live offer is compared with the
 25th percentile of the best price the run could have had in each of the last 3 days' hours (the
-same per-step cost the queue ranks on, at each hour's historical price). The bar doubles every
-hour the run waits; after ``MAX_WAIT_S`` (4 h) it is lifted. Every pool is always capped at the
-90th percentile of its own hourly price over the last 7 days, so a run never starts into a spike::
+same per-step cost the queue ranks on, at each hour's historical price). The bar rises linearly,
+by 1.5x the low for every hour the run waits; after ``MAX_WAIT_S`` (4 h) it is lifted. Every pool
+is always capped at the 90th percentile of its own hourly price over the last 7 days, so a run
+never starts into a spike::
 
     h = hours waited
-    start on pool p if  cost(p) <= P25(last 3 days) * 2**h     (no bar once h >= 4)
+    start on pool p if  cost(p) <= P25(last 3 days) * (1 + 1.5 h)   (no bar once h >= 4)
                    and  price(p) <= P90(hourly price of p, last 7 days)
 
-Linear (1 + 1.5h) and quadratic (1 + 0.75h^2) growth to the same 4x at 2 h backtested within
-0.2% of this on cost; exponential was the cheapest of the three.
+The curve's shape barely matters; its early slope does. In a 30-day backtest (5-minute queue
+passes, tuned on the first half, scored on the second, 2-20 runs/hour, short 0.3-2 GPU-hour and
+3-20 GPU-hour runs, 8 or 24 VMs per region) exponential 2**h, quadratic and linear growth all sat
+on one cost-versus-wait line. 1.5 is the smallest slope whose mean and P90 wait were no worse than
+2**h in every training scenario; on the test half it cost 0.0-0.7% more per unit of work with
+18-40% shorter queue waits.
 
 Bid (the Nebius pricing-policy max price a VM runs under). You pay the live Spot price, never the
 bid; the bid only decides when Nebius stops the VM and, when capacity is tight, who is served
@@ -63,8 +68,8 @@ SERIES_URL = "https://api.nebius.cloud/billing/v1alpha1/spot-price/list-series"
 
 ENTRY_WINDOW_S = 3 * 86400
 ENTRY_QUANTILE = 0.25
-# the entry bar multiplies by ENTRY_GROWTH every hour waited: P25 * ENTRY_GROWTH ** hours
-ENTRY_GROWTH = 2.0
+# the entry bar rises by ENTRY_SLOPE x the low every hour waited: P25 * (1 + ENTRY_SLOPE * hours)
+ENTRY_SLOPE = 1.5
 MAX_WAIT_S = 4 * 3600
 # no pool starts above this quantile of its own hourly price over this window
 CAP_WINDOW_S = 7 * 86400
@@ -225,7 +230,7 @@ def entry_bar(low: float | None, waited_s: float) -> float:
     waited_s = max(0.0, waited_s)
     if waited_s >= MAX_WAIT_S:
         return math.inf
-    return low * ENTRY_GROWTH ** (waited_s / 3600)
+    return low * (1 + ENTRY_SLOPE * waited_s / 3600)
 
 
 def pool_cap(gpu: str, nebius_region: str, *, now: float | None = None) -> float | None:
