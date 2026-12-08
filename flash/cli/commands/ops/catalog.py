@@ -35,7 +35,7 @@ def cmd_gpus(args) -> int:
         "Spot classes: H100, H200, B200, RTX Pro 6000 (a run takes the cheapest live Nebius price). "
         "One rate each, recomputed every 3 days as 1.7x the previous 3 days' median Nebius price "
         "(fallback $1.26, $2.06, $2.66 and $1.56 per GPU-hour); a run keeps the rate it was quoted. "
-        "A queued run waits up to 4 hours for a price near the last 3 days' low (never above a pool's "
+        "A queued run waits up to 90 minutes for a price near the last 3 days' low (never above a pool's "
         "7-day 90th-percentile price), then takes the "
         "fitting class with the lowest job cost; a running VM keeps running through price swings.\n"
         'Set provider = "lambda" for Lambda Cloud on-demand (A10, A100 SXM 40GB, H100, B200; no H200) '

@@ -4,26 +4,34 @@ Nobody tunes a price cap by hand: both numbers follow the market.
 
 Entry (when to create a VM). Every queue pass, the run's best live offer is compared with the
 25th percentile of the best price the run could have had in each of the last 3 days' hours (the
-same per-step cost the queue ranks on, at each hour's historical price). The bar rises linearly
-from that low to the 90th percentile of the same hourly best over the last 7 days, reaching it
-after ``MAX_WAIT_S`` (4 h), when it is lifted. The slope therefore follows the market's own spread
-(volatility): a calm market climbs gently, a swinging one steeply, and every run is offered
-anything short of a spike within 4 h. Every pool is always capped at the 90th percentile of its
-own hourly price over the last 7 days, so a run never starts into a spike::
+same per-step cost the queue ranks on, at each hour's historical price). The bar rises
+logarithmically from that low to the 90th percentile of the same hourly best over the last 7 days:
+steeply at first, then flattening, reaching the top after ``MAX_WAIT_S`` (90 min), when it is
+lifted. The climb spans the market's own spread (volatility), so a calm market climbs gently and a
+swinging one steeply, and every run is offered anything short of a spike within 90 min. Every pool
+is always capped at the 90th percentile of its own hourly price over the last 7 days, so a run
+never starts into a spike::
 
-    h = hours waited, low = P25(best, last 3 days), top = max(low, P90(best, last 7 days))
-    start on pool p if  cost(p) <= low + (top - low) * h / 4   (no bar once h >= 4)
+    w = minutes waited, low = P25(best, last 3 days), top = max(low, P90(best, last 7 days))
+    start on pool p if  cost(p) <= low + (top - low) * ln(1 + w/15) / ln(1 + 90/15)
+                                                              (no bar once w >= 90)
                    and  price(p) <= P90(hourly price of p, last 7 days)
 
-Replayed on the week to 2026-12-08 (a run arriving every hour, hourly prices): every H200, B200
-and RTX Pro 6000 run started within 4 h (median 0-2 h) at the same average entry price as fixed
-slopes 0.2 and 1.5; H100 runs that waited longer were held by their pool's P90 cap, not the bar.
+The bar covers ~36% of the climb after 15 min, ~56% after 30 min and ~83% after 60 min.
 
-The curve's shape barely matters; its early slope does. In a 30-day backtest (5-minute queue
-passes, tuned on the first half, scored on the second, 2-20 runs/hour, short 0.3-2 GPU-hour and
-3-20 GPU-hour runs, 8 or 24 VMs per region) exponential 2**h, quadratic and linear growth all sat
-on one cost-versus-wait line; a fixed slope of 1.5 passed the pools' 7-day P90 within 25-60 min,
-leaving only the cap, so the slope is now set by each run's market (2026-12-08).
+Replayed on the week to 2026-12-08 21:30Z (a run arriving every 15 min, H100/H200/B200/RTX Pro
+6000 in every priced region, queue passes every 15 min, capacity not limiting): median wait
+0.25 h, p90 1.5 h, none over 2 h; on the last two days, when prices sat at their weekly highs and
+the previous linear 4 h bar left runs waiting a median 3.75 h, median 1.5 h (mean 1.0 h). Average
+entry cost was the same as the 4 h bar's in both windows (1.23x and ~1.67x the 3-day low): waiting
+longer bought no cheaper GPUs, so the wait was cut (user target: median wait ~1 h, logarithmic
+rise; 2026-12-08). Logarithmic variants lifted at 2-4 h, and linear ones at 1.5-4 h, all had the
+same entry cost and only longer waits.
+
+The curve's shape barely matters for cost; when the market sits above its 7-day P90, only the
+lift time does. In a 30-day backtest (5-minute queue passes, tuned on the first half, scored on
+the second, 2-20 runs/hour, short 0.3-2 GPU-hour and 3-20 GPU-hour runs, 8 or 24 VMs per region)
+exponential 2**h, quadratic and linear growth all sat on one cost-versus-wait line.
 
 Bid (the Nebius pricing-policy max price a VM runs under). You pay the live Spot price, never the
 bid; the bid only decides when Nebius stops the VM and, when capacity is tight, who is served
@@ -73,11 +81,13 @@ SERIES_URL = "https://api.nebius.cloud/billing/v1alpha1/spot-price/list-series"
 
 ENTRY_WINDOW_S = 3 * 86400
 ENTRY_QUANTILE = 0.25
-# the entry bar climbs linearly from the low to this quantile of the hourly best over
+# the entry bar climbs logarithmically from the low to this quantile of the hourly best over
 # ENTRY_TOP_WINDOW_S, reaching it at MAX_WAIT_S, when it is lifted
 ENTRY_TOP_QUANTILE = 0.90
 ENTRY_TOP_WINDOW_S = 7 * 86400
-MAX_WAIT_S = 4 * 3600
+MAX_WAIT_S = 90 * 60
+# time scale of the logarithmic climb: ln(1 + waited / ENTRY_CURVE_S) / ln(1 + MAX_WAIT_S / ...)
+ENTRY_CURVE_S = 15 * 60
 # no pool starts above this quantile of its own hourly price over this window
 CAP_WINDOW_S = 7 * 86400
 CAP_QUANTILE = 0.90
@@ -241,8 +251,8 @@ def _quantile(ordered: list[float], q: float) -> float:
 def entry_bar(span: tuple[float, float] | None, waited_s: float) -> float:
     """The most a run that has waited ``waited_s`` accepts, in ``span``'s units (inf = anything).
 
-    ``span`` is ``entry_range``'s ``(low, top)``: the bar climbs linearly from low to top over
-    ``MAX_WAIT_S`` and is lifted there.
+    ``span`` is ``entry_range``'s ``(low, top)``: the bar climbs logarithmically from low to top
+    over ``MAX_WAIT_S`` (fast at first, on the time scale ``ENTRY_CURVE_S``) and is lifted there.
     """
     if span is None:
         return math.inf
@@ -250,7 +260,8 @@ def entry_bar(span: tuple[float, float] | None, waited_s: float) -> float:
     waited_s = max(0.0, waited_s)
     if waited_s >= MAX_WAIT_S:
         return math.inf
-    return low + (top - low) * waited_s / MAX_WAIT_S
+    climb = math.log1p(waited_s / ENTRY_CURVE_S) / math.log1p(MAX_WAIT_S / ENTRY_CURVE_S)
+    return low + (top - low) * climb
 
 
 def pool_cap(gpu: str, nebius_region: str, *, now: float | None = None) -> float | None:
