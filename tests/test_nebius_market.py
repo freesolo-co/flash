@@ -277,3 +277,17 @@ def test_pool_cap_is_the_seven_day_p90(monkeypatch):
     points = [(NOW - (168 - i) * HOUR, p) for i, p in enumerate(prices)]
     _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): points})
     assert market.pool_cap("H200", "eu-north1") == 1.0  # not the $2.00 spike
+
+
+def test_gpu_catalog_lists_the_dynamic_spot_rates(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from flash.cli.commands.ops import catalog
+    from flash.cli.ui import render
+
+    monkeypatch.setattr(market, "tariff_usd", lambda gpu, now=None: Decimal("1.43"))
+    monkeypatch.setattr(render, "styled", lambda: False)
+    catalog.cmd_gpus(SimpleNamespace(json=False))
+    rows = [line for line in capsys.readouterr().out.splitlines() if "(Spot)" in line]
+    assert len(rows) == 4
+    assert all(row.rstrip().endswith("1.430") for row in rows)

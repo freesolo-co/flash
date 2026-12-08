@@ -49,6 +49,9 @@ class PreparedJob:
     # display-only typical charge (``CostEstimate.expected_usd``). ``estimated_cost_usd`` stays the
     # cap that affordability authorizes; nothing holds or bills on this one.
     expected_cost_usd: float | None = None
+    # the Spot rates the estimate was priced at, persisted as ``submitted_spot_rates`` so billing
+    # uses exactly the quoted rates even if a 3-day rate update lands before the run is saved.
+    spot_rates: dict[str, float] | None = None
 
 
 def _with_model_disk(spec: JobSpec, info) -> dict:
@@ -161,7 +164,11 @@ def prepare_job(
     from flash.cost.currency import usd_amount
     from flash.cost.spec import estimate_for_spec
 
+    spot_rates = _spot_tariff(worker_spec)
     estimate = estimate_for_spec(worker_spec)
+    if _spot_tariff(worker_spec) != spot_rates:  # a rate update landed mid-quote: quote again
+        spot_rates = _spot_tariff(worker_spec)
+        estimate = estimate_for_spec(worker_spec)
     estimated_cost_usd = usd_amount(estimate.total_usd)
     expected = getattr(estimate, "expected_usd", None)
     expected_cost_usd = (
@@ -182,6 +189,7 @@ def prepare_job(
         adapter_identity=adapter_identity,
         prompt_budget=prompt_budget,
         expected_cost_usd=expected_cost_usd,
+        spot_rates=spot_rates,
     )
 
 
@@ -390,7 +398,9 @@ def _submit_prepared_job(
         ),
         submitted_lambda_scope=_lambda_submission_scope(public_spec),
         submitted_instance_providers=[n for n in available_providers() if n in INSTANCE_PROVIDERS],
-        submitted_spot_rates=_spot_tariff(public_spec),
+        submitted_spot_rates=(
+            prepared.spot_rates if prepared.spot_rates is not None else _spot_tariff(public_spec)
+        ),
     )
     save_kwargs = {
         "_run_deadline_at": status.created_at + float(public_spec.gpu.max_wall_seconds),
