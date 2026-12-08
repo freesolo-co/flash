@@ -210,7 +210,29 @@ def _parse(spec):
     return extra
 
 
-async def _cold_wave(engine, tokens, offset, lora=None, concurrency=8, prompt=1000, output=20):
+SCHEMAS = (
+    {
+        "type": "object",
+        "properties": {
+            "verdict": {"type": "string", "enum": ["yes", "no"]},
+            "score": {"type": "integer"},
+        },
+        "required": ["verdict", "score"],
+    },
+    {
+        "type": "object",
+        "properties": {
+            "label": {"type": "string"},
+            "reasons": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["label"],
+    },
+)
+
+
+async def _cold_wave(
+    engine, tokens, offset, lora=None, concurrency=8, prompt=1000, output=20, schema=None
+):
     """``concurrency`` simultaneous requests shaped like the slow first requests that cold
     27B/35B replicas served on 2026-12-07 (~1k-token prompts, ~20 output tokens)."""
     from vllm import SamplingParams
@@ -219,9 +241,22 @@ async def _cold_wave(engine, tokens, offset, lora=None, concurrency=8, prompt=10
         start = offset + index * prompt
         request_id = "cold-" + uuid.uuid4().hex
         began, first = time.monotonic(), None
+        if schema is None:
+            sampling = SamplingParams(
+                temperature=0.7, top_p=0.95, max_tokens=output, ignore_eos=True
+            )
+        else:  # structured output, as judge-style production calls send
+            from vllm.sampling_params import StructuredOutputsParams
+
+            sampling = SamplingParams(
+                temperature=0.7,
+                top_p=0.95,
+                max_tokens=output,
+                structured_outputs=StructuredOutputsParams(json=schema),
+            )
         stream = engine.engine.generate(
             {"prompt_token_ids": tokens[start : start + prompt]},
-            SamplingParams(temperature=0.7, top_p=0.95, max_tokens=output, ignore_eos=True),
+            sampling,
             request_id,
             lora_request=lora,
         )
@@ -239,6 +274,80 @@ async def _cold_wave(engine, tokens, offset, lora=None, concurrency=8, prompt=10
         "ttft_max": round(max(r[0] for r in rows), 3),
         "e2e_max": round(max(r[1] for r in rows), 3),
         "e2e_p50": _percentile([r[1] for r in rows], 0.5),
+    }
+
+
+def _png_data_url(seed, width=1280, height=800):
+    """A random screenshot-sized PNG as a data URL (noise blocks, so it is not trivially small)."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    rng = random.Random(seed)
+    image = Image.new("RGB", (width, height), (255, 255, 255))
+    pixels = image.load()
+    for _ in range(400):
+        x, y = rng.randrange(width - 40), rng.randrange(height - 40)
+        color = (rng.randrange(256), rng.randrange(256), rng.randrange(256))
+        for dx in range(0, 40, 2):
+            for dy in range(0, 40, 2):
+                pixels[x + dx, y + dy] = color
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+async def _image_wave(engine, seed, concurrency=8, output=20):
+    """``concurrency`` screenshot + question requests through Flash's own prompt preparation
+    (multimodal processor + chat template), then the engine: the path image requests take."""
+    from vllm import SamplingParams
+
+    from flash.serving.src.io.schemas import GenerateRequest
+
+    async def one(index):
+        payload = GenerateRequest.model_validate(
+            {
+                "model_id": engine.base_model,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": _png_data_url(seed + index)},
+                            },
+                            {"type": "text", "text": "Did the task succeed? Answer yes or no."},
+                        ],
+                    }
+                ],
+                "max_tokens": output,
+            }
+        )
+        began, first = time.monotonic(), None
+        prompt_input = await engine._prepare_prompt_input(payload, False)
+        prepared = time.monotonic() - began
+        stream = engine.engine.generate(
+            prompt_input,
+            SamplingParams(temperature=0.7, top_p=0.95, max_tokens=output, ignore_eos=True),
+            "img-" + uuid.uuid4().hex,
+        )
+        try:
+            async for item in stream:
+                if first is None and item.outputs and item.outputs[0].token_ids:
+                    first = time.monotonic() - began
+        finally:
+            await stream.aclose()
+            engine._close_prompt_images(prompt_input)
+        return prepared, first, time.monotonic() - began
+
+    async with asyncio.timeout(600):
+        rows = await asyncio.gather(*(one(i) for i in range(concurrency)))
+    return {
+        "prepare_max": round(max(r[0] for r in rows), 3),
+        "ttft_max": round(max(r[1] for r in rows), 3),
+        "e2e_max": round(max(r[2] for r in rows), 3),
+        "e2e_p50": _percentile([r[2] for r in rows], 0.5),
     }
 
 
@@ -282,10 +391,25 @@ async def _measure(spec, levels, seconds, warmup):
     result["boot_seconds"] = round(time.monotonic() - start, 1)
     result["gpu_memory_mib_after_boot"] = _gpu_memory()
     try:
+        # First image requests: vision encoder + processor are not covered by text-only warmup.
+        try:
+            result["image_first_wave"] = await _image_wave(engine, 1000)
+            result["image_second_wave"] = await _image_wave(engine, 2000)
+        except Exception as exc:
+            result["image_error"] = "".join(traceback.format_exception_only(exc)).strip()[-1500:]
+        print("COLD_RESULT", spec, json.dumps(result), flush=True)
         tokens = await asyncio.to_thread(_corpus_tokens, engine.tokenizer)
         # Cold start: the first wave after boot+warmup vs an identical second wave.
         result["cold_first_wave"] = await _cold_wave(engine, tokens, 100_000)
         result["cold_second_wave"] = await _cold_wave(engine, tokens, 120_000)
+        # First structured-output requests: grammar backend init, then a new schema, then a repeat.
+        result["json_first_wave"] = await _cold_wave(engine, tokens, 180_000, schema=SCHEMAS[0])
+        result["json_new_schema_wave"] = await _cold_wave(
+            engine, tokens, 200_000, schema=SCHEMAS[1]
+        )
+        result["json_same_schema_wave"] = await _cold_wave(
+            engine, tokens, 220_000, schema=SCHEMAS[0]
+        )
         print("COLD_RESULT", spec, json.dumps(result), flush=True)
         if model != MODEL:
             levels = []  # other models: cold waves only
@@ -361,7 +485,8 @@ def main(
     for spec in specs:
         _parse(spec)
     function = measure_configs.with_options(gpu=gpu)
-    results = function.remote(specs, [int(x) for x in levels.split(",")], seconds, warmup)
+    level_list = [int(x) for x in levels.split(",") if x.strip()]
+    results = function.remote(specs, level_list, seconds, warmup)
     path = Path(output)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(results, indent=2) + "\n")
