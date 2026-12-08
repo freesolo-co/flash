@@ -385,7 +385,7 @@ class TrainSpec:
     # previous step's policy and waits for its slowest rollout. "april" (active partial rollouts)
     # trains on the first complete groups, pauses unfinished rollouts across the weight update and
     # resumes them under the new policy, so their tokens span a bounded number of policy versions.
-    rollout_mode: str | None = field(default=None, metadata={"introduced_in": "1.5.36"})
+    rollout_mode: str | None = field(default=None, metadata={"introduced_in": "1.5.37"})
     kl_penalty_coef: float | None = field(default=None, metadata={"introduced_in": "0.2.0"})
     # grpo: fail the run after this many optimizer steps with a zero actor gradient and no positive
     # one yet (every group's rewards identical, usually a reward function that always fails).
