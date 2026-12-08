@@ -399,12 +399,30 @@ def _train(**overrides):
     return SimpleNamespace(**{**fields, **overrides})
 
 
-def _choose(train, *, multi_turn=False, prompt_count=64, prompts_per_step=16):
+def _choose(
+    train, *, multi_turn=False, prompt_count=64, prompts_per_step=16, max_completion_tokens=1536
+):
     from flash.engine.worker.train.rl.launch.rollout_mode import choose_rollout_mode
 
     return choose_rollout_mode(
-        train, multi_turn=multi_turn, prompt_count=prompt_count, prompts_per_step=prompts_per_step
+        train,
+        multi_turn=multi_turn,
+        prompt_count=prompt_count,
+        prompts_per_step=prompts_per_step,
+        max_completion_tokens=max_completion_tokens,
     )
+
+
+def test_completion_caps_beyond_the_measured_range_stay_synchronous(monkeypatch, capsys):
+    from flash.engine.worker.train.rl.launch import rollout_mode
+
+    monkeypatch.setattr(rollout_mode, "AUTO_APRIL", True)
+    cap = rollout_mode.AUTO_APRIL_MAX_COMPLETION_TOKENS
+    assert _choose(_train(), max_completion_tokens=cap) == "april"
+    assert _choose(_train(), max_completion_tokens=cap + 1) == "sync"
+    assert "limit for automatic APRIL" in capsys.readouterr().out
+    # an operator can still force it, e.g. to measure longer caps
+    assert _choose(_train(rollout_mode="april"), max_completion_tokens=cap * 8) == "april"
 
 
 def test_flash_schedules_eligible_runs_with_april_and_logs_why(monkeypatch, capsys):

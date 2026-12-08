@@ -18,8 +18,15 @@ from __future__ import annotations
 
 from flash.engine.worker.train.core.rollout.modes import APRIL, APRIL_WARMUP_BATCHES, SYNC
 
-# Whether eligible runs use APRIL when no override is set. Decided by the sync-vs-APRIL held-out A/B.
+# Whether eligible runs use APRIL when no override is set. The 2026-12-08 A/Bs (9B-Base, one H100):
+# GSM8K 1,024-token cap, 1.48x per step at equal reward; decision with thinking, 1,536-token cap,
+# 2 seeds x 30 steps, 1.39-1.50x per step and -31% cost, held-out index APRIL - sync = -0.5 points
+# (95% CI -1.8..+0.6), within noise.
 AUTO_APRIL = True
+# Longest completion cap APRIL is chosen for automatically. The A/Bs ran caps up to 1,536 tokens;
+# published losses from partial rollouts (RollVerify, arXiv 2610.09914) were at 32K, where a
+# rollout's tokens span more policies. Longer caps stay synchronous until measured.
+AUTO_APRIL_MAX_COMPLETION_TOKENS = 4096
 
 
 def april_blocker(train, *, multi_turn: bool, prompt_count: int, prompts_per_step: int) -> str:
@@ -37,7 +44,12 @@ def april_blocker(train, *, multi_turn: bool, prompt_count: int, prompts_per_ste
 
 
 def choose_rollout_mode(
-    train, *, multi_turn: bool, prompt_count: int, prompts_per_step: int
+    train,
+    *,
+    multi_turn: bool,
+    prompt_count: int,
+    prompts_per_step: int,
+    max_completion_tokens: int,
 ) -> str:
     """The scheduler for this run; logs the choice and its reason."""
     forced = getattr(train, "rollout_mode", None) if train is not None else None
@@ -50,6 +62,14 @@ def choose_rollout_mode(
         mode, reason = forced, "operator override"
     elif blocker:
         mode, reason = SYNC, blocker
+    elif int(max_completion_tokens) > AUTO_APRIL_MAX_COMPLETION_TOKENS:
+        mode, reason = (
+            SYNC,
+            (
+                f"completions up to {max_completion_tokens} tokens exceed the "
+                f"{AUTO_APRIL_MAX_COMPLETION_TOKENS}-token limit for automatic APRIL"
+            ),
+        )
     elif AUTO_APRIL:
         mode, reason = APRIL, "eligible single-turn run"
     else:

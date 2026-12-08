@@ -657,6 +657,7 @@ def _resolve_grpo_inputs(*, context: WorkerContext):
         multi_turn=multi_turn,
         prompt_count=len(prompts),
         prompts_per_step=int(schedule["prompts_per_step"]),
+        max_completion_tokens=int(lengths["max_completion"]),
     )
     pinned = {
         # verl always checkpoints (enable_gradient_checkpointing=True) and always asks for
