@@ -82,7 +82,7 @@ def test_entry_low_needs_enough_history(monkeypatch):
     assert market.entry_low([("H100", "eu-north1")], lambda g, u: u, now=NOW) is None
 
 
-def test_entry_bar_rises_linearly_and_lifts_after_four_hours():
+def test_entry_bar_rises_linearly_and_lifts_after_six_hours():
     assert market.entry_bar(1.0, 0) == 1.0
     assert market.entry_bar(1.0, -60) == 1.0  # clock skew never lowers the bar below the low
     assert market.entry_bar(1.0, HOUR / 2) == pytest.approx(1.75)
@@ -91,8 +91,9 @@ def test_entry_bar_rises_linearly_and_lifts_after_four_hours():
     assert market.entry_bar(0.8, 2 * HOUR) == pytest.approx(3.2)  # scales with the low
     # equal steps of wait raise the bar by equal amounts
     assert market.entry_bar(1.0, 3 * HOUR) - market.entry_bar(1.0, 2 * HOUR) == pytest.approx(1.5)
-    assert market.entry_bar(1.0, 4 * HOUR - 60) == pytest.approx(1 + 1.5 * (4 - 1 / 60))
-    assert market.entry_bar(1.0, 4 * HOUR) == math.inf
+    assert market.entry_bar(1.0, 4 * HOUR) == pytest.approx(7.0)
+    assert market.entry_bar(1.0, 6 * HOUR - 60) == pytest.approx(1 + 1.5 * (6 - 1 / 60))
+    assert market.entry_bar(1.0, 6 * HOUR) == math.inf
     assert market.entry_bar(None, 0) == math.inf
 
 
@@ -114,14 +115,14 @@ def test_queue_waits_above_the_low_and_starts_at_it(monkeypatch, one_region):
     kept, why = queue._entry_check(dear, ("H200",), 1, None, 0)
     assert kept == []
     assert "100% above its 3-day low" in why
-    assert "240 more min" in why
+    assert "360 more min" in why
     cheap = [Offer("H200", 1, 0.8, "eu-north1")]
     assert queue._entry_check(cheap, ("H200",), 1, None, 0) == (cheap, None)
     # twice the low: the bar (0.80 * (1 + 1.5 h)) reaches it after 40 min, not before
     assert queue._entry_check(dear, ("H200",), 1, None, 30 * 60)[0] == []
     assert queue._entry_check(dear, ("H200",), 1, None, 40 * 60) == (dear, None)
     # after the max wait any price is taken
-    assert queue._entry_check(dear, ("H200",), 1, None, 4 * HOUR) == (dear, None)
+    assert queue._entry_check(dear, ("H200",), 1, None, 6 * HOUR) == (dear, None)
 
 
 def test_queue_compares_cost_per_step_so_a_faster_card_can_be_at_its_low(monkeypatch, one_region):
@@ -272,7 +273,7 @@ def test_the_cap_is_per_pool_so_a_full_cheap_pool_never_strands_a_run(monkeypatc
         {("gpu-h200-sxm", "eu-north1"): _flat(0.8), ("gpu-h200-sxm", "us-central1"): _flat(2.5)},
     )
     dear = [Offer("H200", 1, 2.5, "us-central1")]
-    assert queue._entry_check(dear, ("H200",), 1, None, 4 * HOUR) == (dear, None)
+    assert queue._entry_check(dear, ("H200",), 1, None, 6 * HOUR) == (dear, None)
 
 
 def test_pool_cap_is_the_seven_day_p90(monkeypatch):

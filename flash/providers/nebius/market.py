@@ -5,12 +5,12 @@ Nobody tunes a price cap by hand: both numbers follow the market.
 Entry (when to create a VM). Every queue pass, the run's best live offer is compared with the
 25th percentile of the best price the run could have had in each of the last 3 days' hours (the
 same per-step cost the queue ranks on, at each hour's historical price). The bar rises linearly,
-by 1.5x the low for every hour the run waits; after ``MAX_WAIT_S`` (4 h) it is lifted. Every pool
+by 1.5x the low for every hour the run waits; after ``MAX_WAIT_S`` (6 h) it is lifted. Every pool
 is always capped at the 90th percentile of its own hourly price over the last 7 days, so a run
 never starts into a spike::
 
     h = hours waited
-    start on pool p if  cost(p) <= P25(last 3 days) * (1 + 1.5 h)   (no bar once h >= 4)
+    start on pool p if  cost(p) <= P25(last 3 days) * (1 + 1.5 h)   (no bar once h >= 6)
                    and  price(p) <= P90(hourly price of p, last 7 days)
 
 The curve's shape barely matters; its early slope does. In a 30-day backtest (5-minute queue
@@ -38,8 +38,8 @@ The bid is rounded up to $0.06 so VMs share a bounded set of immutable pricing p
 The constants were chosen by backtesting 30 days of Nebius prices with simulated concurrent
 queues (2-6 runs/hour, 8-24 VM slots per region): against the fixed per-class cap this cost
 about 6-14% less per unit of work and every run got a GPU. Lifting the bar at 2 h or 4 h made no
-difference at 4 accounts' capacity (32 VMs per region: average wait 0.7 h, none over 4 h); 4 h
-leaves the most room for a cheap price. A 2% bid margin stopped about one run in 80-140 for price
+difference at 4 accounts' capacity (32 VMs per region: average wait 0.7 h, none over 4 h); the
+limit is now 6 h (2026-12-08) to leave more room for a cheap price. A 2% bid margin stopped about one run in 80-140 for price
 (a new 7-day high) at the same cost as a 50% margin.
 
 Customer rate (what Flash charges per GPU-hour), recomputed every 3 days::
@@ -71,7 +71,7 @@ ENTRY_WINDOW_S = 3 * 86400
 ENTRY_QUANTILE = 0.25
 # the entry bar rises by ENTRY_SLOPE x the low every hour waited: P25 * (1 + ENTRY_SLOPE * hours)
 ENTRY_SLOPE = 1.5
-MAX_WAIT_S = 4 * 3600
+MAX_WAIT_S = 6 * 3600
 # no pool starts above this quantile of its own hourly price over this window
 CAP_WINDOW_S = 7 * 86400
 CAP_QUANTILE = 0.90

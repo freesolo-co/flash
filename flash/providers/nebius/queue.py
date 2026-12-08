@@ -232,7 +232,7 @@ def _queued_since(run_id: str) -> float:
     """When ``run_id`` joined the Spot queue: the price wait counts from here.
 
     The queue board is on disk and keeps a run's entry time while it waits, so a control-plane
-    restart (every deploy) resumes the wait instead of starting the 4 h over. A run that got a VM
+    restart (every deploy) resumes the wait instead of starting the wait over. A run that got a VM
     leaves the board, so after a preemption its wait starts fresh. Unknown: now.
     """
     now = time.time()
