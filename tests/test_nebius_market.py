@@ -67,33 +67,41 @@ def test_an_explicit_fixed_cap_is_the_bid(monkeypatch):
     assert market.bid_usd("H100", "eu-north1", 0.8, now=NOW) == Decimal("0.9")
 
 
-def test_entry_low_is_the_p25_of_hourly_best_cost_over_three_days(monkeypatch):
+def test_entry_range_is_the_3_day_p25_and_7_day_p90_of_hourly_best_cost(monkeypatch):
     # pool A is $1.00 every hour; pool B is $0.50 in a third of the hours, else $2.00
     a = [(NOW - h * HOUR, 1.0) for h in range(72)]
     b = [(NOW - h * HOUR, 0.5 if h % 3 == 0 else 2.0) for h in range(72)]
-    old = [(NOW - 100 * HOUR, 0.01)]  # outside the 3-day window
+    # older than 3 days: not in the low, but in the 7-day top
+    old = [(NOW - (100 + h) * HOUR, 3.0) for h in range(30)]
     _serve(monkeypatch, {("gpu-h100-sxm", "eu-north1"): a + old, ("gpu-h200-sxm", "eu-north1"): b})
     pools = [("H100", "eu-north1"), ("H200", "eu-north1")]
-    assert market.entry_low(pools, lambda gpu, usd: usd, now=NOW) == 0.5
+    assert market.entry_range(pools, lambda gpu, usd: usd, now=NOW) == (0.5, 3.0)
 
 
-def test_entry_low_needs_enough_history(monkeypatch):
+def test_entry_range_top_is_never_below_the_low(monkeypatch):
+    # a market that only rose: the week's P90 can sit under the last 3 days' P25
+    rising = [(NOW - h * HOUR, 2.0) for h in range(72)] + [
+        (NOW - (72 + h) * HOUR, 1.0) for h in range(96)
+    ]
+    _serve(monkeypatch, {("gpu-h100-sxm", "eu-north1"): rising})
+    assert market.entry_range([("H100", "eu-north1")], lambda g, u: u, now=NOW) == (2.0, 2.0)
+
+
+def test_entry_range_needs_enough_history(monkeypatch):
     _serve(monkeypatch, {("gpu-h100-sxm", "eu-north1"): _flat(1.0, 5)})
-    assert market.entry_low([("H100", "eu-north1")], lambda g, u: u, now=NOW) is None
+    assert market.entry_range([("H100", "eu-north1")], lambda g, u: u, now=NOW) is None
 
 
-def test_entry_bar_rises_linearly_and_lifts_after_six_hours():
-    assert market.entry_bar(1.0, 0) == 1.0
-    assert market.entry_bar(1.0, -60) == 1.0  # clock skew never lowers the bar below the low
-    assert market.entry_bar(1.0, HOUR / 2) == pytest.approx(1.1)
-    assert market.entry_bar(1.0, HOUR) == pytest.approx(1.2)
-    assert market.entry_bar(1.0, 2 * HOUR) == pytest.approx(1.4)
-    assert market.entry_bar(0.8, 2 * HOUR) == pytest.approx(1.12)  # scales with the low
-    # equal steps of wait raise the bar by equal amounts
-    assert market.entry_bar(1.0, 3 * HOUR) - market.entry_bar(1.0, 2 * HOUR) == pytest.approx(0.2)
-    assert market.entry_bar(1.0, 4 * HOUR) == pytest.approx(1.8)
-    assert market.entry_bar(1.0, 6 * HOUR - 60) == pytest.approx(1 + 0.2 * (6 - 1 / 60))
-    assert market.entry_bar(1.0, 6 * HOUR) == math.inf
+def test_entry_bar_climbs_from_low_to_top_over_four_hours_then_lifts():
+    assert market.entry_bar((1.0, 3.0), 0) == 1.0
+    assert market.entry_bar((1.0, 3.0), -60) == 1.0  # clock skew never lowers the bar below the low
+    assert market.entry_bar((1.0, 3.0), HOUR) == pytest.approx(1.5)
+    assert market.entry_bar((1.0, 3.0), 2 * HOUR) == pytest.approx(2.0)
+    # the slope follows the spread: a calm market climbs gently
+    assert market.entry_bar((1.0, 1.4), 2 * HOUR) == pytest.approx(1.2)
+    assert market.entry_bar((1.0, 1.0), 3 * HOUR) == pytest.approx(1.0)
+    assert market.entry_bar((1.0, 3.0), 4 * HOUR - 60) == pytest.approx(1 + 2 * (4 - 1 / 60) / 4)
+    assert market.entry_bar((1.0, 3.0), 4 * HOUR) == math.inf
     assert market.entry_bar(None, 0) == math.inf
 
 
@@ -115,14 +123,14 @@ def test_queue_waits_above_the_low_and_starts_at_it(monkeypatch, one_region):
     kept, why = queue._entry_check(dear, ("H200",), 1, None, 0)
     assert kept == []
     assert "100% above its 3-day low" in why
-    assert "360 more min" in why
+    assert "240 more min" in why
     cheap = [Offer("H200", 1, 0.8, "eu-north1")]
     assert queue._entry_check(cheap, ("H200",), 1, None, 0) == (cheap, None)
-    # twice the low: the bar (0.80 * (1 + 0.2 h)) reaches it after 5 h, not before
-    assert queue._entry_check(dear, ("H200",), 1, None, 4.5 * HOUR)[0] == []
-    assert queue._entry_check(dear, ("H200",), 1, None, 5 * HOUR) == (dear, None)
+    # twice the low: the bar climbs $0.80 -> $2.00 (the P90) over 4 h and reaches $1.60 at 2 h 40 m
+    assert queue._entry_check(dear, ("H200",), 1, None, 2.5 * HOUR)[0] == []
+    assert queue._entry_check(dear, ("H200",), 1, None, 2.75 * HOUR) == (dear, None)
     # after the max wait any price is taken
-    assert queue._entry_check(dear, ("H200",), 1, None, 6 * HOUR) == (dear, None)
+    assert queue._entry_check(dear, ("H200",), 1, None, 4 * HOUR) == (dear, None)
 
 
 def test_queue_compares_cost_per_step_so_a_faster_card_can_be_at_its_low(monkeypatch, one_region):
