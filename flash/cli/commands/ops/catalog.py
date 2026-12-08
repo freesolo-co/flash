@@ -30,7 +30,7 @@ def cmd_gpus(args) -> int:
         "Tip: GPU allocation is automatic.\n"
         "The allocator picks the cheapest validated class that fits; GPU classes are not "
         "user-selectable.\n"
-        'Set provider = "spot" (or spot = true) for Nebius Spot. The Spot rates below are what '
+        'Set provider = "spot" (or spot = true) for Nebius Spot. The Spot rates listed are what '
         "a run is quoted and charged.\n"
         "Spot classes: H100, H200, B200, RTX Pro 6000 (a run takes the cheapest live Nebius price). "
         "One rate each, recomputed every 3 days as 1.7x the previous 3 days' median Nebius price "

@@ -161,8 +161,6 @@ def test_history_keeps_the_last_good_copy_through_an_outage(monkeypatch):
 
 @pytest.mark.live_market
 def test_fetch_reads_every_page_and_drops_bad_points(monkeypatch):
-    import httpx
-
     def item(platform, region, points):
         return {
             "computeInstance": {"platform": platform},
@@ -188,12 +186,11 @@ def test_fetch_reads_every_page_and_drops_bad_points(monkeypatch):
         },
     }
 
-    def handler(request):
-        assert request.url.params["aggregation.granularity"] == "GRANULARITY_HOUR_1"
-        return httpx.Response(200, json=pages[request.url.params.get("pageToken", "")])
+    def get_json(params):
+        assert params["aggregation.granularity"] == "GRANULARITY_HOUR_1"
+        return pages[params["pageToken"]]
 
-    real = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(market, "_get_json", get_json)
     series = market._fetch()
     assert series[("gpu-h100-sxm", "eu-north1")][0][1] == 1.01
     assert [v for _, v in series[("gpu-h200-sxm", "eu-north2")]] == [0.79]
@@ -291,3 +288,32 @@ def test_gpu_catalog_lists_the_dynamic_spot_rates(monkeypatch, capsys):
     rows = [line for line in capsys.readouterr().out.splitlines() if "(Spot)" in line]
     assert len(rows) == 4
     assert all(row.rstrip().endswith("1.430") for row in rows)
+
+
+@pytest.mark.live_market
+def test_price_history_needs_no_optional_dependency(monkeypatch):
+    """The base install has no httpx; ``flash gpus`` must still read live rates."""
+    import builtins
+    import io
+    import json
+    import urllib.request
+
+    real_import = builtins.__import__
+
+    def no_httpx(name, *args, **kwargs):
+        if name == "httpx" or name.startswith("httpx."):
+            raise ModuleNotFoundError(name)
+        return real_import(name, *args, **kwargs)
+
+    seen = []
+
+    def urlopen(request, timeout):
+        seen.append(request.full_url)
+        assert request.get_header("User-agent") == "flash"
+        return io.BytesIO(json.dumps({"items": []}).encode())
+
+    monkeypatch.setattr(builtins, "__import__", no_httpx)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    assert market._fetch() == {}
+    assert len(seen) == 1
+    assert seen[0].startswith(market.SERIES_URL + "?")

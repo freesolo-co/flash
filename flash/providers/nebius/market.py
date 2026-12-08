@@ -92,10 +92,24 @@ _lock = threading.Lock()
 _cache: dict = {"at": 0.0, "ok": False, "series": {}}
 
 
+def _get_json(params: dict) -> dict:
+    """One page of the public price series. Standard library only: the base install (``flash gpus``
+    on a laptop) has no httpx, and it must show the same rates the server quotes."""
+    import json
+    import urllib.parse
+    import urllib.request
+
+    url = f"{SERIES_URL}?{urllib.parse.urlencode(params)}"
+    request = urllib.request.Request(
+        url, headers={"Accept": "application/json", "User-Agent": "flash"}
+    )
+    # urllib's default "Python-urllib" agent is refused (403); httpx's was not
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return json.loads(response.read())
+
+
 def _fetch() -> dict[tuple[str, str], list[tuple[float, float]]]:
     """``(platform, nebius_region) -> [(epoch_s, usd_per_gpu_hour), ...]`` for the bid window."""
-    import httpx
-
     start = (datetime.now(UTC) - timedelta(seconds=BID_WINDOW_S)).replace(
         minute=0, second=0, microsecond=0
     )
@@ -107,30 +121,27 @@ def _fetch() -> dict[tuple[str, str], list[tuple[float, float]]]:
     }
     series: dict[tuple[str, str], list[tuple[float, float]]] = {}
     token, seen = "", set()
-    with httpx.Client(timeout=15) as client:
-        for _ in range(20):
-            response = client.get(SERIES_URL, params={**params, "pageToken": token})
-            response.raise_for_status()
-            data = response.json()
-            for item in data.get("items", []):
-                if str(item.get("currency", "")).lower() != "usd":
+    for _ in range(20):
+        data = _get_json({**params, "pageToken": token})
+        for item in data.get("items", []):
+            if str(item.get("currency", "")).lower() != "usd":
+                continue
+            if str(item.get("unitTitle", "")).lower() != "gpu hour":
+                continue
+            key = (item["computeInstance"]["platform"], item["region"])
+            points = series.setdefault(key, [])
+            for point in item.get("points", []):
+                value = float(point["value"])
+                if not (math.isfinite(value) and value > 0):
                     continue
-                if str(item.get("unitTitle", "")).lower() != "gpu hour":
-                    continue
-                key = (item["computeInstance"]["platform"], item["region"])
-                points = series.setdefault(key, [])
-                for point in item.get("points", []):
-                    value = float(point["value"])
-                    if not (math.isfinite(value) and value > 0):
-                        continue
-                    at = datetime.fromisoformat(point["timestamp"].replace("Z", "+00:00"))
-                    points.append((at.timestamp(), value))
-            token = data.get("nextPageToken", "")
-            if not token:
-                return series
-            if token in seen:
-                raise ValueError("repeated spot price series page")
-            seen.add(token)
+                at = datetime.fromisoformat(point["timestamp"].replace("Z", "+00:00"))
+                points.append((at.timestamp(), value))
+        token = data.get("nextPageToken", "")
+        if not token:
+            return series
+        if token in seen:
+            raise ValueError("repeated spot price series page")
+        seen.add(token)
     raise ValueError("too many spot price series pages")
 
 
