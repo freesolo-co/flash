@@ -92,16 +92,23 @@ def test_entry_range_needs_enough_history(monkeypatch):
     assert market.entry_range([("H100", "eu-north1")], lambda g, u: u, now=NOW) is None
 
 
-def test_entry_bar_climbs_from_low_to_top_over_four_hours_then_lifts():
+def test_entry_bar_climbs_logarithmically_from_low_to_top_over_90_minutes_then_lifts():
+    assert market.MAX_WAIT_S == 90 * 60
     assert market.entry_bar((1.0, 3.0), 0) == 1.0
     assert market.entry_bar((1.0, 3.0), -60) == 1.0  # clock skew never lowers the bar below the low
-    assert market.entry_bar((1.0, 3.0), HOUR) == pytest.approx(1.5)
-    assert market.entry_bar((1.0, 3.0), 2 * HOUR) == pytest.approx(2.0)
-    # the slope follows the spread: a calm market climbs gently
-    assert market.entry_bar((1.0, 1.4), 2 * HOUR) == pytest.approx(1.2)
-    assert market.entry_bar((1.0, 1.0), 3 * HOUR) == pytest.approx(1.0)
-    assert market.entry_bar((1.0, 3.0), 4 * HOUR - 60) == pytest.approx(1 + 2 * (4 - 1 / 60) / 4)
-    assert market.entry_bar((1.0, 3.0), 4 * HOUR) == math.inf
+    climb = lambda minutes: math.log1p(minutes / 15) / math.log1p(90 / 15)  # noqa: E731
+    assert market.entry_bar((1.0, 3.0), 15 * 60) == pytest.approx(1 + 2 * climb(15))
+    assert market.entry_bar((1.0, 3.0), HOUR) == pytest.approx(1 + 2 * climb(60))
+    # fast at first, then flattening: most of the climb is done within the first half hour
+    assert climb(15) == pytest.approx(0.356, abs=1e-3)
+    assert climb(30) == pytest.approx(0.565, abs=1e-3)
+    assert climb(60) == pytest.approx(0.827, abs=1e-3)
+    assert climb(30) - climb(15) < climb(15) - climb(0)
+    # the climb spans the spread: a calm market climbs gently
+    assert market.entry_bar((1.0, 1.4), HOUR) == pytest.approx(1 + 0.4 * climb(60))
+    assert market.entry_bar((1.0, 1.0), HOUR) == pytest.approx(1.0)
+    assert market.entry_bar((1.0, 3.0), 90 * 60 - 1) == pytest.approx(3.0, abs=1e-3)
+    assert market.entry_bar((1.0, 3.0), 90 * 60) == math.inf
     assert market.entry_bar(None, 0) == math.inf
 
 
@@ -123,14 +130,15 @@ def test_queue_waits_above_the_low_and_starts_at_it(monkeypatch, one_region):
     kept, why = queue._entry_check(dear, ("H200",), 1, None, 0)
     assert kept == []
     assert "100% above its 3-day low" in why
-    assert "240 more min" in why
+    assert "90 more min" in why
     cheap = [Offer("H200", 1, 0.8, "eu-north1")]
     assert queue._entry_check(cheap, ("H200",), 1, None, 0) == (cheap, None)
-    # twice the low: the bar climbs $0.80 -> $2.00 (the P90) over 4 h and reaches $1.60 at 2 h 40 m
-    assert queue._entry_check(dear, ("H200",), 1, None, 2.5 * HOUR)[0] == []
-    assert queue._entry_check(dear, ("H200",), 1, None, 2.75 * HOUR) == (dear, None)
+    # twice the low: the bar climbs $0.80 -> $2.00 (the P90) logarithmically over 90 min and
+    # reaches $1.60 (2/3 of the climb) after ~40 min
+    assert queue._entry_check(dear, ("H200",), 1, None, 35 * 60)[0] == []
+    assert queue._entry_check(dear, ("H200",), 1, None, 45 * 60) == (dear, None)
     # after the max wait any price is taken
-    assert queue._entry_check(dear, ("H200",), 1, None, 4 * HOUR) == (dear, None)
+    assert queue._entry_check(dear, ("H200",), 1, None, 90 * 60) == (dear, None)
 
 
 def test_queue_compares_cost_per_step_so_a_faster_card_can_be_at_its_low(monkeypatch, one_region):
