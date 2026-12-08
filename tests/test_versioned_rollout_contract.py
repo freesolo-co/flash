@@ -344,7 +344,7 @@ def test_training_ingestion_rejects_duplicates_before_accepting_any_row(monkeypa
         expected_policy=expected_policy,
         logprob_definition="processed_logprobs",
     )
-    assert accepted == {(7, 0)}
+    assert accepted == {(1, 7, 0)}
     with pytest.raises(ValueError, match="duplicate logical"):
         validate_queue_rollouts(
             batch,

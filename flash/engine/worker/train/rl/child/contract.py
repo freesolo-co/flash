@@ -246,7 +246,9 @@ def validate_queue_rollouts(
         ):
             if integer(fields[field][index], field) != expected:
                 raise ValueError("rollout receipt identity does not match its training row")
-        key = (request.sample_index, request.rollout_ordinal)
+        # APRIL can train a slow generation of an example next to a later generation of the same
+        # example; they differ by submission step. Sync rows all share the trained step.
+        key = (request.optimizer_step, request.sample_index, request.rollout_ordinal)
         if key in pending or key in accepted:
             raise ValueError("duplicate logical rollout at training ingestion")
         pending.add(key)

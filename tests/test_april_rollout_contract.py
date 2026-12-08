@@ -420,3 +420,55 @@ def test_april_needs_two_batches_of_distinct_prompts():
     _validate_april_dataset("sync", 8, 16)
     with pytest.raises(ValueError, match="at least 32 training prompts"):
         _validate_april_dataset("april", 31, 16)
+
+
+def test_april_ingestion_keeps_generations_of_one_example_from_different_submissions(monkeypatch):
+    import sys
+
+    from flash.engine.worker.train.core.rollout.episode import EPISODE_FIELD
+    from flash.engine.worker.train.rl.child import contract
+
+    class Row(list):
+        def tolist(self):
+            return list(self)
+
+    data = {
+        "prompts": [Row([1]), Row([1])],
+        "responses": [Row([2]), Row([2])],
+        "rollout_log_probs": [Row([-0.1]), Row([-0.1])],
+        "response_mask": [Row([1]), Row([1])],
+        "extra_fields": [{EPISODE_FIELD: 1}, {EPISODE_FIELD: 2}],
+        "index": [7, 7],
+        "session_id": [0, 0],
+        "global_steps": [1, 2],
+    }
+    monkeypatch.setitem(
+        sys.modules, "transfer_queue", SimpleNamespace(kv_batch_get=lambda **kwargs: data)
+    )
+    policy = object()
+    monkeypatch.setattr(
+        contract,
+        "validate_episode",
+        lambda step, *args, **kwargs: SimpleNamespace(
+            optimizer_step=step,
+            sample_index=7,
+            rollout_ordinal=0,
+            policy=policy,
+            logprob_definition="processed_logprobs",
+        ),
+    )
+    batch = SimpleNamespace(keys=["a", "b"], partition_id="train")
+    kwargs = {
+        "expected_policy": lambda version: policy,
+        "logprob_definition": "processed_logprobs",
+        "run_id": "run-a",
+        "optimizer_step": 3,
+        "partial": True,
+    }
+    accepted = set()
+    contract.validate_queue_rollouts(batch, accepted=accepted, **kwargs)
+    assert accepted == {(1, 7, 0), (2, 7, 0)}
+    data["extra_fields"][1] = {EPISODE_FIELD: 1}
+    data["global_steps"][1] = 1
+    with pytest.raises(ValueError, match="duplicate logical"):
+        contract.validate_queue_rollouts(batch, accepted=set(), **kwargs)
