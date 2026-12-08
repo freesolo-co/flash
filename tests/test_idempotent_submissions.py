@@ -385,3 +385,20 @@ def test_busy_submission_does_not_expose_live_job_to_orphan_sweep(api, monkeypat
         runtime._classify_recoverable_runs(active, known, resubmit)
     assert active == known == {"live"}
     assert resubmit == []
+
+
+def test_submission_persists_the_spot_rates_the_quote_was_priced_at(api, monkeypatch):
+    from dataclasses import replace
+
+    from flash.core.spec import GpuSpec, JobSpec
+
+    spec = JobSpec(run_id="quoted-rates", model="Qwen/Qwen3.5-9B", algorithm="grpo")
+    spec = replace(spec, gpu=GpuSpec(type="H100", count=1, spot=True))
+    quoted = {"H100": 1.43, "H200": 1.60}
+    prepared = runner_submit.PreparedJob(spec, spec, estimated_cost_usd=0, spot_rates=quoted)
+    # a 3-day rate update lands between the quote and the save
+    monkeypatch.setattr(runner_submit, "_spot_tariff", lambda _spec: {"H100": 9.0, "H200": 9.0})
+    saved = runner_submit._submit_prepared_job(
+        prepared, dry_run=True, runtime_secrets=None, billing_context=None, platform_context=None
+    )
+    assert saved.submitted_spot_rates == quoted

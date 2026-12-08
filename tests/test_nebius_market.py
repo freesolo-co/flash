@@ -25,27 +25,35 @@ def _serve(monkeypatch, series):
     monkeypatch.setattr(market, "history", lambda: series)
 
 
-def test_bid_is_one_and_a_half_times_the_pool_week_high_rounded_up(monkeypatch):
+def test_bid_is_two_percent_over_the_pool_week_high_rounded_up(monkeypatch):
     _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): _flat(0.8, spike=2.1)})
-    # 1.5 x $2.10 = $3.15 -> $3.25
-    assert market.bid_usd("H200", "eu-north1", 0.8, now=NOW) == Decimal("3.25")
+    # 1.02 x $2.10 = $2.142 -> $2.15
+    assert market.bid_usd("H200", "eu-north1", 0.8, now=NOW) == Decimal("2.15")
 
 
-def test_bid_never_falls_below_one_and_a_half_times_the_live_price(monkeypatch):
+def test_a_vm_starting_at_its_week_high_gets_forty_percent_headroom(monkeypatch):
+    _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): _flat(2.5)})
+    # live = week high = $2.50: 1.02 x 2.50 = $2.55 would stop it on the next uptick
+    assert market.bid_usd("H200", "eu-north1", 2.5, now=NOW) == Decimal("3.50")
+
+
+def test_bid_never_falls_below_the_live_price_plus_margin(monkeypatch):
     _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): _flat(0.8)})
-    assert market.bid_usd("H200", "eu-north1", 3.0, now=NOW) == Decimal("4.50")
+    assert market.bid_usd("H200", "eu-north1", 3.0, now=NOW) == Decimal("4.20")  # 1.4 x live
 
 
 def test_bid_ignores_prices_older_than_a_week_and_uses_the_regional_platform(monkeypatch):
     old = [(NOW - 8 * 86400, 9.0)]
     _serve(monkeypatch, {("gpu-rtx6000-a", "uk-south2"): old + _flat(1.0)})
-    assert market.bid_usd("RTX Pro 6000", "uk-south2", 1.0, now=NOW) == Decimal("1.50")
+    assert market.bid_usd("RTX Pro 6000", "uk-south2", 0.5, now=NOW) == Decimal(
+        "1.05"
+    )  # 1.02 x 1.0
 
 
 def test_bid_without_history_is_twice_the_rate(monkeypatch):
     _serve(monkeypatch, {})
-    assert market.bid_usd("H100", "eu-north1", 0.9, now=NOW) == Decimal("2.75")  # 2 x 1.26
-    assert market.bid_usd("H100", "eu-north1", 2.0, now=NOW) == Decimal("3.00")  # 1.5 x live
+    assert market.bid_usd("H100", "eu-north1", 0.9, now=NOW) == Decimal("2.55")  # 2 x 1.26
+    assert market.bid_usd("H100", "eu-north1", 3.0, now=NOW) == Decimal("4.20")  # 1.4 x live
 
 
 def test_an_explicit_fixed_cap_is_the_bid(monkeypatch):
@@ -74,9 +82,12 @@ def test_entry_low_needs_enough_history(monkeypatch):
     assert market.entry_low([("H100", "eu-north1")], lambda g, u: u, now=NOW) is None
 
 
-def test_entry_bar_rises_quadratically_and_opens_after_four_hours():
+def test_entry_bar_doubles_every_hour_and_lifts_after_four_hours():
     assert market.entry_bar(1.0, 0) == 1.0
-    assert market.entry_bar(1.0, 2 * HOUR) == pytest.approx(1.75)
+    assert market.entry_bar(1.0, HOUR / 2) == pytest.approx(2**0.5)
+    assert market.entry_bar(1.0, HOUR) == pytest.approx(2.0)
+    assert market.entry_bar(1.0, 2 * HOUR) == pytest.approx(4.0)
+    assert market.entry_bar(1.0, 4 * HOUR - 60) < 16.0
     assert market.entry_bar(1.0, 4 * HOUR) == math.inf
     assert market.entry_bar(None, 0) == math.inf
 
@@ -92,7 +103,9 @@ def one_region(monkeypatch):
 
 
 def test_queue_waits_above_the_low_and_starts_at_it(monkeypatch, one_region):
-    _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): _flat(0.8)})
+    # 60 h at $0.80 and 12 h at $2.00: low (P25) $0.80, cap (P90) $2.00
+    usual = _flat(0.8, hours=60) + [(NOW - (60 + h) * HOUR, 2.0) for h in range(12)]
+    _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): usual})
     dear = [Offer("H200", 1, 1.6, "eu-north1")]
     kept, why = queue._entry_check(dear, ("H200",), 1, None, 0)
     assert kept == []
@@ -148,8 +161,6 @@ def test_history_keeps_the_last_good_copy_through_an_outage(monkeypatch):
 
 @pytest.mark.live_market
 def test_fetch_reads_every_page_and_drops_bad_points(monkeypatch):
-    import httpx
-
     def item(platform, region, points):
         return {
             "computeInstance": {"platform": platform},
@@ -175,12 +186,143 @@ def test_fetch_reads_every_page_and_drops_bad_points(monkeypatch):
         },
     }
 
-    def handler(request):
-        assert request.url.params["aggregation.granularity"] == "GRANULARITY_HOUR_1"
-        return httpx.Response(200, json=pages[request.url.params.get("pageToken", "")])
+    def get_json(params):
+        assert params["aggregation.granularity"] == "GRANULARITY_HOUR_1"
+        return pages[params["pageToken"]]
 
-    real = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(market, "_get_json", get_json)
     series = market._fetch()
     assert series[("gpu-h100-sxm", "eu-north1")][0][1] == 1.01
     assert [v for _, v in series[("gpu-h200-sxm", "eu-north2")]] == [0.79]
+
+
+def test_tariff_is_1_7x_the_previous_three_days_median_cheapest_price(monkeypatch):
+    period = market.TARIFF_PERIOD_S
+    now = 100 * period + 5 * HOUR  # 5 h into a period
+    start = 99 * period
+    hours = range(72)
+    # two H200 regions: the cheaper one sets each hour's price; median of the cheapest = $1.00
+    a = [(start + h * HOUR, 1.0 if h % 2 else 0.9) for h in hours]
+    b = [(start + h * HOUR, 1.1) for h in hours]
+    current = [(100 * period + HOUR, 9.0)]  # this period: not priced in until the next update
+    _serve(
+        monkeypatch,
+        {("gpu-h200-sxm", "eu-north1"): a + current, ("gpu-h200-sxm", "us-central1"): b},
+    )
+    # median of 36 x 0.9 and 36 x 1.0 = 0.95; 1.7 x 0.95 = 1.615 -> 1.62
+    assert market.tariff_usd("H200", now=now) == Decimal("1.62")
+
+
+def test_tariff_falls_back_to_the_catalog_rate_without_history(monkeypatch):
+    from flash.providers.nebius import pricing
+
+    _serve(monkeypatch, {})
+    assert market.tariff_usd("H100", now=NOW) is None
+    assert pricing.hourly_rate("H100") == 1.26
+    assert pricing.tariff()["H200"] == 2.06
+
+
+def test_every_rate_reader_uses_the_dynamic_rate(monkeypatch):
+    from flash.providers.nebius import pricing
+
+    monkeypatch.setattr(
+        market, "tariff_usd", lambda gpu, now=None: {"H100": Decimal("1.10")}.get(gpu)
+    )
+    assert pricing.hourly_rate("H100") == 1.10
+    assert pricing.tariff()["H100"] == 1.10
+    assert pricing.tariff()["H200"] == 2.06  # no history for this class: catalog
+    assert pricing.shape_price("H100", 1) == Decimal("1.10")
+    assert pricing.quote_rate() == 2.66  # the costliest class
+
+
+def test_no_pool_starts_above_its_own_seven_day_p90_even_after_the_wait(monkeypatch, one_region):
+    # 60 hours at $0.80 and 13 at $1.50: the 7-day P90 is $1.50
+    usual = _flat(0.8, hours=60) + [(NOW - (60 + h) * HOUR, 1.5) for h in range(13)]
+    _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): usual})
+    spike = [Offer("H200", 1, 1.6, "eu-north1")]
+    kept, why = queue._entry_check(spike, ("H200",), 1, None, 5 * HOUR)
+    assert kept == []
+    assert "above its pool's usual high" in why
+    at_high = [Offer("H200", 1, 1.5, "eu-north1")]
+    assert queue._entry_check(at_high, ("H200",), 1, None, 5 * HOUR) == (at_high, None)
+
+
+def test_the_cap_is_per_pool_so_a_full_cheap_pool_never_strands_a_run(monkeypatch):
+    from flash.providers.nebius import config
+
+    monkeypatch.setattr(
+        config,
+        "regions",
+        lambda: {
+            "eu-north1": SimpleNamespace(nebius_region="eu-north1"),
+            "us-central1": SimpleNamespace(nebius_region="us-central1"),
+        },
+    )
+    monkeypatch.setattr(market.time, "time", lambda: NOW)
+    # us-central1 has always been dearer than eu-north1's high; only it has a free slot now
+    _serve(
+        monkeypatch,
+        {("gpu-h200-sxm", "eu-north1"): _flat(0.8), ("gpu-h200-sxm", "us-central1"): _flat(2.5)},
+    )
+    dear = [Offer("H200", 1, 2.5, "us-central1")]
+    assert queue._entry_check(dear, ("H200",), 1, None, 4 * HOUR) == (dear, None)
+
+
+def test_pool_cap_is_the_seven_day_p90(monkeypatch):
+    monkeypatch.setattr(market.time, "time", lambda: NOW)
+    prices = [1.0] * 150 + [2.0] * 10  # the top 6% is a spike
+    points = [(NOW - (168 - i) * HOUR, p) for i, p in enumerate(prices)]
+    _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): points})
+    assert market.pool_cap("H200", "eu-north1") == 1.0  # not the $2.00 spike
+
+
+def test_gpu_catalog_lists_the_dynamic_spot_rates(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from flash.cli.commands.ops import catalog
+    from flash.cli.ui import render
+
+    monkeypatch.setattr(market, "tariff_usd", lambda gpu, now=None: Decimal("1.43"))
+    monkeypatch.setattr(render, "styled", lambda: False)
+    catalog.cmd_gpus(SimpleNamespace(json=False))
+    rows = [line for line in capsys.readouterr().out.splitlines() if "(Spot)" in line]
+    assert len(rows) == 4
+    assert all(row.rstrip().endswith("1.430") for row in rows)
+
+
+@pytest.mark.live_market
+def test_price_history_needs_no_optional_dependency(monkeypatch):
+    """The base install has no httpx; ``flash gpus`` must still read live rates."""
+    import builtins
+    import io
+    import json
+    import urllib.request
+
+    real_import = builtins.__import__
+
+    def no_httpx(name, *args, **kwargs):
+        if name == "httpx" or name.startswith("httpx."):
+            raise ModuleNotFoundError(name)
+        return real_import(name, *args, **kwargs)
+
+    seen = []
+
+    def urlopen(request, timeout):
+        seen.append(request.full_url)
+        assert request.get_header("User-agent") == "flash"
+        return io.BytesIO(json.dumps({"items": []}).encode())
+
+    monkeypatch.setattr(builtins, "__import__", no_httpx)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    assert market._fetch() == {}
+    assert len(seen) == 1
+    assert seen[0].startswith(market.SERIES_URL + "?")
+
+
+def test_tariff_median_is_exact_so_no_stray_cent_is_added(monkeypatch):
+    period = market.TARIFF_PERIOD_S
+    start = 99 * period
+    # 36 h at $0.40 and 36 h at $0.80: median $0.60 exactly (as floats it is 0.6000000000000001)
+    points = [(start + h * HOUR, 0.4 if h < 36 else 0.8) for h in range(72)]
+    _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): points})
+    assert market.tariff_usd("H200", now=100 * period) == Decimal("1.02")

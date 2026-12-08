@@ -4,27 +4,51 @@ Nobody tunes a price cap by hand: both numbers follow the market.
 
 Entry (when to create a VM). Every queue pass, the run's best live offer is compared with the
 25th percentile of the best price the run could have had in each of the last 3 days' hours (the
-same per-step cost the queue ranks on, at each hour's historical price). A run starts only at or
-below that low, and the bar rises as it waits so it never waits longer than ``MAX_WAIT_S``::
+same per-step cost the queue ranks on, at each hour's historical price). The bar doubles every
+hour the run waits; after ``MAX_WAIT_S`` (4 h) it is lifted. Every pool is always capped at the
+90th percentile of its own hourly price over the last 7 days, so a run never starts into a spike::
 
-    u = seconds waited / MAX_WAIT_S
-    start if best <= P25(last 3 days) * (1 + 3 * u**2), and at any price once u >= 1
+    h = hours waited
+    start on pool p if  cost(p) <= P25(last 3 days) * 2**h     (no bar once h >= 4)
+                   and  price(p) <= P90(hourly price of p, last 7 days)
+
+Linear (1 + 1.5h) and quadratic (1 + 0.75h^2) growth to the same 4x at 2 h backtested within
+0.2% of this on cost; exponential was the cheapest of the three.
 
 Bid (the Nebius pricing-policy max price a VM runs under). You pay the live Spot price, never the
 bid; the bid only decides when Nebius stops the VM and, when capacity is tight, who is served
-first. A stopped Spot run restarts from scratch, so the bid sits well above recent prices::
+first. A stopped Spot run requeues and resumes from its last checkpoint, so the bid sits just
+above the pool's recent high::
 
-    bid = 1.5 * max(highest hourly price of that pool in the last 7 days, live price)
+    bid = max(1.02 * highest hourly price of that pool in the last 7 days,
+              1.40 * live price)
 
-rounded up to $0.25 so VMs share a small set of immutable pricing policies.
+The second term keeps a VM that starts near its pool's weekly high from being stopped at once:
+Nebius moves prices every 15 minutes, and in the last week's 15-minute data the price rose by
+38% or more within an hour of a start only 5% of the time.
+
+rounded up to $0.05 so VMs share a bounded set of immutable pricing policies.
 
 The constants were chosen by backtesting 30 days of Nebius prices with simulated concurrent
 queues (2-6 runs/hour, 8-24 VM slots per region): against the fixed per-class cap this cost
-6-15% less per unit of work, never stopped a run for price, and every run got a GPU.
+about 6-14% less per unit of work and every run got a GPU. Lifting the bar at 2 h or 4 h made no
+difference at 4 accounts' capacity (32 VMs per region: average wait 0.7 h, none over 4 h); 4 h
+leaves the most room for a cheap price. A 2% bid margin stopped about one run in 80-140 for price
+(a new 7-day high) at the same cost as a 50% margin.
 
-The customer rate (``pricing.SpotGpu.hourly_usd``) stays fixed and is unrelated to both numbers.
+Customer rate (what Flash charges per GPU-hour), recomputed every 3 days::
+
+    rate_c = 1.70 * median over the previous 3 days of the hourly cheapest-region price of class c
+
+The rate changes only at 3-day boundaries (UTC, aligned to the epoch) and is recorded on each run
+at submission (``submitted_spot_rates``), so an accepted run is never repriced. 1.70 is the
+smallest markup that, in the 30-day backtest, kept Flash from losing money overall, on any GPU
+class, or on more than 10% of days, at 2, 4 and 6 runs/hour alike; it has to cover the 3-day lag
+(a price spike mid-period is only priced in at the next update). Without enough history the class
+falls back to its catalog rate (``pricing.SpotGpu.hourly_usd``).
+
 Missing history never blocks a run: without it the entry check admits any price and the bid falls
-back to ``FALLBACK_BID_TARIFF_MULTIPLE`` x the class rate (at least 1.5 x the live price).
+back to ``FALLBACK_BID_TARIFF_MULTIPLE`` x the class rate (at least ``BID_LIVE_HEADROOM`` x live).
 """
 
 from __future__ import annotations
@@ -39,13 +63,24 @@ SERIES_URL = "https://api.nebius.cloud/billing/v1alpha1/spot-price/list-series"
 
 ENTRY_WINDOW_S = 3 * 86400
 ENTRY_QUANTILE = 0.25
-# how far the entry bar has risen at the end of the wait: P25 * (1 + ENTRY_RISE)
-ENTRY_RISE = 3.0
+# the entry bar multiplies by ENTRY_GROWTH every hour waited: P25 * ENTRY_GROWTH ** hours
+ENTRY_GROWTH = 2.0
 MAX_WAIT_S = 4 * 3600
+# no pool starts above this quantile of its own hourly price over this window
+CAP_WINDOW_S = 7 * 86400
+CAP_QUANTILE = 0.90
 BID_WINDOW_S = 7 * 86400
-BID_MULTIPLE = Decimal("1.5")
-BID_STEP_USD = Decimal("0.25")
+BID_MULTIPLE = Decimal("1.02")
+# the bid is never less than this multiple of the live price at start (no instant preemption)
+BID_LIVE_HEADROOM = Decimal("1.40")
+BID_STEP_USD = Decimal("0.05")
 FALLBACK_BID_TARIFF_MULTIPLE = Decimal("2")
+
+TARIFF_PERIOD_S = 3 * 86400
+TARIFF_MARKUP = Decimal("1.70")
+TARIFF_STEP_USD = Decimal("0.01")
+# fewer hourly points than this in the previous period is not enough to price a class
+MIN_TARIFF_POINTS = 24
 
 # history changes hourly; refetch at most this often per process (a failed fetch retries sooner)
 CACHE_TTL_S = 900
@@ -57,10 +92,24 @@ _lock = threading.Lock()
 _cache: dict = {"at": 0.0, "ok": False, "series": {}}
 
 
+def _get_json(params: dict) -> dict:
+    """One page of the public price series. Standard library only: the base install (``flash gpus``
+    on a laptop) has no httpx, and it must show the same rates the server quotes."""
+    import json
+    import urllib.parse
+    import urllib.request
+
+    url = f"{SERIES_URL}?{urllib.parse.urlencode(params)}"
+    request = urllib.request.Request(
+        url, headers={"Accept": "application/json", "User-Agent": "flash"}
+    )
+    # urllib's default "Python-urllib" agent is refused (403); httpx's was not
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return json.loads(response.read())
+
+
 def _fetch() -> dict[tuple[str, str], list[tuple[float, float]]]:
     """``(platform, nebius_region) -> [(epoch_s, usd_per_gpu_hour), ...]`` for the bid window."""
-    import httpx
-
     start = (datetime.now(UTC) - timedelta(seconds=BID_WINDOW_S)).replace(
         minute=0, second=0, microsecond=0
     )
@@ -72,30 +121,27 @@ def _fetch() -> dict[tuple[str, str], list[tuple[float, float]]]:
     }
     series: dict[tuple[str, str], list[tuple[float, float]]] = {}
     token, seen = "", set()
-    with httpx.Client(timeout=15) as client:
-        for _ in range(20):
-            response = client.get(SERIES_URL, params={**params, "pageToken": token})
-            response.raise_for_status()
-            data = response.json()
-            for item in data.get("items", []):
-                if str(item.get("currency", "")).lower() != "usd":
+    for _ in range(20):
+        data = _get_json({**params, "pageToken": token})
+        for item in data.get("items", []):
+            if str(item.get("currency", "")).lower() != "usd":
+                continue
+            if str(item.get("unitTitle", "")).lower() != "gpu hour":
+                continue
+            key = (item["computeInstance"]["platform"], item["region"])
+            points = series.setdefault(key, [])
+            for point in item.get("points", []):
+                value = float(point["value"])
+                if not (math.isfinite(value) and value > 0):
                     continue
-                if str(item.get("unitTitle", "")).lower() != "gpu hour":
-                    continue
-                key = (item["computeInstance"]["platform"], item["region"])
-                points = series.setdefault(key, [])
-                for point in item.get("points", []):
-                    value = float(point["value"])
-                    if not (math.isfinite(value) and value > 0):
-                        continue
-                    at = datetime.fromisoformat(point["timestamp"].replace("Z", "+00:00"))
-                    points.append((at.timestamp(), value))
-            token = data.get("nextPageToken", "")
-            if not token:
-                return series
-            if token in seen:
-                raise ValueError("repeated spot price series page")
-            seen.add(token)
+                at = datetime.fromisoformat(point["timestamp"].replace("Z", "+00:00"))
+                points.append((at.timestamp(), value))
+        token = data.get("nextPageToken", "")
+        if not token:
+            return series
+        if token in seen:
+            raise ValueError("repeated spot price series page")
+        seen.add(token)
     raise ValueError("too many spot price series pages")
 
 
@@ -136,9 +182,9 @@ def bid_usd(gpu: str, nebius_region: str, live_usd: float, *, now: float | None 
     points = history().get((shape.platform_in(nebius_region), nebius_region), [])
     recent = [Decimal(str(value)) for at, value in points if at >= now - BID_WINDOW_S]
     if recent:
-        bid = BID_MULTIPLE * max([*recent, live])
+        bid = max(BID_MULTIPLE * max(recent), BID_LIVE_HEADROOM * live)
     else:
-        bid = max(FALLBACK_BID_TARIFF_MULTIPLE * shape.hourly_usd, BID_MULTIPLE * live)
+        bid = max(FALLBACK_BID_TARIFF_MULTIPLE * shape.hourly_usd, BID_LIVE_HEADROOM * live)
     return _round_up(bid)
 
 
@@ -176,7 +222,59 @@ def entry_bar(low: float | None, waited_s: float) -> float:
     """The most a run that has waited ``waited_s`` accepts, in ``low``'s units (inf = anything)."""
     if low is None:
         return math.inf
-    u = max(0.0, waited_s) / MAX_WAIT_S
-    if u >= 1:
+    waited_s = max(0.0, waited_s)
+    if waited_s >= MAX_WAIT_S:
         return math.inf
-    return low * (1 + ENTRY_RISE * u * u)
+    return low * ENTRY_GROWTH ** (waited_s / 3600)
+
+
+def pool_cap(gpu: str, nebius_region: str, *, now: float | None = None) -> float | None:
+    """The entry cap (USD per GPU-hour) of a pool: P90 of its hourly price over 7 days, or None.
+
+    A run never starts on a pool priced above it, even after the wait. In the backtest this cost
+    no runs, and versus the 3-day max it saved ~0.7% for ~1.5 h more average wait.
+    """
+    from flash.providers.nebius.pricing import SPOT_GPUS
+
+    shape = SPOT_GPUS.get(gpu)
+    if shape is None:
+        return None
+    now = time.time() if now is None else now
+    points = history().get((shape.platform_in(nebius_region), nebius_region), [])
+    recent = sorted(usd for at, usd in points if at >= now - CAP_WINDOW_S)
+    if len(recent) < MIN_ENTRY_POINTS:
+        return None
+    return recent[min(len(recent) - 1, int(CAP_QUANTILE * len(recent)))]
+
+
+def tariff_usd(gpu: str, *, now: float | None = None) -> Decimal | None:
+    """The customer rate (USD per GPU-hour) for ``gpu`` in the current 3-day period, or None.
+
+    ``1.70 x`` the median, over the previous ``TARIFF_PERIOD_S``, of each hour's cheapest price for
+    the class across every Nebius region that sells it. Deterministic within a period, so every
+    process (control plane, client estimates) quotes the same rate.
+    """
+    from flash.providers.nebius.pricing import SPOT_GPUS
+
+    shape = SPOT_GPUS.get(gpu)
+    if shape is None:
+        return None
+    now = time.time() if now is None else now
+    end = (now // TARIFF_PERIOD_S) * TARIFF_PERIOD_S
+    start = end - TARIFF_PERIOD_S
+    cheapest: dict[int, float] = {}
+    for (platform, region), points in history().items():
+        if platform != shape.platform_in(region):
+            continue
+        for at, usd in points:
+            if start <= at < end:
+                hour = int(at // 3600)
+                cheapest[hour] = min(usd, cheapest.get(hour, math.inf))
+    if len(cheapest) < MIN_TARIFF_POINTS:
+        return None
+    # exact decimal prices: a float average can land a hair over a cent and round up a cent more
+    ordered = sorted(Decimal(str(usd)) for usd in cheapest.values())
+    mid = len(ordered) // 2
+    median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+    rate = TARIFF_MARKUP * median
+    return (rate / TARIFF_STEP_USD).to_integral_value(rounding=ROUND_CEILING) * TARIFF_STEP_USD

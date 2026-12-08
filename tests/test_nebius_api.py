@@ -613,8 +613,8 @@ def test_create_uses_the_offer_regions_project_and_a_capped_policy(
     assert spec["preemptible"] == {"on_preemption": "STOP"}
     policy = fake.policies[settings["project_id"]][0]
     assert spec["spot_pricing_policy"] == {"id": policy["metadata"]["id"]}
-    # no price history in tests: the bid falls back to 2x the class rate, rounded up to $0.25
-    expected = {"H100": "2.75", "B200": "5.50"}[gpu]
+    # no price history in tests: the bid falls back to 2x the class rate, rounded up to $0.05
+    expected = {"H100": "2.55", "B200": "5.35"}[gpu]
     assert policy["spec"]["pricing"]["max_price_v1"]["max_price"] == expected
 
 
@@ -622,13 +622,13 @@ def test_each_bid_gets_its_own_policy_and_running_vms_keep_theirs(monkeypatch, f
     from flash.providers.nebius import market
 
     project = REGIONS["eu-north1"]["project_id"]
-    launch(monkeypatch, run_id="one")  # fallback bid: 2 x $2.06 -> $4.25
+    launch(monkeypatch, run_id="one")  # fallback bid: 2 x $2.06 -> $4.15
     hour = 3600.0 * int(time.time() // 3600)
     history = {("gpu-h200-sxm", "eu-north1"): [(hour, 3.0)]}
     monkeypatch.setattr(market, "history", lambda: history)
-    launch(monkeypatch, run_id="two")  # 1.5 x $3.00 -> $4.50
+    launch(monkeypatch, run_id="two")  # 1.02 x $3.00 -> $3.10
     bids = sorted(p["spec"]["pricing"]["max_price_v1"]["max_price"] for p in fake.policies[project])
-    assert bids == ["4.25", "4.50"]
+    assert bids == ["3.10", "4.15"]
 
 
 def test_pricing_policy_is_reused_and_never_silently_changed(monkeypatch, fake):
