@@ -89,7 +89,7 @@ def _queue_reason(
 def _entry_check(offers, gpus, gpu_count, cost_of, waited_s):
     """``(offers at or below the market entry bar, why the rest wait)``; see ``market``.
 
-    The bar climbs linearly from the 3-day P25 of the run's best hourly cost to its 7-day P90
+    The bar climbs logarithmically from the 3-day P25 of the run's best hourly cost to its 7-day P90
     (``market.entry_bar``) and is lifted after ``market.MAX_WAIT_S``; every pool is also capped at
     the P90 of its own price over 7 days. Costs are
     per step when ``cost_of`` prices every fitting class (live and historical prices alike), else

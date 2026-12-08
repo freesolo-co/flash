@@ -430,8 +430,8 @@ per GPU-hour, which is what Spot charges. It is recomputed every 3 days as 1.7×
 cheapest Nebius price for that GPU over the previous 3 days (without price history: $1.56 for RTX
 Pro 6000, $1.26 for H100, $2.06 for H200 and $2.66 for B200). A run is billed at the rates in force
 when it was submitted, so a later update never reprices it. Flash buys
-the GPU-hours itself and follows the market: a queued run waits up to 4 hours for a price near the
-last 3 days' low (its price bar doubles every hour), never starts above the 90th percentile of
+the GPU-hours itself and follows the market: a queued run waits up to 90 minutes for a price near
+the last 3 days' low (its price bar rises fast at first, then levels off), never starts above the 90th percentile of
 a GPU pool's own price over the last 7 days, and a running VM's max price sits 2% above the highest price of the last 7 days,
 so only a new weekly high stops it (the run then requeues and resumes from its last checkpoint).
 
