@@ -21,6 +21,11 @@ Configs (comma separated, fields joined by ``+``):
   base              production engine kwargs unchanged
   chunk=N           max_num_batched_tokens=N
   mtp=K             speculative_config={"method": "mtp", "num_speculative_tokens": K}
+  gdn=B             GDN prefill kernel B (triton | flashinfer | cutedsl | auto)
+  model=M           another catalog base model (cold waves only; pass --gpu for its tier)
+Every config first measures a cold wave (8 concurrent ~1k-token / 20-token requests right after
+boot and Flash's startup warmup) against an identical second wave, and for 9B Base the same for
+the first LoRA requests.
 Run: modal run -e main scripts/benchmark_serving_latency.py --configs base,chunk=4096,mtp=2
 """
 
@@ -196,9 +201,45 @@ def _parse(spec):
             extra["max_num_batched_tokens"] = int(value)
         elif name == "mtp":
             extra["speculative_config"] = {"method": "mtp", "num_speculative_tokens": int(value)}
+        elif name == "gdn":  # GDN prefill kernel, applied as the catalog override
+            extra["_gdn_prefill_backend"] = value
+        elif name == "model":  # another catalog base model (cold waves only unless 9B Base)
+            extra["_model"] = value
         else:
             raise ValueError(f"unknown config field {field!r}")
     return extra
+
+
+async def _cold_wave(engine, tokens, offset, lora=None, concurrency=8, prompt=1000, output=20):
+    """``concurrency`` simultaneous requests shaped like the slow first requests that cold
+    27B/35B replicas served on 2026-12-07 (~1k-token prompts, ~20 output tokens)."""
+    from vllm import SamplingParams
+
+    async def one(index):
+        start = offset + index * prompt
+        request_id = "cold-" + uuid.uuid4().hex
+        began, first = time.monotonic(), None
+        stream = engine.engine.generate(
+            {"prompt_token_ids": tokens[start : start + prompt]},
+            SamplingParams(temperature=0.7, top_p=0.95, max_tokens=output, ignore_eos=True),
+            request_id,
+            lora_request=lora,
+        )
+        try:
+            async for item in stream:
+                if first is None and item.outputs and item.outputs[0].token_ids:
+                    first = time.monotonic() - began
+        finally:
+            await stream.aclose()
+        return first, time.monotonic() - began
+
+    async with asyncio.timeout(600):
+        rows = await asyncio.gather(*(one(i) for i in range(concurrency)))
+    return {
+        "ttft_max": round(max(r[0] for r in rows), 3),
+        "e2e_max": round(max(r[1] for r in rows), 3),
+        "e2e_p50": _percentile([r[1] for r in rows], 0.5),
+    }
 
 
 async def _measure(spec, levels, seconds, warmup):
@@ -209,18 +250,27 @@ async def _measure(spec, levels, seconds, warmup):
     from flash.serving.src.engine.lora_engine import _LoraEngineImpl
 
     extra = _parse(spec)
+    model = extra.pop("_model", MODEL)
+    gdn = extra.pop("_gdn_prefill_backend", None)
     original = boot.engine_args_for
 
     def patched(base_model, overrides, cfg):
+        if gdn is not None:
+            overrides = {**overrides, "gdn_prefill_backend": gdn}
         kwargs = original(base_model, overrides, cfg)
         kwargs.update(copy.deepcopy(extra))  # vLLM mutates speculative_config in place
         return kwargs
 
     boot.engine_args_for = patched
     engine = _LoraEngineImpl()
-    engine.base_model = MODEL
+    engine.base_model = model
     start = time.monotonic()
-    result = {"config": spec, "engine_kwargs_changed": json.loads(json.dumps(extra))}
+    result = {
+        "config": spec,
+        "model": model,
+        "gdn_prefill_backend": gdn,
+        "engine_kwargs_changed": json.loads(json.dumps(extra)),
+    }
     try:
         await engine._load()
     except Exception as exc:
@@ -233,16 +283,27 @@ async def _measure(spec, levels, seconds, warmup):
     result["gpu_memory_mib_after_boot"] = _gpu_memory()
     try:
         tokens = await asyncio.to_thread(_corpus_tokens, engine.tokenizer)
+        # Cold start: the first wave after boot+warmup vs an identical second wave.
+        result["cold_first_wave"] = await _cold_wave(engine, tokens, 100_000)
+        result["cold_second_wave"] = await _cold_wave(engine, tokens, 120_000)
+        print("COLD_RESULT", spec, json.dumps(result), flush=True)
+        if model != MODEL:
+            levels = []  # other models: cold waves only
         specs = _workload(tokens, 4000, random.Random(SEED))
-        shapes = await asyncio.to_thread(_adapter_shapes, MODEL)
         loras = []
-        for i in range(ADAPTERS):
-            root = Path(f"/tmp/lat-adapter-{i}")
-            await asyncio.to_thread(_write_adapter, root, MODEL, shapes, ADAPTER_RANK)
-            loras.append(LoRARequest(f"lat-{i}", i + 1, str(root)))
+        if levels:
+            shapes = await asyncio.to_thread(_adapter_shapes, model)
+            for i in range(ADAPTERS):
+                root = Path(f"/tmp/lat-adapter-{i}")
+                await asyncio.to_thread(_write_adapter, root, model, shapes, ADAPTER_RANK)
+                loras.append(LoRARequest(f"lat-{i}", i + 1, str(root)))
+            result["lora_first_wave"] = await _cold_wave(engine, tokens, 140_000, loras[0])
+            result["lora_second_wave"] = await _cold_wave(engine, tokens, 160_000, loras[1])
+            print("COLD_RESULT", spec, json.dumps(result), flush=True)
         result["levels"] = []
         for level in levels:
-            row = await _closed_loop(engine, specs, loras, level, seconds, warmup)
+            async with asyncio.timeout(seconds + warmup + 900):  # a deadlocked kernel fails here
+                row = await _closed_loop(engine, specs, loras, level, seconds, warmup)
             print("LEVEL_RESULT", spec, json.dumps(row), flush=True)
             result["levels"].append(row)
         health = engine._health()
@@ -293,12 +354,14 @@ def main(
     levels: str = "8,24,56",
     seconds: int = 120,
     warmup: int = 20,
+    gpu: str = "H100!",
     output: str = "results/serving-latency-ab.json",
 ):
     specs = [c.strip() for c in configs.split(",") if c.strip()]
     for spec in specs:
         _parse(spec)
-    results = measure_configs.remote(specs, [int(x) for x in levels.split(",")], seconds, warmup)
+    function = measure_configs.with_options(gpu=gpu)
+    results = function.remote(specs, [int(x) for x in levels.split(",")], seconds, warmup)
     path = Path(output)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(results, indent=2) + "\n")
