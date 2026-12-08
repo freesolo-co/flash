@@ -25,8 +25,12 @@ AUTO_APRIL = True
 # tokens; published losses from partial rollouts (RollVerify, arXiv 2610.09914) were at 32K, where a
 # rollout's tokens span more policies. Longer caps stay synchronous until measured.
 AUTO_APRIL_MAX_COMPLETION_TOKENS = 4096
-# Whether multi-turn runs are chosen automatically. Their episodes span more turns, so their tokens
-# can span more policies than the single-turn A/Bs measured.
+# Whether multi-turn runs are chosen automatically. 2026-12-08 A/Bs (9B-Base, H200, 30 steps, one
+# seed): tau (7.7 turns, uniform ~2.6K-token episodes) was 1.13x SLOWER (57.5 -> 64.8 s/step, the
+# pause and resume of long contexts cost more than the 2 s of tail it removed) at equal reward;
+# miniwob (7 turns, screenshots, structured outputs) was 1.40x faster and -29% cost, but its reward
+# trailed sync late (0.343 vs 0.405 over steps 17-24). Multi-turn stays synchronous until a
+# multi-seed held-out A/B shows a win.
 AUTO_APRIL_MULTI_TURN = False
 
 
