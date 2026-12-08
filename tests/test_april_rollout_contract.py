@@ -388,3 +388,15 @@ def test_child_options_reject_partial_rollouts_outside_single_turn_grpo():
         RuntimeOptions.decode(dict(base, rollout_mode="april", multi_turn=True))
     with pytest.raises(ValueError, match="rollout mode"):
         RuntimeOptions.decode(dict(base, rollout_mode="separate"))
+    with pytest.raises(ValueError, match="structured-output"):
+        RuntimeOptions.decode(dict(base, rollout_mode="april", structured_outputs={"json": {}}))
+
+
+def test_launch_rejects_april_with_structured_outputs():
+    from types import SimpleNamespace as Train
+
+    from flash.engine.worker.train.rl.launch.inputs import _resolve_grpo_options
+
+    train = Train(rollout_mode="april", structured_outputs='{"json":{}}')
+    with pytest.raises(ValueError, match="structured_outputs"):
+        _resolve_grpo_options(train, None, False, context=None)

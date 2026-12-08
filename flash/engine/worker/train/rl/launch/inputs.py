@@ -132,6 +132,13 @@ def _resolve_grpo_options(train_spec, rl, multi_turn, *, context: WorkerContext)
             "train.rollout_mode = 'april' is supported only for single-turn GRPO; multi-turn "
             "episodes keep one policy per environment interaction"
         )
+    if (getattr(train_spec, "rollout_mode", None) or "sync") != "sync" and getattr(
+        train_spec, "structured_outputs", ""
+    ):
+        raise ValueError(
+            "train.rollout_mode = 'april' cannot be combined with train.structured_outputs: a "
+            "resumed generation would restart the grammar from the beginning of the response"
+        )
     # fail loudly on unsupported verl features. structured-output constraints travel in per-sample
     # params via render_structured_outputs_shim; the reasoning parser is a hydra override. malformed
     # payloads raise instead of training unconstrained.

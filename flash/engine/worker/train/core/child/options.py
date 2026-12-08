@@ -44,6 +44,9 @@ class RuntimeOptions:
             raise ValueError("unknown GRPO rollout mode")
         if options.rollout_mode != "sync" and (options.algorithm != "grpo" or options.multi_turn):
             raise ValueError("partial rollouts are supported only for single-turn GRPO")
+        if options.rollout_mode != "sync" and options.structured_outputs:
+            # a resumed segment would restart the grammar matcher at the start of the response
+            raise ValueError("partial rollouts cannot resume structured-output generations")
         if options.dp_cards <= 0:
             raise ValueError("device count must be positive")
         if any(
