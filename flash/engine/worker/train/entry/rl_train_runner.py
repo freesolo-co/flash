@@ -35,6 +35,7 @@ from flash.engine.worker.io.heartbeat import (
 from flash.engine.worker.perf import gpu_diagnostics, wait_for_gpu
 from flash.engine.worker.runtime.state import WorkerContext
 from flash.engine.worker.train.core.lifecycle.step_timing import StepTiming
+from flash.engine.worker.train.core.rollout.modes import APRIL_WARMUP_BATCHES
 from flash.engine.worker.train.entry.backend_common import (
     _ORPHANED_PIPE_GRACE_S,
     _TEARDOWN_GRACE_S,
@@ -64,7 +65,10 @@ from flash.engine.worker.train.rl.launch.signal_guard import (
     RewardFaultTally,
     ZeroLearningSignalGuard,
 )
-from flash.engine.worker.train.rl.rollout.identity import RolloutIdentityLedger
+from flash.engine.worker.train.rl.rollout.identity import (
+    PartialRolloutIdentityLedger,
+    RolloutIdentityLedger,
+)
 from flash.engine.worker.train.rl.rollout.multi_turn import (
     MultiTurnBridge,
     multi_turn_child_env,
@@ -384,6 +388,7 @@ def _write_rl_launch_config(inp, files, *, gdn_reset_arch: str | None, loggers) 
         "total_steps": int(inp["steps"]),
         "kl_ref_adapter": bool(inp["warmstart_adapter"]) and float(inp["kl_coef"]) > 0,
         "multi_turn": bool(inp["multi_turn"]),
+        "rollout_mode": str(inp.get("rollout_mode", "sync")),
         "lora_language_prefix": (
             get_model(inp["model_id"]).lora_language_prefix if targeting.exclude_modules else ""
         ),
@@ -410,12 +415,20 @@ def _start_reward_runtime(
     # generation when its last scoring call finishes, before a later stdout step line can mix in the
     # next generation. test_freq=-1 and val_before_train=false make every bridged completion training
     # data.
+    april = inp.get("rollout_mode", "sync") == "april"
+    # partial rollouts finish out of submission order, so a step's scored completions no longer
+    # form one counted generation: april closes each preview generation at the step line instead.
     observability = RewardObservabilityBuffer(
-        generation_size=int(inp["prompts_per_step"]) * int(inp["group_size"]),
+        generation_size=0 if april else int(inp["prompts_per_step"]) * int(inp["group_size"]),
     )
-    identity_ledger = RolloutIdentityLedger(
-        int(inp["prompts_per_step"]),
-        int(inp["group_size"]),
+    identity_ledger = (
+        PartialRolloutIdentityLedger(
+            int(inp["prompts_per_step"]),
+            int(inp["group_size"]),
+            inflight_batches=APRIL_WARMUP_BATCHES + 1,
+        )
+        if april
+        else RolloutIdentityLedger(int(inp["prompts_per_step"]), int(inp["group_size"]))
     )
 
     faults = RewardFaultTally()

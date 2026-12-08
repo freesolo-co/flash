@@ -40,6 +40,10 @@ def model_config():
     )
 
 
+def expected_policy(version):
+    return policy_identity(model_identity(model_config()), version)
+
+
 def request(**changes):
     policy = policy_identity(model_identity(model_config()), 0)
     return replace(
@@ -337,7 +341,7 @@ def test_training_ingestion_rejects_duplicates_before_accepting_any_row(monkeypa
         run_id="run-a",
         optimizer_step=1,
         accepted=accepted,
-        expected_policy=request().policy,
+        expected_policy=expected_policy,
         logprob_definition="processed_logprobs",
     )
     assert accepted == {(7, 0)}
@@ -347,7 +351,7 @@ def test_training_ingestion_rejects_duplicates_before_accepting_any_row(monkeypa
             run_id="run-a",
             optimizer_step=1,
             accepted=accepted,
-            expected_policy=request().policy,
+            expected_policy=expected_policy,
             logprob_definition="processed_logprobs",
         )
     data["index"][0] = 99
@@ -357,7 +361,7 @@ def test_training_ingestion_rejects_duplicates_before_accepting_any_row(monkeypa
             run_id="run-a",
             optimizer_step=1,
             accepted=set(),
-            expected_policy=request().policy,
+            expected_policy=expected_policy,
             logprob_definition="processed_logprobs",
         )
     data["extra_fields"][0] = {}
@@ -367,7 +371,7 @@ def test_training_ingestion_rejects_duplicates_before_accepting_any_row(monkeypa
             run_id="run-a",
             optimizer_step=1,
             accepted=set(),
-            expected_policy=request().policy,
+            expected_policy=expected_policy,
             logprob_definition="processed_logprobs",
         )
 

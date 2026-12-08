@@ -127,6 +127,11 @@ def _resolve_grpo_options(train_spec, rl, multi_turn, *, context: WorkerContext)
             "train.mask_truncated_completions is supported only for single-turn GRPO; "
             "multi-turn environments require complete, usable actions"
         )
+    if multi_turn and (getattr(train_spec, "rollout_mode", None) or "sync") != "sync":
+        raise ValueError(
+            "train.rollout_mode = 'april' is supported only for single-turn GRPO; multi-turn "
+            "episodes keep one policy per environment interaction"
+        )
     # fail loudly on unsupported verl features. structured-output constraints travel in per-sample
     # params via render_structured_outputs_shim; the reasoning parser is a hydra override. malformed
     # payloads raise instead of training unconstrained.
@@ -505,6 +510,7 @@ def _assemble_grpo_inputs(
         ),
         "mask_truncated_completions": options["mask_truncated_completions"],
         "zero_signal_abort_steps": options["zero_signal_abort_steps"],
+        "rollout_mode": options["rollout_mode"],
         "temperature": options["temperature"],
         "top_p": float(RECIPE.rl.sampling_top_p),
         "think_penalty": options["think_penalty"],
@@ -557,6 +563,7 @@ def _resolve_grpo_inputs(*, context: WorkerContext):
     mask_truncated_completions = _worker_config.grpo_mask_truncated_completions(_t)
     options["mask_truncated_completions"] = mask_truncated_completions
     options["zero_signal_abort_steps"] = resolve_zero_signal_abort_steps(_t)
+    options["rollout_mode"] = (getattr(_t, "rollout_mode", None) if _t else None) or "sync"
     warmstart_adapter = ""
     if _t and getattr(_t, "init_from_adapter", ""):
         from flash.engine.worker.model.adapter import _download_adapter

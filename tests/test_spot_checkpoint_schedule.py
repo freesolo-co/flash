@@ -181,8 +181,12 @@ def test_actual_trainer_save_hook_uses_greedy_clock(monkeypatch, algorithm, seco
             "omegaconf": {"OmegaConf": object},
             "verl.trainer.ppo.utils": {"Role": object},
             "verl.trainer.ppo.v1.trainer_sync": {"PPOTrainerSync": Checkpoint},
+            "verl.trainer.ppo.v1.trainer_colocate_async": {"PPOTrainerColocateAsync": Checkpoint},
             "flash.engine.worker.train.core.child.queue": {"_init_transfer_queue": lambda _: None},
-            "flash.engine.worker.train.core.child.replay": {"BoundedReplayBuffer": object},
+            "flash.engine.worker.train.core.child.replay": {
+                "BoundedReplayBuffer": object,
+                "BoundedReplayBufferAsync": object,
+            },
             "flash.engine.worker.train.core.child.tracking": {
                 "publish_tracking_link": lambda _: None
             },
