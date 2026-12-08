@@ -155,7 +155,7 @@ def _transport(server):
     return Transport(config)
 
 
-def _resumed_turn(server, monkeypatch):
+def _resumed_turn(server, monkeypatch, **extra_params):
     pytest.importorskip("verl")
     monkeypatch.setattr(asyncio, "sleep", _no_sleep)
     transport = _transport(server)
@@ -169,7 +169,12 @@ def _resumed_turn(server, monkeypatch):
             return await transport.generate(
                 req.request_id,
                 prompt_ids=[1],
-                sampling_params={"logprobs": True, "max_tokens": 4, REQUEST_FIELD: req.encode()},
+                sampling_params={
+                    "logprobs": True,
+                    "max_tokens": 4,
+                    REQUEST_FIELD: req.encode(),
+                    **extra_params,
+                },
             )
 
         # load policy 1 after the first (aborted) segment returns
@@ -216,6 +221,27 @@ def test_transport_folds_resumed_segments_into_one_verified_turn(partial, monkey
     with pytest.raises(ValueError, match="must not decrease"):
         validate_result(
             req, regressed, output.token_ids, output.log_probs, prompt_ids=[1], partial=True
+        )
+
+
+def test_interrupted_structured_output_turn_restarts_from_its_prompt(partial, monkeypatch):
+    # the grammar cannot resume mid-response: the aborted attempt is dropped and the turn is the
+    # fresh generation under the new policy, starting from the requested context
+    req, output = _resumed_turn(partial, monkeypatch, structured_outputs=object())
+    result = output.extra_fields[RESULT_FIELD]
+    assert [segment["index"] for segment in result["segments"]] == [1]
+    assert [segment["policy"]["policy_version"] for segment in result["segments"]] == [1]
+    assert result["segments"][0]["prompt_digest"] == digest([1])
+    validate_result(req, result, output.token_ids, output.log_probs, prompt_ids=[1], partial=True)
+    duplicated = copy.deepcopy(result)
+    # a segment number may be skipped by a restart but never reused or reordered
+    duplicated["segments"] = [
+        dict(result["segments"][0], termination="cancelled"),
+        dict(result["segments"][0], index=1),
+    ]
+    with pytest.raises(ValueError, match="out of order"):
+        validate_result(
+            req, duplicated, output.token_ids, output.log_probs, prompt_ids=[1], partial=True
         )
 
 
@@ -373,25 +399,93 @@ def test_users_cannot_set_the_scheduler_but_an_operator_override_round_trips():
         replace(unset.train, rollout_mode="async")
 
 
-def test_child_options_reject_partial_rollouts_outside_single_turn_grpo():
+def test_child_options_accept_partial_rollouts_for_every_grpo_run():
     from flash.engine.worker.train.core.child.options import RuntimeOptions
 
     base = {"algorithm": "grpo", "total_steps": 4, "readiness_path": "ready"}
-    assert RuntimeOptions.decode(dict(base, rollout_mode="april")).rollout_mode == "april"
-    with pytest.raises(ValueError, match="single-turn"):
-        RuntimeOptions.decode(dict(base, rollout_mode="april", multi_turn=True))
+    for extra in (
+        {},
+        {"multi_turn": True},
+        {"stop_sequences": ("</a>",)},
+        {"structured_outputs": {"json": {}}},
+    ):
+        assert RuntimeOptions.decode(dict(base, rollout_mode="april", **extra)).rollout_mode == (
+            "april"
+        )
+    with pytest.raises(ValueError, match="only for GRPO"):
+        RuntimeOptions.decode(dict(base, algorithm="sft", rollout_mode="april"))
     with pytest.raises(ValueError, match="rollout mode"):
         RuntimeOptions.decode(dict(base, rollout_mode="separate"))
-    with pytest.raises(ValueError, match="structured-output"):
-        RuntimeOptions.decode(dict(base, rollout_mode="april", structured_outputs={"json": {}}))
 
 
-def test_child_options_reject_april_with_stop_sequences():
-    from flash.engine.worker.train.core.child.options import RuntimeOptions
+class _CharTokenizer:
+    """One token per character: ids are code points."""
 
-    base = {"algorithm": "grpo", "total_steps": 4, "readiness_path": "ready"}
-    with pytest.raises(ValueError, match="stop sequences"):
-        RuntimeOptions.decode(dict(base, rollout_mode="april", stop_sequences=("</a>",)))
+    def decode(self, ids, skip_special_tokens=False):
+        return "".join(chr(value) for value in ids)
+
+
+def _ids(text):
+    return [ord(char) for char in text]
+
+
+@pytest.mark.parametrize(
+    ("generated", "stops", "kept"),
+    [
+        ("abc</a>tail", ["</a>"], len("abc</a>")),
+        ("abc</a>", ["</a>"], None),  # ended at the stop, as vLLM returns it
+        ("abc", ["</a>"], None),
+        ("x<s>y</a>z", ["</a>", "<s>"], len("x<s>")),  # the earliest stop wins
+        ("abc</a>tail", [""], None),
+    ],
+)
+def test_missed_stop_length_cuts_where_vllm_would_have_stopped(generated, stops, kept):
+    from flash.engine.worker.train.rl.child.contract import missed_stop_length
+
+    assert missed_stop_length(_CharTokenizer(), _ids(generated), stops) == kept
+
+
+def test_resumed_turn_that_ran_past_a_split_stop_keeps_its_evidence_and_trims_the_turn(
+    monkeypatch,
+):
+    import asyncio
+    from types import SimpleNamespace
+
+    from flash.engine.worker.train.rl.child import contract
+
+    generated = _ids("ab</") + _ids("a>more")
+    logprobs = [-0.5] * len(generated)
+    result = {"segments": [{}, {}], "termination": "stop"}
+
+    class _Server:
+        async def generate(self, **kwargs):
+            return SimpleNamespace(
+                token_ids=list(generated),
+                log_probs=list(logprobs),
+                extra_fields={contract.RESULT_FIELD: result, "finish_reason": "length"},
+            )
+
+    monkeypatch.setattr(contract, "validate_result", lambda *args, **kwargs: None)
+    client = contract.ContractRolloutClient(_Server())
+    client._partial, client._tokenizer = True, _CharTokenizer()
+    scope = {
+        "identity": {"optimizer_step": 3, "sample_index": 1, "rollout_ordinal": 0},
+        "policy": SimpleNamespace(encode=dict),
+        "definition": "processed_logprobs",
+        "attempt_id": "a",
+        "turns": [],
+    }
+    monkeypatch.setattr(contract, "RolloutRequest", lambda *args: SimpleNamespace(encode=dict))
+    client._scope.set(scope)
+    with client.episode():
+        output = asyncio.run(
+            client.generate(prompt_ids=[1, 2], sampling_params={"stop": ["</a>"]}, request_id="r")
+        )
+    assert output.token_ids == _ids("ab</a>")
+    assert output.log_probs == logprobs[: len("ab</a>")]
+    assert output.extra_fields["finish_reason"] == "stop"
+    # the contract evidence keeps every token the engine generated
+    assert scope["turns"][0][1] == generated
 
 
 def _train(**overrides):
@@ -438,9 +532,6 @@ def test_flash_schedules_eligible_runs_with_april_and_logs_why(monkeypatch, caps
 @pytest.mark.parametrize(
     ("train", "kwargs", "reason"),
     [
-        (_train(), {"multi_turn": True}, "multi-turn"),
-        (_train(structured_outputs='{"json": {}}'), {}, "grammar"),
-        (_train(stop_sequences=("</answer>",)), {}, "stop sequence"),
         (_train(), {"prompt_count": 31}, "at least 32 training prompts"),
     ],
 )
@@ -454,6 +545,22 @@ def test_ineligible_runs_fall_back_to_sync_and_a_forced_april_fails(
     assert reason in capsys.readouterr().out
     with pytest.raises(ValueError, match=reason):
         _choose(replace_ns(train, rollout_mode="april"), **kwargs)
+
+
+def test_stop_sequence_runs_use_april_and_multi_turn_follows_its_own_switch(monkeypatch, capsys):
+    from flash.engine.worker.train.rl.launch import rollout_mode
+
+    monkeypatch.setattr(rollout_mode, "AUTO_APRIL", True)
+    assert _choose(_train(stop_sequences=("</answer>",))) == "april"
+    assert _choose(_train(structured_outputs='{"json": {}}')) == "april"
+    monkeypatch.setattr(rollout_mode, "AUTO_APRIL_MULTI_TURN", False)
+    assert _choose(_train(), multi_turn=True) == "sync"
+    assert "off for multi-turn" in capsys.readouterr().out
+    # an operator can force it while the automatic switch is off, e.g. for an A/B
+    assert _choose(_train(rollout_mode="april"), multi_turn=True) == "april"
+    monkeypatch.setattr(rollout_mode, "AUTO_APRIL_MULTI_TURN", True)
+    assert _choose(_train(), multi_turn=True) == "april"
+    assert "eligible multi-turn run" in capsys.readouterr().out
 
 
 def test_an_operator_override_wins_over_the_automatic_choice(monkeypatch):

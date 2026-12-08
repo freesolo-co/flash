@@ -27,6 +27,7 @@ class ContractRolloutClient(ObservedRolloutClient):
         self._scope = ContextVar("rollout_contract", default=None)
         self._model_identity = None
         self._partial = None
+        self._tokenizer = None
 
     @contextmanager
     def episode_contract(self, agent, identity):
@@ -35,6 +36,7 @@ class ContractRolloutClient(ObservedRolloutClient):
         if self._model_identity is None:
             self._model_identity = agent_model_identity(agent)
             self._partial = partial_rollouts(agent)
+            self._tokenizer = agent.tokenizer
         policy = policy_identity(self._model_identity, identity["optimizer_step"] - 1)
         definition = agent.config.actor_rollout_ref.rollout.logprobs_mode
         token = self._scope.set(
@@ -90,6 +92,14 @@ class ContractRolloutClient(ObservedRolloutClient):
         scope["turns"].append(
             (list(prompt_ids), list(output.token_ids), list(output.log_probs), result)
         )
+        if self._partial and len(result["segments"]) > 1 and params.get("stop"):
+            # the evidence above keeps every generated token; the turn keeps the prefix vLLM
+            # would have returned had the stop string not been split by a pause
+            kept = missed_stop_length(self._tokenizer, output.token_ids, params["stop"])
+            if kept is not None:
+                output.token_ids = list(output.token_ids[:kept])
+                output.log_probs = list(output.log_probs[:kept])
+                output.extra_fields["finish_reason"] = "stop"
         return output
 
     def reward_context(self) -> dict:
@@ -166,6 +176,32 @@ class ContractRolloutClient(ObservedRolloutClient):
         output.extra_fields.pop(RESULT_FIELD, None)
         output.extra_fields[EPISODE_FIELD] = receipt
         return super().annotate(output)
+
+
+def missed_stop_length(tokenizer, token_ids, stop_sequences):
+    """Tokens to keep when a resumed generation ran past a stop string, else None.
+
+    vLLM matches stop strings only within one request's output, so a stop string split across an
+    APRIL pause is not seen by either segment. vLLM ends a generation at the token that completes a
+    stop string; this returns that length when it falls before the end of ``token_ids``.
+    """
+    stops = [value for value in stop_sequences if value]
+    ids = list(token_ids)
+
+    def has_stop(count):
+        text = tokenizer.decode(ids[:count], skip_special_tokens=False)
+        return any(value in text for value in stops)
+
+    if not stops or not has_stop(len(ids)):
+        return None
+    low, high = 1, len(ids)  # has_stop is monotone in the prefix length
+    while low < high:
+        middle = (low + high) // 2
+        if has_stop(middle):
+            high = middle
+        else:
+            low = middle + 1
+    return low if low < len(ids) else None
 
 
 def agent_model_identity(agent):
