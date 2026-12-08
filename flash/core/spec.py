@@ -381,11 +381,12 @@ class TrainSpec:
     mask_truncated_completions: bool | None = field(
         default=None, metadata={"introduced_in": "1.3.33"}
     )
-    # Single-turn GRPO rollout scheduling. None/"sync" generates each step's batch with the
-    # previous step's policy and waits for its slowest rollout. "april" (active partial rollouts)
-    # trains on the first complete groups, pauses unfinished rollouts across the weight update and
-    # resumes them under the new policy, so their tokens span a bounded number of policy versions.
-    rollout_mode: str | None = field(default=None, metadata={"introduced_in": "1.5.37"})
+    # platform-managed GRPO rollout-scheduler override, never authored. None lets the worker choose
+    # (flash/engine/worker/train/rl/launch/rollout_mode.py). "sync" generates each step's batch with
+    # the previous step's policy and waits for its slowest rollout; "april" (active partial
+    # rollouts) trains on the first complete groups and resumes unfinished rollouts under the new
+    # policy. operators set it to force one scheduler, e.g. for an A/B.
+    rollout_mode: str | None = None
     kl_penalty_coef: float | None = field(default=None, metadata={"introduced_in": "0.2.0"})
     # grpo: fail the run after this many optimizer steps with a zero actor gradient and no positive
     # one yet (every group's rewards identical, usually a reward function that always fails).
@@ -538,9 +539,10 @@ MANAGED_TOP_LEVEL_KEYS = frozenset(
     }
 )
 
-# platform-managed [train] fields: the control-plane-assigned artifact repo and the resolve-once
-# revision pin of a warm-start source.
-MANAGED_TRAIN_KEYS = frozenset({"hf_repo", "init_from_adapter_revision"})
+# platform-managed [train] fields: the control-plane-assigned artifact repo, the resolve-once
+# revision pin of a warm-start source, and an operator's rollout-scheduler override (omitted when
+# unset, so existing preparation digests are unchanged).
+MANAGED_TRAIN_KEYS = frozenset({"hf_repo", "init_from_adapter_revision", "rollout_mode"})
 
 # platform-managed [environment] field: the env ref is resolved once and pinned by the control plane.
 # `pip` deliberately stays public -- it is the author's own scorer dependencies, which only they can

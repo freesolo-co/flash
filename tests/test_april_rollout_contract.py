@@ -353,30 +353,24 @@ def test_partial_ledger_rejects_more_unscored_rollouts_than_can_be_in_flight():
         ledger.finalize([1, 2])
 
 
-def test_rollout_mode_parses_round_trips_and_stays_out_of_unset_digests():
+def test_users_cannot_set_the_scheduler_but_an_operator_override_round_trips():
     from flash.core.spec import JobSpec
-    from flash.schema import spec_from_dict
-    from tests.test_grpo_zero_signal import _raw
-
-    unset = spec_from_dict(_raw())
-    assert unset.train.rollout_mode is None
-    assert "rollout_mode" not in unset.to_internal_dict()["train"]
-    for value in ("sync", "april"):
-        spec = spec_from_dict(_raw(rollout_mode=value))
-        assert JobSpec.from_json(spec.to_json()).train.rollout_mode == value
-        assert spec_from_dict(spec.to_dict()).train.rollout_mode == value
-
-
-@pytest.mark.parametrize(
-    ("algorithm", "value", "match"),
-    [("grpo", "async", "rollout_mode"), ("grpo", 1, "rollout_mode"), ("sft", "april", "grpo")],
-)
-def test_rollout_mode_rejects_unknown_values_and_sft(algorithm, value, match):
     from flash.schema import ConfigError, spec_from_dict
     from tests.test_grpo_zero_signal import _raw
 
-    with pytest.raises((ConfigError, ValueError, TypeError), match=match):
-        spec_from_dict(_raw(algorithm, rollout_mode=value))
+    with pytest.raises(ConfigError, match="rollout_mode"):
+        spec_from_dict(_raw(rollout_mode="april"))
+    unset = spec_from_dict(_raw())
+    assert unset.train.rollout_mode is None
+    # unset stays out of the internal payload, so existing preparation digests are unchanged
+    assert "rollout_mode" not in unset.to_internal_dict()["train"]
+    for value in ("sync", "april"):
+        forced = replace(unset, train=replace(unset.train, rollout_mode=value))
+        assert JobSpec.from_json(forced.to_json()).train.rollout_mode == value
+        # managed: never shown in the public spec, so it can never be re-authored from it
+        assert "rollout_mode" not in forced.to_dict()["train"]
+    with pytest.raises(ValueError, match="rollout_mode"):
+        replace(unset.train, rollout_mode="async")
 
 
 def test_child_options_reject_partial_rollouts_outside_single_turn_grpo():
@@ -392,19 +386,6 @@ def test_child_options_reject_partial_rollouts_outside_single_turn_grpo():
         RuntimeOptions.decode(dict(base, rollout_mode="april", structured_outputs={"json": {}}))
 
 
-def test_launch_rejects_april_with_structured_outputs():
-    from types import SimpleNamespace as Train
-
-    from flash.engine.worker.train.rl.launch.inputs import _resolve_grpo_options
-
-    train = Train(rollout_mode="april", structured_outputs='{"json":{}}', stop_sequences=())
-    with pytest.raises(ValueError, match="structured_outputs"):
-        _resolve_grpo_options(train, None, False, context=None)
-    train = Train(rollout_mode="april", structured_outputs="", stop_sequences=("</answer>",))
-    with pytest.raises(ValueError, match="stop_sequences"):
-        _resolve_grpo_options(train, None, False, context=None)
-
-
 def test_child_options_reject_april_with_stop_sequences():
     from flash.engine.worker.train.core.child.options import RuntimeOptions
 
@@ -413,13 +394,61 @@ def test_child_options_reject_april_with_stop_sequences():
         RuntimeOptions.decode(dict(base, rollout_mode="april", stop_sequences=("</a>",)))
 
 
-def test_april_needs_two_batches_of_distinct_prompts():
-    from flash.engine.worker.train.rl.launch.inputs import _validate_april_dataset
+def _train(**overrides):
+    fields = {"rollout_mode": None, "structured_outputs": "", "stop_sequences": ()}
+    return SimpleNamespace(**{**fields, **overrides})
 
-    _validate_april_dataset("april", 32, 16)
-    _validate_april_dataset("sync", 8, 16)
-    with pytest.raises(ValueError, match="at least 32 training prompts"):
-        _validate_april_dataset("april", 31, 16)
+
+def _choose(train, *, multi_turn=False, prompt_count=64, prompts_per_step=16):
+    from flash.engine.worker.train.rl.launch.rollout_mode import choose_rollout_mode
+
+    return choose_rollout_mode(
+        train, multi_turn=multi_turn, prompt_count=prompt_count, prompts_per_step=prompts_per_step
+    )
+
+
+def test_flash_schedules_eligible_runs_with_april_and_logs_why(monkeypatch, capsys):
+    from flash.engine.worker.train.rl.launch import rollout_mode
+
+    monkeypatch.setattr(rollout_mode, "AUTO_APRIL", True)
+    assert _choose(_train()) == "april"
+    assert "rollout scheduler: april" in capsys.readouterr().out
+    monkeypatch.setattr(rollout_mode, "AUTO_APRIL", False)
+    assert _choose(_train()) == "sync"
+
+
+@pytest.mark.parametrize(
+    ("train", "kwargs", "reason"),
+    [
+        (_train(), {"multi_turn": True}, "multi-turn"),
+        (_train(structured_outputs='{"json": {}}'), {}, "grammar"),
+        (_train(stop_sequences=("</answer>",)), {}, "stop sequence"),
+        (_train(), {"prompt_count": 31}, "at least 32 training prompts"),
+    ],
+)
+def test_ineligible_runs_fall_back_to_sync_and_a_forced_april_fails(
+    monkeypatch, capsys, train, kwargs, reason
+):
+    from flash.engine.worker.train.rl.launch import rollout_mode
+
+    monkeypatch.setattr(rollout_mode, "AUTO_APRIL", True)
+    assert _choose(train, **kwargs) == "sync"
+    assert reason in capsys.readouterr().out
+    with pytest.raises(ValueError, match=reason):
+        _choose(replace_ns(train, rollout_mode="april"), **kwargs)
+
+
+def test_an_operator_override_wins_over_the_automatic_choice(monkeypatch):
+    from flash.engine.worker.train.rl.launch import rollout_mode
+
+    monkeypatch.setattr(rollout_mode, "AUTO_APRIL", True)
+    assert _choose(_train(rollout_mode="sync")) == "sync"
+    monkeypatch.setattr(rollout_mode, "AUTO_APRIL", False)
+    assert _choose(_train(rollout_mode="april")) == "april"
+
+
+def replace_ns(namespace, **changes):
+    return SimpleNamespace(**{**vars(namespace), **changes})
 
 
 def test_april_ingestion_keeps_generations_of_one_example_from_different_submissions(monkeypatch):
