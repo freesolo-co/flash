@@ -317,3 +317,12 @@ def test_price_history_needs_no_optional_dependency(monkeypatch):
     assert market._fetch() == {}
     assert len(seen) == 1
     assert seen[0].startswith(market.SERIES_URL + "?")
+
+
+def test_tariff_median_is_exact_so_no_stray_cent_is_added(monkeypatch):
+    period = market.TARIFF_PERIOD_S
+    start = 99 * period
+    # 36 h at $0.40 and 36 h at $0.80: median $0.60 exactly (as floats it is 0.6000000000000001)
+    points = [(start + h * HOUR, 0.4 if h < 36 else 0.8) for h in range(72)]
+    _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): points})
+    assert market.tariff_usd("H200", now=100 * period) == Decimal("1.02")

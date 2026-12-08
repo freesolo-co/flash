@@ -272,8 +272,9 @@ def tariff_usd(gpu: str, *, now: float | None = None) -> Decimal | None:
                 cheapest[hour] = min(usd, cheapest.get(hour, math.inf))
     if len(cheapest) < MIN_TARIFF_POINTS:
         return None
-    ordered = sorted(cheapest.values())
+    # exact decimal prices: a float average can land a hair over a cent and round up a cent more
+    ordered = sorted(Decimal(str(usd)) for usd in cheapest.values())
     mid = len(ordered) // 2
     median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
-    rate = TARIFF_MARKUP * Decimal(str(median))
+    rate = TARIFF_MARKUP * median
     return (rate / TARIFF_STEP_USD).to_integral_value(rounding=ROUND_CEILING) * TARIFF_STEP_USD
