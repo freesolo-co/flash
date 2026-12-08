@@ -47,6 +47,9 @@ class RuntimeOptions:
         if options.rollout_mode != "sync" and options.structured_outputs:
             # a resumed segment would restart the grammar matcher at the start of the response
             raise ValueError("partial rollouts cannot resume structured-output generations")
+        if options.rollout_mode != "sync" and options.stop_sequences:
+            # vLLM matches stop strings in one request's output; a resume would miss a split one
+            raise ValueError("partial rollouts cannot resume generations with stop sequences")
         if options.dp_cards <= 0:
             raise ValueError("device count must be positive")
         if any(

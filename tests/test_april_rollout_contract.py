@@ -397,6 +397,26 @@ def test_launch_rejects_april_with_structured_outputs():
 
     from flash.engine.worker.train.rl.launch.inputs import _resolve_grpo_options
 
-    train = Train(rollout_mode="april", structured_outputs='{"json":{}}')
+    train = Train(rollout_mode="april", structured_outputs='{"json":{}}', stop_sequences=())
     with pytest.raises(ValueError, match="structured_outputs"):
         _resolve_grpo_options(train, None, False, context=None)
+    train = Train(rollout_mode="april", structured_outputs="", stop_sequences=("</answer>",))
+    with pytest.raises(ValueError, match="stop_sequences"):
+        _resolve_grpo_options(train, None, False, context=None)
+
+
+def test_child_options_reject_april_with_stop_sequences():
+    from flash.engine.worker.train.core.child.options import RuntimeOptions
+
+    base = {"algorithm": "grpo", "total_steps": 4, "readiness_path": "ready"}
+    with pytest.raises(ValueError, match="stop sequences"):
+        RuntimeOptions.decode(dict(base, rollout_mode="april", stop_sequences=("</a>",)))
+
+
+def test_april_needs_two_batches_of_distinct_prompts():
+    from flash.engine.worker.train.rl.launch.inputs import _validate_april_dataset
+
+    _validate_april_dataset("april", 32, 16)
+    _validate_april_dataset("sync", 8, 16)
+    with pytest.raises(ValueError, match="at least 32 training prompts"):
+        _validate_april_dataset("april", 31, 16)

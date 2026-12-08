@@ -121,6 +121,23 @@ def _resolve_grpo_tools(env, train, *, multi_turn, stop_sequences):
     return tools
 
 
+def _validate_april_dataset(rollout_mode, prompt_count, prompts_per_step):
+    """APRIL submits a warm-up batch and the first step's batch under the same step.
+
+    Rollout identities are (submission step, example index, ordinal), so the two batches must not
+    revisit an example: that needs at least two batches' worth of distinct prompts.
+    """
+    from flash.engine.worker.train.core.rollout.modes import APRIL_WARMUP_BATCHES
+
+    needed = (APRIL_WARMUP_BATCHES + 1) * int(prompts_per_step)
+    if rollout_mode == "april" and int(prompt_count) < needed:
+        raise ValueError(
+            f"train.rollout_mode = 'april' needs at least {needed} training prompts "
+            f"({APRIL_WARMUP_BATCHES + 1} x prompts_per_step); this dataset has {prompt_count}. "
+            "Use rollout_mode = 'sync' or lower prompts_per_step"
+        )
+
+
 def _resolve_grpo_options(train_spec, rl, multi_turn, *, context: WorkerContext):
     if multi_turn and getattr(train_spec, "mask_truncated_completions", None) is not None:
         raise ValueError(
@@ -132,12 +149,16 @@ def _resolve_grpo_options(train_spec, rl, multi_turn, *, context: WorkerContext)
             "train.rollout_mode = 'april' is supported only for single-turn GRPO; multi-turn "
             "episodes keep one policy per environment interaction"
         )
-    if (getattr(train_spec, "rollout_mode", None) or "sync") != "sync" and getattr(
-        train_spec, "structured_outputs", ""
-    ):
+    april = (getattr(train_spec, "rollout_mode", None) or "sync") != "sync"
+    if april and getattr(train_spec, "structured_outputs", ""):
         raise ValueError(
             "train.rollout_mode = 'april' cannot be combined with train.structured_outputs: a "
             "resumed generation would restart the grammar from the beginning of the response"
+        )
+    if april and getattr(train_spec, "stop_sequences", ()):
+        raise ValueError(
+            "train.rollout_mode = 'april' cannot be combined with train.stop_sequences: a stop "
+            "string split by a pause would not be matched when the generation resumes"
         )
     # fail loudly on unsupported verl features. structured-output constraints travel in per-sample
     # params via render_structured_outputs_shim; the reasoning parser is a hydra override. malformed
@@ -664,6 +685,7 @@ def _resolve_grpo_inputs(*, context: WorkerContext):
     schedule = _resolve_grpo_schedule(
         _t, rl, prompts, options["prompts_per_step"], lengths, multi_turn
     )
+    _validate_april_dataset(options["rollout_mode"], len(prompts), schedule["prompts_per_step"])
     pinned = {
         # verl always checkpoints (enable_gradient_checkpointing=True) and always asks for
         # non-reentrant recompute, which the MoE router and GDN chunk-scan die on. resolved here so
