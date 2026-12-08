@@ -431,6 +431,7 @@ def decide_attempt_failure(
     """Atomically persist one immutable failure decision for the exact attempt owner."""
     from flash.runner.supervise.retry_decision import (
         FailureObservation,
+        RetryState,
         failure_class,
         require_retry_authorization_from_raw,
         transition_failure,
@@ -462,9 +463,20 @@ def decide_attempt_failure(
         else:
             status = status_ops._run_status_from_json(raw)
             spec = state._internal_spec_from_status(status)
-            retry_state = require_retry_authorization_from_raw(spec, raw, attempt)
-            plan = retry_state.persisted_plan(attempt)
+            # a decision this attempt already persisted is replayed verbatim. its owner can lose
+            # the plane between deciding and tearing down (a blue/green rollover): the successor
+            # re-attaches the still-persisted remote, observes the same ending and asks again.
+            # the snapshot then names THIS attempt, so checking it as authorization for the
+            # attempt before (attempt - 1) failed every such run that had already been granted a
+            # retry ("attempt N lacks exact persisted retry authorization for attempt N-1").
+            try:
+                plan = RetryState.from_snapshot(spec, raw[state._RETRY_STATE_KEY]).persisted_plan(
+                    attempt
+                )
+            except (KeyError, ValueError) as exc:
+                raise RuntimeError("persisted retry state is missing or invalid") from exc
             if plan is None:
+                retry_state = require_retry_authorization_from_raw(spec, raw, attempt)
                 retry_state, plan = transition_failure(retry_state, observation, attempt=attempt)
                 # only a terminal decision classifies the run; a retried one clears a stale class.
                 status.failure_class = None if plan.retry else failure_class(observation.failure)

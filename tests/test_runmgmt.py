@@ -4572,3 +4572,176 @@ def test_spot_oom_retry_never_offers_the_queue_the_card_that_ran_out_of_memory(
     assert provider.planned[1] != "H100"
     assert "H100" not in provider.offered[1]
     assert set(provider.offered[1]) == {"RTX Pro 6000", "H200"}
+
+
+def _custom_spot_run(monkeypatch, tmp_path, run_id):
+    from flash.core.spec import GpuSpec, JobSpec
+
+    monkeypatch.setattr(runner_state, "RUNS_DIR", str(tmp_path / "runs"))
+    spec = JobSpec(
+        run_id=run_id,
+        model="Qwen/Qwen3.5-9B",
+        algorithm="custom",
+        gpu=GpuSpec(provider="spot", max_retries=0),
+    )
+    runner_state._save_status(
+        runner_state.RunStatus(run_id=spec.run_id, state="provisioning", spec=spec.to_dict())
+    )
+    return spec
+
+
+def _preempt_custom_spot_attempt(run_id, claim):
+    """Launch one Spot worker for `claim` and persist its preemption decision, as the owner does."""
+    from flash.runner.supervise.retry_decision import (
+        FailureObservation,
+        retry_candidate_from_remote,
+    )
+
+    remote = _complete_modal_remote(
+        f"spot-{claim.attempt}",
+        claim.attempt,
+        1.0,
+        allocated_gpu="RTX Pro 6000",
+        allocated_gpu_count=1,
+        allocated_usable_vram_gb=96.0,
+    )
+    remote.update(
+        provider="spot",
+        phase="custom",
+        instance_id=f"computeinstance-attempt{claim.attempt}",
+        region="second/eu-south1",
+    )
+    assert runner_attempts.persist_claimed_remote(run_id, claim, remote)
+    persisted_remote = runner_status._load_status_json(run_id)["remote"]
+    observation = FailureObservation(
+        "job_preempted", chosen=retry_candidate_from_remote(persisted_remote)
+    )
+    plan = runner_attempts.decide_attempt_failure(
+        run_id,
+        claim_token=claim.token,
+        expected_remote=persisted_remote,
+        observation=observation,
+        attempt=claim.attempt,
+    )
+    assert plan is not None
+    assert plan.retry
+    return persisted_remote, observation, plan
+
+
+def _successor_replays_and_resumes(run_id, claim, persisted_remote, observation, plan):
+    """A new control plane re-attaches the decided remote, re-decides, then resumes.
+
+    The owner persisted its retry decision and lost the plane (blue/green rollover) before
+    tearing the worker down, so the remote is still persisted. Prod 2026-12-07: every such
+    custom run failed with "attempt N lacks exact persisted retry authorization for attempt N-1".
+    """
+    from flash.runner.lifecycle.cleanup import _compare_and_confirm_remote_teardown
+
+    before = runner_status._load_status_json(run_id)[runner_state._RETRY_STATE_KEY]
+    replayed = runner_attempts.decide_attempt_failure(
+        run_id,
+        claim_token=persisted_remote["launch_claim_token"],
+        expected_remote=persisted_remote,
+        observation=observation,
+        attempt=claim.attempt,
+    )
+    assert replayed == plan
+    raw = runner_status._load_status_json(run_id)
+    # the replay re-reads the immutable decision; it spends nothing and rewrites nothing.
+    assert raw[runner_state._RETRY_STATE_KEY] == before
+    assert raw["state"] not in runner_state.TERMINAL_STATES
+    assert _compare_and_confirm_remote_teardown(run_id, persisted_remote)
+    replacement = runner_attempts.reserve_verified_attempt_launch(
+        run_id,
+        expected_remote=runner_status.get_status(run_id).cleanup_confirmed_remote,
+        expected_next_attempt=claim.attempt + 1,
+        transition_state="provisioning",
+    )
+    assert replacement is not None
+    assert replacement.attempt == claim.attempt + 1
+    return replacement
+
+
+def test_custom_spot_preemption_retries_after_rollover_replays_the_decision(monkeypatch, tmp_path):
+    """flash-1796671458-a6fceb32: a requeued Spot run preempted, decided, then a rollover."""
+    from flash.runner.supervise.retry_decision import (
+        QUOTA_EXHAUSTED_FAILURE,
+        FailureObservation,
+        _PersistedCandidate,
+    )
+
+    spec = _custom_spot_run(monkeypatch, tmp_path, "custom-spot-preempt-rollover")
+    refused = runner_attempts.reserve_verified_attempt_launch(spec.run_id)
+    assert refused is not None
+    # attempt 0: the provider refused the create (quota full); nothing was provisioned.
+    requeue = runner_attempts.decide_attempt_failure(
+        spec.run_id,
+        claim_token=refused.token,
+        expected_remote=None,
+        observation=FailureObservation(
+            QUOTA_EXHAUSTED_FAILURE,
+            chosen=_PersistedCandidate("spot", "RTX Pro 6000", 1, 96.0),
+            not_started=True,
+        ),
+        attempt=refused.attempt,
+    )
+    assert requeue is not None
+    assert requeue.retry
+    claim = runner_attempts.reserve_verified_attempt_launch(
+        spec.run_id, expected_next_attempt=refused.attempt + 1
+    )
+    assert claim is not None
+    assert claim.attempt == 1
+    remote, observation, plan = _preempt_custom_spot_attempt(spec.run_id, claim)
+    replacement = _successor_replays_and_resumes(spec.run_id, claim, remote, observation, plan)
+    assert replacement.attempt == 2
+    runner_attempts.release_launch_claim(spec.run_id, replacement)
+
+
+def test_custom_spot_two_boot_preemptions_then_rollover_keep_retrying(monkeypatch, tmp_path):
+    """flash-1796676442-42739d50: preempted twice while booting, the second across a rollover."""
+    from flash.runner.lifecycle.cleanup import _compare_and_confirm_remote_teardown
+
+    spec = _custom_spot_run(monkeypatch, tmp_path, "custom-spot-two-preemptions")
+    first = runner_attempts.reserve_verified_attempt_launch(spec.run_id)
+    assert first is not None
+    remote, _, _ = _preempt_custom_spot_attempt(spec.run_id, first)
+    assert _compare_and_confirm_remote_teardown(spec.run_id, remote)
+    second = runner_attempts.reserve_verified_attempt_launch(
+        spec.run_id,
+        expected_remote=runner_status.get_status(spec.run_id).cleanup_confirmed_remote,
+        expected_next_attempt=first.attempt + 1,
+        transition_state="provisioning",
+    )
+    assert second is not None
+    assert second.attempt == first.attempt + 1
+    remote, observation, plan = _preempt_custom_spot_attempt(spec.run_id, second)
+    third = _successor_replays_and_resumes(spec.run_id, second, remote, observation, plan)
+    assert third.attempt == 2
+    raw = runner_status._load_status_json(spec.run_id)
+    # preemption is queue time: it never spends the (zero) failure budget of a custom run.
+    assert raw[runner_state._RETRY_STATE_KEY]["infra_used"] == 0
+    runner_attempts.release_launch_claim(spec.run_id, third)
+
+
+def test_custom_spot_preemption_after_takeover_fresh_attempt_still_retries(monkeypatch, tmp_path):
+    """A takeover's fresh attempt (1.5.33) is then preempted and replayed across another rollover."""
+    spec = _custom_spot_run(monkeypatch, tmp_path, "custom-spot-takeover-preempt")
+    stale = runner_attempts.reserve_verified_attempt_launch(spec.run_id)
+    assert stale is not None
+    # the owning plane dies mid-launch: its durable claim stays, its os lease goes with it.
+    runner_attempts.release_launch_claim(spec.run_id, stale)
+    recovered = runner_attempts.reserve_handleless_recovery_launch(
+        spec.run_id,
+        expected_state="provisioning",
+        provider_clear_confirmed=True,
+        expected_stale_claim=stale,
+    )
+    assert recovered.claim is not None
+    assert recovered.claim.attempt == stale.attempt + 1
+    remote, observation, plan = _preempt_custom_spot_attempt(spec.run_id, recovered.claim)
+    replacement = _successor_replays_and_resumes(
+        spec.run_id, recovered.claim, remote, observation, plan
+    )
+    assert replacement.attempt == stale.attempt + 2
+    runner_attempts.release_launch_claim(spec.run_id, replacement)
