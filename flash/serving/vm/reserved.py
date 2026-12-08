@@ -25,18 +25,15 @@ through the Lambda API, at most one per cycle, only if another slot passed, with
 
 Routing: a checkpoint goes to the first slot of its rendezvous order whose in-flight count is
 under ``max(LOAD_FLOOR, ceil((1 + LOAD_EPSILON) * (in_flight + 1) / slots))`` (consistent hashing
-with bounded loads), so each engine keeps a small set of adapters loaded; base-model requests are
-placed the same way by their prompt prefix (``prefix_key``), so shared prefixes hit one engine's
-prefix cache, or go to the least-loaded slot with prefix routing off. Registration preloads a checkpoint on its ``HOME_SLOTS`` first slots.
+with bounded loads), so each engine keeps a small set of adapters loaded; base-model requests go
+to the least-loaded slot. Registration preloads a checkpoint on its ``HOME_SLOTS`` first slots.
 """
 
 import asyncio
 import hashlib
 import itertools
-import json
 import logging
 import math
-import os
 import time
 import uuid
 from collections import Counter
@@ -224,36 +221,6 @@ def affinity_key(record):
         return None
     org_id, model_id = getattr(record, "org_id", None), getattr(record, "model_id", None)
     return f"{org_id}/{model_id}" if org_id and model_id else None
-
-
-# Prefix-affinity routing for requests without an adapter. They used to go to the least-loaded
-# slot, scattering each prompt prefix over every GPU, so each one re-prefilled it (2026-12-07: 86% of
-# 9B Base requests had no adapter, ~2.8k prompt tokens each, prefill-bound engines, 36-40%
-# prefix-cache hits). Keying them by the start of their prompt sends a shared prefix to the same
-# slot under the same bounded-load rule adapters use. FLASH_RESERVED_PREFIX_ROUTING=0 turns it off.
-PREFIX_KEY_CHARS = 2048
-PREFIX_ROUTING_ENV = "FLASH_RESERVED_PREFIX_ROUTING"
-
-
-def prefix_key(payload):
-    """A routing key for a request's prompt prefix, or None (prefix routing off or no prompt).
-
-    Includes the cache namespace: vLLM salts the prefix cache per namespace, so the same text from
-    two namespaces never shares cache blocks.
-    """
-    if os.environ.get(PREFIX_ROUTING_ENV, "1") == "0" or not isinstance(payload, dict):
-        return None
-    text = payload.get("prompt")
-    if not isinstance(text, str) or not text:
-        messages = payload.get("messages")
-        if not messages:
-            return None
-        tools = (payload.get("chat_template_kwargs") or {}).get("tools")
-        text = json.dumps([tools, messages], sort_keys=True, default=str)
-    head = text[:PREFIX_KEY_CHARS]
-    namespace, model = payload.get("_cache_namespace"), payload.get("model_id")
-    digest = hashlib.sha256(f"{namespace}\0{model}\0{head}".encode()).hexdigest()
-    return "prefix:" + digest
 
 
 def affinity_order(key, slots):

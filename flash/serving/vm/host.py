@@ -255,11 +255,6 @@ class VmEnginePool:
         gpu_for(model)  # reject unsupported models before dispatch
         return await self.selection.choose(model)
 
-    @staticmethod
-    def _route_key(record, body):
-        """Reserved-slot affinity: the adapter's key, else the prompt prefix's."""
-        return reserved.affinity_key(record) or reserved.prefix_key(body.get("payload"))
-
     def _spill(self, base_model, record):
         """Reserved slots overflowing for a sustained period: send this request to Modal."""
         pool = self.pools.get(base_model)
@@ -293,7 +288,7 @@ class VmEnginePool:
                 body["payload"], body["record"], expected_checkpoint, body["generation_id"]
             )
         pool, deadline, avoid = self.pools[base_model], self._deadline(), None
-        key = self._route_key(record, body)
+        key = reserved.affinity_key(record)
         for attempt in range(2):
             owner = None
             try:
@@ -315,8 +310,11 @@ class VmEnginePool:
         elif await self._provider(base_model) == "modal" or self._spill(base_model, record):
             stream = self._modal_stream(base_model, payload, record, expected_checkpoint)
         else:
-            body = self._body(payload, record, expected_checkpoint)
-            stream = self._lambda_stream(base_model, body, self._route_key(record, body))
+            stream = self._lambda_stream(
+                base_model,
+                self._body(payload, record, expected_checkpoint),
+                reserved.affinity_key(record),
+            )
         try:
             async for event in stream:
                 yield event
