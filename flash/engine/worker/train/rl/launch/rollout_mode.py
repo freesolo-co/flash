@@ -32,6 +32,11 @@ AUTO_APRIL_MAX_COMPLETION_TOKENS = 4096
 # trailed sync late (0.343 vs 0.405 over steps 17-24). Multi-turn stays synchronous until a
 # multi-seed held-out A/B shows a win.
 AUTO_APRIL_MULTI_TURN = False
+# Whether single-turn runs with stop sequences / structured outputs are chosen automatically. Their
+# APRIL handling (cut at a split stop string, restart an interrupted grammar) is unit-tested but has
+# no single-turn live A/B yet; operators can force it to measure one.
+AUTO_APRIL_STOP_SEQUENCES = False
+AUTO_APRIL_STRUCTURED_OUTPUTS = False
 
 
 def april_blocker(train, *, prompt_count: int, prompts_per_step: int) -> str:
@@ -69,6 +74,10 @@ def choose_rollout_mode(
         )
     elif multi_turn and not AUTO_APRIL_MULTI_TURN:
         mode, reason = SYNC, "automatic APRIL is off for multi-turn runs"
+    elif getattr(train, "stop_sequences", ()) and not AUTO_APRIL_STOP_SEQUENCES:
+        mode, reason = SYNC, "automatic APRIL is off for runs with stop sequences"
+    elif getattr(train, "structured_outputs", "") and not AUTO_APRIL_STRUCTURED_OUTPUTS:
+        mode, reason = SYNC, "automatic APRIL is off for structured-output runs"
     elif AUTO_APRIL:
         mode, reason = APRIL, f"eligible {'multi' if multi_turn else 'single'}-turn run"
     else:

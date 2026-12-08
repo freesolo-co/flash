@@ -547,12 +547,31 @@ def test_ineligible_runs_fall_back_to_sync_and_a_forced_april_fails(
         _choose(replace_ns(train, rollout_mode="april"), **kwargs)
 
 
-def test_stop_sequence_runs_use_april_and_multi_turn_follows_its_own_switch(monkeypatch, capsys):
+@pytest.mark.parametrize(
+    ("switch", "train", "reason"),
+    [
+        ("AUTO_APRIL_STOP_SEQUENCES", _train(stop_sequences=("</answer>",)), "stop sequences"),
+        ("AUTO_APRIL_STRUCTURED_OUTPUTS", _train(structured_outputs='{"json": {}}'), "structured"),
+    ],
+)
+def test_stop_and_grammar_runs_follow_their_own_switches(
+    monkeypatch, capsys, switch, train, reason
+):
     from flash.engine.worker.train.rl.launch import rollout_mode
 
     monkeypatch.setattr(rollout_mode, "AUTO_APRIL", True)
-    assert _choose(_train(stop_sequences=("</answer>",))) == "april"
-    assert _choose(_train(structured_outputs='{"json": {}}')) == "april"
+    monkeypatch.setattr(rollout_mode, switch, False)
+    assert _choose(train) == "sync"
+    assert reason in capsys.readouterr().out
+    assert _choose(replace_ns(train, rollout_mode="april")) == "april"
+    monkeypatch.setattr(rollout_mode, switch, True)
+    assert _choose(train) == "april"
+
+
+def test_multi_turn_follows_its_own_switch(monkeypatch, capsys):
+    from flash.engine.worker.train.rl.launch import rollout_mode
+
+    monkeypatch.setattr(rollout_mode, "AUTO_APRIL", True)
     monkeypatch.setattr(rollout_mode, "AUTO_APRIL_MULTI_TURN", False)
     assert _choose(_train(), multi_turn=True) == "sync"
     assert "off for multi-turn" in capsys.readouterr().out
