@@ -685,3 +685,19 @@ def test_resuming_under_the_same_policy_withdraws_the_pause():
     lease.halt()  # nothing is loaded, so a pause records nothing
     with pytest.raises(ValueError, match="policy changed"):
         lease.finish(ack, halted_ok=True)
+
+
+@pytest.mark.parametrize("mode", ["sync", "april"])
+def test_an_operator_scheduler_override_survives_submit_persistence(mode):
+    # submit persists the public half from to_dict(), which drops the managed override; the
+    # effective-preparation check must not reject the worker half that still carries it.
+    from flash.core.spec import JobSpec
+    from flash.runner.lifecycle.preparation import _validate_effective_spec
+    from flash.schema import spec_from_dict
+    from tests.test_grpo_zero_signal import _raw
+
+    public = spec_from_dict(_raw())
+    worker = replace(public, train=replace(public.train, rollout_mode=mode))
+    reparsed_public = JobSpec.from_dict(worker.to_dict())
+    assert reparsed_public.train.rollout_mode is None
+    _validate_effective_spec(reparsed_public, worker)
