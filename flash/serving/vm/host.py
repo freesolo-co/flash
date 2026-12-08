@@ -255,6 +255,11 @@ class VmEnginePool:
         gpu_for(model)  # reject unsupported models before dispatch
         return await self.selection.choose(model)
 
+    def _spill(self, base_model, record):
+        """Reserved slots overflowing for a sustained period: send this request to Modal."""
+        pool = self.pools.get(base_model)
+        return pool is not None and pool.should_spill(reserved.affinity_key(record))
+
     def _body(self, payload, record, expected_checkpoint):
         from flash.serving.src.io.cache_namespace import internal_generation_payload
 
@@ -277,7 +282,7 @@ class VmEnginePool:
                 base_model, payload, record, expected_checkpoint=expected_checkpoint
             )
         body = self._body(payload, record, expected_checkpoint)
-        if await self._provider(base_model) == "modal":
+        if await self._provider(base_model) == "modal" or self._spill(base_model, record):
             engine = self._modal_engine(base_model)
             return await engine.generate.remote.aio(
                 body["payload"], body["record"], expected_checkpoint, body["generation_id"]
@@ -302,7 +307,7 @@ class VmEnginePool:
             stream = self._deepinfer.stream_generate(
                 base_model, payload, record, expected_checkpoint=expected_checkpoint
             )
-        elif await self._provider(base_model) == "modal":
+        elif await self._provider(base_model) == "modal" or self._spill(base_model, record):
             stream = self._modal_stream(base_model, payload, record, expected_checkpoint)
         else:
             stream = self._lambda_stream(
@@ -389,6 +394,7 @@ class VmEnginePool:
                     "target": pool.target,
                     "maximum": pool.maximum,
                     "waiters": pool.waiters,
+                    "spilled_to_modal": pool.spilled,
                     "replicas": [
                         {
                             "owner": r.owner,
