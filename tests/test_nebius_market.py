@@ -85,14 +85,14 @@ def test_entry_low_needs_enough_history(monkeypatch):
 def test_entry_bar_rises_linearly_and_lifts_after_six_hours():
     assert market.entry_bar(1.0, 0) == 1.0
     assert market.entry_bar(1.0, -60) == 1.0  # clock skew never lowers the bar below the low
-    assert market.entry_bar(1.0, HOUR / 2) == pytest.approx(1.75)
-    assert market.entry_bar(1.0, HOUR) == pytest.approx(2.5)
-    assert market.entry_bar(1.0, 2 * HOUR) == pytest.approx(4.0)
-    assert market.entry_bar(0.8, 2 * HOUR) == pytest.approx(3.2)  # scales with the low
+    assert market.entry_bar(1.0, HOUR / 2) == pytest.approx(1.1)
+    assert market.entry_bar(1.0, HOUR) == pytest.approx(1.2)
+    assert market.entry_bar(1.0, 2 * HOUR) == pytest.approx(1.4)
+    assert market.entry_bar(0.8, 2 * HOUR) == pytest.approx(1.12)  # scales with the low
     # equal steps of wait raise the bar by equal amounts
-    assert market.entry_bar(1.0, 3 * HOUR) - market.entry_bar(1.0, 2 * HOUR) == pytest.approx(1.5)
-    assert market.entry_bar(1.0, 4 * HOUR) == pytest.approx(7.0)
-    assert market.entry_bar(1.0, 6 * HOUR - 60) == pytest.approx(1 + 1.5 * (6 - 1 / 60))
+    assert market.entry_bar(1.0, 3 * HOUR) - market.entry_bar(1.0, 2 * HOUR) == pytest.approx(0.2)
+    assert market.entry_bar(1.0, 4 * HOUR) == pytest.approx(1.8)
+    assert market.entry_bar(1.0, 6 * HOUR - 60) == pytest.approx(1 + 0.2 * (6 - 1 / 60))
     assert market.entry_bar(1.0, 6 * HOUR) == math.inf
     assert market.entry_bar(None, 0) == math.inf
 
@@ -118,9 +118,9 @@ def test_queue_waits_above_the_low_and_starts_at_it(monkeypatch, one_region):
     assert "360 more min" in why
     cheap = [Offer("H200", 1, 0.8, "eu-north1")]
     assert queue._entry_check(cheap, ("H200",), 1, None, 0) == (cheap, None)
-    # twice the low: the bar (0.80 * (1 + 1.5 h)) reaches it after 40 min, not before
-    assert queue._entry_check(dear, ("H200",), 1, None, 30 * 60)[0] == []
-    assert queue._entry_check(dear, ("H200",), 1, None, 40 * 60) == (dear, None)
+    # twice the low: the bar (0.80 * (1 + 0.2 h)) reaches it after 5 h, not before
+    assert queue._entry_check(dear, ("H200",), 1, None, 4.5 * HOUR)[0] == []
+    assert queue._entry_check(dear, ("H200",), 1, None, 5 * HOUR) == (dear, None)
     # after the max wait any price is taken
     assert queue._entry_check(dear, ("H200",), 1, None, 6 * HOUR) == (dear, None)
 
