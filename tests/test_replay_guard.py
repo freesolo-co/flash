@@ -44,6 +44,7 @@ def recipe(monkeypatch):
 
     dependency = types.ModuleType("verl.trainer.ppo.v1.replay_buffer")
     dependency.ReplayBuffer = ReplayBuffer
+    dependency.ReplayBufferAsync = type("ReplayBufferAsync", (ReplayBuffer,), {})
     monkeypatch.setitem(sys.modules, dependency.__name__, dependency)
     name = "flash.engine.worker.train.core.child.replay"
     monkeypatch.setitem(sys.modules, name, types.ModuleType(name))

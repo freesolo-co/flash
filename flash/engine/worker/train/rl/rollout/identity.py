@@ -304,3 +304,113 @@ class RolloutIdentityLedger:
                 )
             self._finalized = True
             return self._evidence_unlocked()
+
+
+class PartialRolloutIdentityLedger(RolloutIdentityLedger):
+    """Identity ledger for active partial rollouts ("april" rollout mode).
+
+    A prompt group is registered under the step that submitted it, but it is trained by the first
+    step that finds it complete, and the trainer keeps up to ``inflight_batches`` full batches in
+    flight. Several full batches may therefore share one submission step (the warm-up batch and the
+    first step's batch), and a trainer step line no longer names the batch it consumed.
+
+    Every invariant that does not depend on that alignment still holds: registrations are whole
+    batches of exact, globally unique identities; every reward belongs to a registered identity and
+    arrives at most once. A submission step is sealed (registered == observed, with the same
+    evidence as synchronous runs) as soon as all of its rollouts were scored and a later step line
+    proves no further batch can be registered under it. At the end, only the batches still in
+    flight when training stopped may remain unobserved; their count is bounded and reported.
+    """
+
+    def __init__(self, prompts_per_step: int, group_size: int, *, inflight_batches: int) -> None:
+        super().__init__(prompts_per_step, group_size)
+        self._inflight_batches = int(inflight_batches)
+        if self._inflight_batches < 1:
+            raise ValueError("partial rollout ledger needs at least one in-flight batch")
+        self._last_step_line = 0
+
+    def register(self, values: Iterable[Any]) -> int:
+        self._ensure_open()
+        parsed = tuple(self._parse_training_identity(value) for value in values)
+        identities = frozenset(parsed)
+        if len(parsed) != self._expected_count or len(identities) != len(parsed):
+            raise ValueError(
+                f"GRPO identity registration has {len(identities)} unique identities in "
+                f"{len(parsed)} entries; expected exactly {self._expected_count}"
+            )
+        steps = {identity.optimizer_step for identity in identities}
+        if len(steps) != 1:
+            raise ValueError("GRPO identity registration must contain exactly one optimizer step")
+        self._validate_registered_shape(identities)
+        step = next(iter(steps))
+        with self._lock:
+            self._reject_finalized()
+            if step in self._sealed_steps or step <= self._last_step_line:
+                raise ValueError(f"GRPO identity registration targets closed step {step}")
+            existing = self._registered.get(step, frozenset())
+            if existing & identities:
+                raise ValueError(f"overlapping GRPO identity registration for step {step}")
+            self._registered[step] = existing | identities
+            self._observed.setdefault(step, set())
+        return step
+
+    def seal(self, optimizer_step: int) -> None:
+        """Record a trainer step line and seal every fully scored submission step before it."""
+        self._ensure_open()
+        step = _strict_int(optimizer_step, "optimizer_step")
+        with self._lock:
+            self._reject_finalized()
+            self._last_step_line = max(self._last_step_line, step)
+            for submitted in sorted(self._registered):
+                if submitted > self._last_step_line:
+                    break
+                expected, observed = self._registered[submitted], self._observed[submitted]
+                if observed != expected:
+                    continue
+                self._sealed_evidence[submitted] = _SealedEvidence(
+                    registered_count=len(expected),
+                    registered_sha256=_identity_digest(expected),
+                    observed_count=len(observed),
+                    observed_sha256=_identity_digest(observed),
+                )
+                self._sealed_steps.add(submitted)
+                del self._registered[submitted]
+                del self._observed[submitted]
+
+    def finalize(self, expected_steps: Iterable[Any]) -> dict[str, list[dict[str, Any]]]:
+        with self._lock:
+            self._reject_finalized()
+            expected: set[int] = set()
+            for value in expected_steps:
+                step = _strict_int(value, "optimizer_step")
+                if step <= 0:
+                    raise ValueError("GRPO expected optimizer steps must be positive")
+                expected.add(step)
+            submitted = self._sealed_steps | set(self._registered)
+            outside = sorted(submitted - expected)
+            if outside:
+                raise ValueError(f"GRPO rollouts were submitted outside the run's steps: {outside}")
+            unobserved = 0
+            for step, registered in self._registered.items():
+                observed = self._observed[step]
+                if not observed <= registered:
+                    raise ValueError(f"GRPO step {step} observed unregistered rollout identities")
+                unobserved += len(registered - observed)
+            limit = self._inflight_batches * self._expected_count
+            if unobserved > limit:
+                raise ValueError(
+                    f"{unobserved} registered GRPO rollouts were never scored; at most {limit} "
+                    "may remain in flight when partial-rollout training stops"
+                )
+            for step, registered in self._registered.items():
+                observed = self._observed[step]
+                self._sealed_evidence[step] = _SealedEvidence(
+                    registered_count=len(registered),
+                    registered_sha256=_identity_digest(registered),
+                    observed_count=len(observed),
+                    observed_sha256=_identity_digest(observed),
+                )
+            self._registered.clear()
+            self._observed.clear()
+            self._finalized = True
+            return self._evidence_unlocked()

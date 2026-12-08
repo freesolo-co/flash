@@ -84,7 +84,7 @@ WORKER_ONLY_TOP_LEVEL = {
 
 # the same boundary for the two nested sections. spelled out here rather than imported so the
 # registries in `flash.core.spec` have something independent to be checked against.
-MANAGED_TRAIN_FIELDS = {"hf_repo", "init_from_adapter_revision"}
+MANAGED_TRAIN_FIELDS = {"hf_repo", "init_from_adapter_revision", "rollout_mode"}
 MANAGED_GPU_FIELDS = {
     "disk_gb",
     "network_volume",

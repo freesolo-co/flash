@@ -34,6 +34,7 @@ from flash.core.spec_persistence import (
     validated_section,
     volume_gb,
 )
+from flash.engine.worker.train.core.rollout.modes import ROLLOUT_MODES
 
 _FALSE_STRINGS = {"", "0", "false", "no", "off", "none"}
 
@@ -43,6 +44,7 @@ _MAX_SEED = 2**63 - 1
 
 CreditAssignment = Literal["per_episode", "per_turn"]
 DEFAULT_CREDIT_ASSIGNMENT: CreditAssignment = "per_episode"
+
 PER_TURN_CREDIT_ASSIGNMENT: CreditAssignment = "per_turn"
 CREDIT_ASSIGNMENTS: tuple[CreditAssignment, ...] = (
     DEFAULT_CREDIT_ASSIGNMENT,
@@ -379,6 +381,12 @@ class TrainSpec:
     mask_truncated_completions: bool | None = field(
         default=None, metadata={"introduced_in": "1.3.33"}
     )
+    # platform-managed GRPO rollout-scheduler override, never authored. None lets the worker choose
+    # (flash/engine/worker/train/rl/launch/rollout_mode.py). "sync" generates each step's batch with
+    # the previous step's policy and waits for its slowest rollout; "april" (active partial
+    # rollouts) trains on the first complete groups and resumes unfinished rollouts under the new
+    # policy. operators set it to force one scheduler, e.g. for an A/B.
+    rollout_mode: str | None = None
     kl_penalty_coef: float | None = field(default=None, metadata={"introduced_in": "0.2.0"})
     # grpo: fail the run after this many optimizer steps with a zero actor gradient and no positive
     # one yet (every group's rewards identical, usually a reward function that always fails).
@@ -400,6 +408,11 @@ class TrainSpec:
             self.mask_truncated_completions, bool
         ):
             raise TypeError("train.mask_truncated_completions must be a boolean or null")
+        if self.rollout_mode is not None and self.rollout_mode not in ROLLOUT_MODES:
+            raise ValueError(
+                f"train.rollout_mode must be one of {sorted(ROLLOUT_MODES)} or null, "
+                f"got {self.rollout_mode!r}"
+            )
         if self.zero_signal_abort_steps is not None:
             if isinstance(self.zero_signal_abort_steps, bool) or not isinstance(
                 self.zero_signal_abort_steps, int
@@ -526,9 +539,10 @@ MANAGED_TOP_LEVEL_KEYS = frozenset(
     }
 )
 
-# platform-managed [train] fields: the control-plane-assigned artifact repo and the resolve-once
-# revision pin of a warm-start source.
-MANAGED_TRAIN_KEYS = frozenset({"hf_repo", "init_from_adapter_revision"})
+# platform-managed [train] fields: the control-plane-assigned artifact repo, the resolve-once
+# revision pin of a warm-start source, and an operator's rollout-scheduler override (omitted when
+# unset, so existing preparation digests are unchanged).
+MANAGED_TRAIN_KEYS = frozenset({"hf_repo", "init_from_adapter_revision", "rollout_mode"})
 
 # platform-managed [environment] field: the env ref is resolved once and pinned by the control plane.
 # `pip` deliberately stays public -- it is the author's own scorer dependencies, which only they can
@@ -743,6 +757,8 @@ class JobSpec:
             data["train"].pop("mask_truncated_completions")
         if data["train"]["zero_signal_abort_steps"] is None:
             data["train"].pop("zero_signal_abort_steps")
+        if data["train"]["rollout_mode"] is None:
+            data["train"].pop("rollout_mode")
         # missing and unset are the same internal state. omitting the empty value preserves that state
         # without serializing it into an explicit empty preference, which every parser rejects.
         if not data["gpu"].get("providers"):
@@ -862,6 +878,7 @@ class JobSpec:
                 temperature=opt_float(train.get("temperature")),
                 max_completion_tokens=opt_int(train.get("max_completion_tokens")),
                 mask_truncated_completions=train.get("mask_truncated_completions"),
+                rollout_mode=train.get("rollout_mode"),
                 kl_penalty_coef=opt_float(train.get("kl_penalty_coef")),
                 zero_signal_abort_steps=opt_int(train.get("zero_signal_abort_steps")),
                 thinking_length_penalty_coef=opt_float(train.get("thinking_length_penalty_coef")),

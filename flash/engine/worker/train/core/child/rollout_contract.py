@@ -3,6 +3,7 @@
 from flash.engine.worker.train.core.rollout.contract import (
     RolloutRequest,
     digest,
+    integer,
     validate_tokens,
 )
 from flash.engine.worker.train.core.rollout.identity import model_identity, policy_identity
@@ -10,6 +11,8 @@ from flash.engine.worker.train.core.rollout.lifecycle import PolicyLease
 
 REQUEST_FIELD = "_flash_rollout_request"
 RESULT_FIELD = "flash_rollout_result"
+# april rollout mode: which resumption of the request this call generates (0 = first)
+SEGMENT_FIELD = "_flash_rollout_segment"
 
 
 class RolloutContractServer:
@@ -22,6 +25,7 @@ class RolloutContractServer:
             self._policy_lease = PolicyLease()
             self._policy_identity = model_identity(self.model_config)
             self._weights_received = False
+            self._partial = self.model_config.runtime_options.get("rollout_mode") == "april"
         return self._policy_lease
 
     async def collective_rpc(self, method, timeout=None, args=(), kwargs=None):  # noqa: ASYNC109
@@ -37,6 +41,23 @@ class RolloutContractServer:
         if lease is not None and loading:
             self._weights_received = True
         return result
+
+    async def abort_all_requests(self, reset_prefix_cache=True, reject_request=False, **kwargs):
+        # upstream pauses admission and aborts every in-flight request before each weight sync;
+        # abort_only cancels requests but keeps admission open, so it is not a pause.
+        result = await super().abort_all_requests(
+            reset_prefix_cache=reset_prefix_cache, reject_request=reject_request, **kwargs
+        )
+        lease = self._contract()
+        if lease is not None and not kwargs.get("abort_only", False):
+            lease.halt()
+        return result
+
+    async def resume_engine_generation(self):
+        lease = self._contract()
+        if lease is not None:
+            lease.resume()
+        return await super().resume_engine_generation()
 
     async def set_global_steps(self, global_steps):
         lease = self._contract()
@@ -64,7 +85,16 @@ class RolloutContractServer:
             )
         params = dict(sampling_params)
         request = RolloutRequest.decode(params.pop(REQUEST_FIELD, None))
-        if request.request_id != request_id or request.prompt_digest != digest(prompt_ids):
+        segment = params.pop(SEGMENT_FIELD, None)
+        if (segment is not None) != self._partial:
+            raise ValueError("rollout segment envelope does not match the rollout mode")
+        if segment is not None and (not isinstance(segment, dict) or set(segment) != {"index"}):
+            raise ValueError("rollout segment envelope has an invalid field set")
+        index = 0 if segment is None else integer(segment["index"], "segment index")
+        prompt_digest = digest(prompt_ids)
+        if request.request_id != request_id or (
+            index == 0 and request.prompt_digest != prompt_digest
+        ):
             raise ValueError("rollout request id or prompt does not match its envelope")
         if request.logprob_definition != self.config.logprobs_mode:
             raise ValueError("rollout logprob definition does not match the engine")
@@ -75,27 +105,47 @@ class RolloutContractServer:
             and params.get("temperature", 1.0) < 1e-5
         ):
             raise ValueError("processed rollout logprobs require stochastic sampling")
-        acknowledgement = lease.admit(request)
+        if self._partial:
+            acknowledgement, policy = lease.admit_segment(request, index)
+        else:
+            acknowledgement, policy = lease.admit(request), None
         output = await super().generate(
             prompt_ids=prompt_ids,
             sampling_params=params,
             request_id=request_id,
             **kwargs,
         )
-        lease.finish(acknowledgement)
-        cancelled = output.stop_reason == "aborted"
+        cancelled = output.stop_reason in ("aborted", "abort")
+        # verl pauses and aborts generation before every sleep and weight load, so a cancelled
+        # segment's tokens all came from the policy that admitted it. a partial rollout's completed
+        # segment may be delivered after the next load when it finished just before the pause; it
+        # is accepted only if its policy was retired by a recorded pause. anything else that
+        # outlived its acknowledgement fails closed.
+        if not (self._partial and cancelled):
+            lease.finish(acknowledgement, halted_ok=self._partial)
         engine_prompt_digest = output.extra_fields.pop("_flash_engine_prompt_digest", None)
-        if not cancelled:
-            if engine_prompt_digest != request.prompt_digest:
-                raise ValueError("rollout engine conditioning tokens do not match its request")
+        if not cancelled and engine_prompt_digest != prompt_digest:
+            raise ValueError("rollout engine conditioning tokens do not match its request")
+        if not cancelled or self._partial:
+            if cancelled and not output.token_ids and output.log_probs is None:
+                # aborted before its first token (queued behind the pause): an empty segment
+                output.log_probs = []
+            # a partial rollout keeps a cancelled segment's tokens, so they must be well formed too
             validate_tokens(output.token_ids, output.log_probs)
-        output.extra_fields[RESULT_FIELD] = {
+        result = {
             "request": request.encode(),
             "load_ack": acknowledgement,
             "termination": "cancelled" if cancelled else output.extra_fields["finish_reason"],
             "sampling": output.extra_fields.pop("_flash_effective_sampling", {}),
             "token_digest": digest([output.token_ids, output.log_probs]),
         }
+        if self._partial:
+            result["segment"] = {
+                "index": index,
+                "policy": policy.encode(),
+                "prompt_digest": prompt_digest,
+            }
+        output.extra_fields[RESULT_FIELD] = result
         return output
 
     def _postprocess_output(self, output, final_res, sampling_params):

@@ -50,6 +50,7 @@ from flash.engine.worker.train.entry.backend_common import (
     clamp_engine_len,
     model_max_position_embeddings,
 )
+from flash.engine.worker.train.rl.launch.rollout_mode import choose_rollout_mode
 from flash.engine.worker.train.rl.launch.signal_guard import resolve_zero_signal_abort_steps
 from flash.engine.worker.train.rl.launch.verl_config import (
     _processor_expanded_prompt,
@@ -505,6 +506,7 @@ def _assemble_grpo_inputs(
         ),
         "mask_truncated_completions": options["mask_truncated_completions"],
         "zero_signal_abort_steps": options["zero_signal_abort_steps"],
+        "rollout_mode": options["rollout_mode"],
         "temperature": options["temperature"],
         "top_p": float(RECIPE.rl.sampling_top_p),
         "think_penalty": options["think_penalty"],
@@ -649,6 +651,13 @@ def _resolve_grpo_inputs(*, context: WorkerContext):
     per_turn_credit = options["per_turn_credit"]
     schedule = _resolve_grpo_schedule(
         _t, rl, prompts, options["prompts_per_step"], lengths, multi_turn
+    )
+    options["rollout_mode"] = choose_rollout_mode(
+        _t,
+        multi_turn=multi_turn,
+        prompt_count=len(prompts),
+        prompts_per_step=int(schedule["prompts_per_step"]),
+        max_completion_tokens=int(lengths["max_completion"]),
     )
     pinned = {
         # verl always checkpoints (enable_gradient_checkpointing=True) and always asks for
