@@ -42,6 +42,23 @@ class RolloutContractServer:
             self._weights_received = True
         return result
 
+    async def abort_all_requests(self, reset_prefix_cache=True, reject_request=False, **kwargs):
+        # upstream pauses admission and aborts every in-flight request before each weight sync;
+        # abort_only cancels requests but keeps admission open, so it is not a pause.
+        result = await super().abort_all_requests(
+            reset_prefix_cache=reset_prefix_cache, reject_request=reject_request, **kwargs
+        )
+        lease = self._contract()
+        if lease is not None and not kwargs.get("abort_only", False):
+            lease.halt()
+        return result
+
+    async def resume_engine_generation(self):
+        lease = self._contract()
+        if lease is not None:
+            lease.resume()
+        return await super().resume_engine_generation()
+
     async def set_global_steps(self, global_steps):
         lease = self._contract()
         if lease is not None:
@@ -100,10 +117,12 @@ class RolloutContractServer:
         )
         cancelled = output.stop_reason in ("aborted", "abort")
         # verl pauses and aborts generation before every sleep and weight load, so a cancelled
-        # segment's tokens all came from the policy that admitted it. any other generation that
+        # segment's tokens all came from the policy that admitted it. a partial rollout's completed
+        # segment may be delivered after the next load when it finished just before the pause; it
+        # is accepted only if its policy was retired by a recorded pause. anything else that
         # outlived its acknowledgement fails closed.
         if not (self._partial and cancelled):
-            lease.finish(acknowledgement)
+            lease.finish(acknowledgement, halted_ok=self._partial)
         engine_prompt_digest = output.extra_fields.pop("_flash_engine_prompt_digest", None)
         if not cancelled and engine_prompt_digest != prompt_digest:
             raise ValueError("rollout engine conditioning tokens do not match its request")

@@ -472,3 +472,62 @@ def test_april_ingestion_keeps_generations_of_one_example_from_different_submiss
     data["global_steps"][1] = 1
     with pytest.raises(ValueError, match="duplicate logical"):
         contract.validate_queue_rollouts(batch, accepted=set(), **kwargs)
+
+
+class _LateEngine(ScriptedEngine):
+    """Completes generation, then a weight sync runs before the result is handed back."""
+
+    async def abort_all_requests(self, reset_prefix_cache=True, reject_request=False, **kwargs):
+        return {"aborted_count": 0, "request_ids": []}
+
+    async def resume_engine_generation(self):
+        return None
+
+    async def generate(self, prompt_ids, sampling_params, request_id, **kwargs):
+        output = await ScriptedEngine.generate(self, prompt_ids, sampling_params, request_id)
+        if self.late:
+            if self.pause:
+                await self.abort_all_requests()
+            await load(self, 1)
+        return output
+
+
+class _LateServer(RolloutContractServer, _LateEngine):
+    def __init__(self, *, pause):
+        PartialServer.__init__(self)
+        self.pause = pause
+        self.late = False
+
+
+@pytest.mark.parametrize("pause", [True, False])
+def test_completed_segment_delivered_after_a_paused_weight_sync_keeps_its_policy(pause):
+    server = _LateServer(pause=pause)
+
+    async def scenario():
+        await load(server, 0)
+        server.late = True
+        return await _call(server, request(), [1], 0)
+
+    if not pause:
+        with pytest.raises(ValueError, match="policy changed during generation"):
+            asyncio.run(scenario())
+        return
+    output = asyncio.run(scenario())
+    result = output.extra_fields[RESULT_FIELD]
+    assert result["termination"] == "stop"
+    assert result["segment"]["policy"]["policy_version"] == 0
+
+
+def test_resuming_under_the_same_policy_withdraws_the_pause():
+    from flash.engine.worker.train.core.rollout.lifecycle import PolicyLease
+
+    lease = PolicyLease()
+    ack = lease.acknowledge(request().policy)
+    lease.halt()
+    lease.resume()
+    lease.invalidate()
+    with pytest.raises(ValueError, match="policy changed"):
+        lease.finish(ack, halted_ok=True)
+    lease.halt()  # nothing is loaded, so a pause records nothing
+    with pytest.raises(ValueError, match="policy changed"):
+        lease.finish(ack, halted_ok=True)
