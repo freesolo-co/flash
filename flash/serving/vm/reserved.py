@@ -1,6 +1,6 @@
 """Reserved Lambda H100s for ``Qwen/Qwen3.5-9B-Base``, owned by the serving host.
 
-Six H100 workers (``SLOTS``), one engine each, serve 9B Base. They are plain on-demand Lambda
+Three H100 workers (``SLOTS``), one engine each, serve 9B Base. They are plain on-demand Lambda
 VMs that nothing here ever terminates: they bill until an operator terminates them
 (docs/reserved-h100-serving.md). Before 2026-12-05 this ran on Modal (``reserved_h100_acquire``,
 ``reserved_h100_watchdog``, one CPU proxy class per slot, a workers secret); the serving host now
@@ -42,8 +42,10 @@ from dataclasses import asdict, dataclass
 logger = logging.getLogger(__name__)
 
 MODEL = "Qwen/Qwen3.5-9B-Base"
-SLOT_COUNT = 6  # 2026-12-07: back on with 6 x 9B Base (off 2026-12-02..07; 5 before)
-SLOTS = tuple(range(1, SLOT_COUNT + 1))
+# 2026-12-08: cut to 3 (slots 2, 5, 6 terminated; 2 flapped, the fleet ran at <10% load).
+# 6 from 2026-12-07, off 2026-12-02..07, 5 before. Slot numbers keep their instance names.
+SLOTS = (1, 3, 4)
+SLOT_COUNT = len(SLOTS)
 GPU = "H100"
 MODES = ("off", "acquire", "serve")
 MODE_ENV = "FLASH_VM_RESERVED_H100"
