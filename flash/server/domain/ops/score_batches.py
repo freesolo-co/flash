@@ -63,14 +63,14 @@ ITEM_BACKOFF_SECONDS = 5
 ITEM_MAX_BACKOFF_SECONDS = 60
 # Generation slots in flight across every batch on this plane.
 MAX_INFLIGHT_ENV = "FLASH_SCORE_BATCH_MAX_INFLIGHT"
-# 6 reserved 9B-Base H100s (vm/reserved.SLOT_COUNT) x 48 sequences, under each engine's 64-sequence
+# 3 reserved 9B-Base H100s (vm/reserved.SLOT_COUNT) x 48 sequences, under each engine's 64-sequence
 # limit; a test keeps it in step with the fleet. At 32 per worker the 8-H100 fleet already logged
 # engine timeouts under 16k-token generations, so do not raise the per-worker share. 27B has no
 # reserved slot (it is served by its on-demand pool), so it adds nothing here. The budget counts
 # slots: a long request holds one, a short one (see SHORT_MAX_TOKENS) 1/SHORT_ITEMS_PER_SLOT of
 # one, so logprob scoring (max_tokens=1) runs many more requests at once without adding
 # long-generation load.
-DEFAULT_MAX_INFLIGHT = 288
+DEFAULT_MAX_INFLIGHT = 144
 # Threads (requests in flight) one batch may use at most; a batch of short requests uses up to
 # concurrency * SHORT_ITEMS_PER_SLOT of them, a batch of long ones `concurrency`.
 MAX_BATCH_THREADS = 256

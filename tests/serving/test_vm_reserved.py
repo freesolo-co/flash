@@ -119,16 +119,17 @@ def activate(api, ip_prefix="10.0.0."):
 
 
 # ---- configuration -------------------------------------------------------------------------------
-def test_six_slots_all_9b_base_on_h100():
-    assert reserved.SLOTS == (1, 2, 3, 4, 5, 6)
+def test_three_slots_all_9b_base_on_h100():
+    assert reserved.SLOTS == (1, 3, 4)
     assert reserved.MODEL == "Qwen/Qwen3.5-9B-Base"
     assert reserved.GPU == "H100"
-    assert [reserved.instance_name(s) for s in (1, 6)] == [
+    assert [reserved.instance_name(s) for s in (1, 4)] == [
         "flash-h100-reservation-20261207-1",
-        "flash-h100-reservation-20261207-6",
+        "flash-h100-reservation-20261207-4",
     ]
-    with pytest.raises(ValueError, match="not declared"):
-        reserved.instance_name(7)
+    for gone in (2, 5, 6, 7):
+        with pytest.raises(ValueError, match="not declared"):
+            reserved.instance_name(gone)
 
 
 def test_score_batch_budget_follows_the_reserved_slots():
@@ -168,7 +169,7 @@ def test_launches_one_h100_per_cycle_lowest_slot_first_with_canary_lane():
     assert record["state"] == "booting"
     assert record["instance_id"] == "new-1"
     run(cycle(store, api, 1100.0))
-    assert [b["name"][-1] for b in api.launches] == ["1", "2"]
+    assert [b["name"][-1] for b in api.launches] == ["1", "3"]
 
 
 def test_active_worker_qualifies_and_is_published_as_serving():
@@ -180,7 +181,7 @@ def test_active_worker_qualifies_and_is_published_as_serving():
     assert list(serving) == [1]
     assert serving[1]["ip"] == "10.0.0.1"
     assert report["serving"] == [1]
-    assert report["launch"].startswith("launched slot 2")
+    assert report["launch"].startswith("launched slot 3")
 
 
 def test_identity_mismatch_does_not_qualify(monkeypatch):
@@ -219,10 +220,10 @@ def test_gone_instance_is_reacquired_and_unrecorded_names_are_never_adopted():
     assert "slot-1" not in store
     report, _, _ = run(cycle(store, api, 1200.0))
     assert report["launch"].startswith("launched slot 1")
-    api.instances.append({"id": "stray", "name": reserved.instance_name(3), "status": "active"})
+    api.instances.append({"id": "stray", "name": reserved.instance_name(4), "status": "active"})
     report, _, _ = run(cycle(store, api, 1300.0))
-    assert report[3] == "unrecorded or duplicate instance with this name; review"
-    assert "slot-3" not in store
+    assert report[4] == "unrecorded or duplicate instance with this name; review"
+    assert "slot-4" not in store
 
 
 def test_terminated_old_campaign_instances_are_ignored():
@@ -272,7 +273,7 @@ def test_watchdog_reboots_only_when_another_slot_passed():
         _, serving, _ = run(cycle(store, api, float(t), transport=SlotOneDown))
     assert api.restarts == [["new-1"]]
     assert not reserved.SlotState.load(serving[1]["health"]).healthy
-    assert reserved.SlotState.load(serving[2]["health"]).healthy
+    assert reserved.SlotState.load(serving[3]["health"]).healthy
 
     class AllDown(Transport):
         fail: ClassVar[frozenset] = frozenset({"10.0.0.1", "10.0.0.2"})
@@ -357,9 +358,9 @@ def test_sync_makes_the_pool_exclusive_and_drains_on_demand_workers():
         started = []
         pool.start = lambda replica, adopted=False: started.append(replica)
         assert not pool.exclusive
-        await pool.sync_reserved(records(*reserved.SLOTS, unhealthy={2}), FakeTransport)
+        await pool.sync_reserved(records(*reserved.SLOTS, unhealthy={3}), FakeTransport)
         assert pool.exclusive
-        assert pool.replicas[reserved.owner(2)].quarantined
+        assert pool.replicas[reserved.owner(3)].quarantined
         await pool.tick()
         assert started == []
         assert retired == [on_demand]
@@ -457,15 +458,15 @@ def test_reserved_mode_needs_lambda_control(tmp_path):
 def test_restart_routes_stored_serving_slots_before_the_first_probe(tmp_path):
     async def go():
         pool = make_host(tmp_path)
-        for slot, record in records(1, 2).items():
+        for slot, record in records(1, 3).items():
             await pool.reserved.store.put(reserved.slot_key(slot), {**record, "state": "serving"})
         await pool.reserved.store.put(
-            reserved.slot_key(3), {**records(3)[3], "state": "qualifying"}
+            reserved.slot_key(4), {**records(4)[4], "state": "qualifying"}
         )
         pool.reserved.transport_factory = FakeTransport
         await pool.reserved.restore()
         lp = pool.pools[reserved.MODEL]
         assert lp.exclusive
-        assert sorted(r.reserved_slot for r in lp._reserved()) == [1, 2]
+        assert sorted(r.reserved_slot for r in lp._reserved()) == [1, 3]
 
     run(go())

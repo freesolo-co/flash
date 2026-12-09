@@ -1,6 +1,6 @@
 # Reserved H100 serving
 
-> **Status (2026-12-07): 6 x `Qwen/Qwen3.5-9B-Base` (slots 1–6), one Lambda H100 each, run by the
+> **Status (2026-12-08): 3 x `Qwen/Qwen3.5-9B-Base` (slots 1, 3, 4; 2, 5, 6 terminated 2026-12-08), one Lambda H100 each, run by the
 > serving host on the cpu-services VM.** Off from 2026-12-02 (every reserved H100 terminated) to
 > 2026-12-07. The Modal-era implementation (acquire/watchdog functions, per-slot proxies, workers
 > secret `flash-reserved-h100-workers-20261127`, Dicts `flash-reserved-h100-{acquire,health}-20261127`)
@@ -10,7 +10,7 @@
 
 | Slots | Model | Mode | GPU | Instances |
 |---|---|---|---|---|
-| 1–6 | `Qwen/Qwen3.5-9B-Base` | exclusive | one H100 80 GB each | `flash-h100-reservation-20261207-<n>` |
+| 1, 3, 4 | `Qwen/Qwen3.5-9B-Base` | exclusive | one H100 80 GB each | `flash-h100-reservation-20261207-<n>` |
 
 - Source of truth: `flash/serving/vm/reserved.py` (`SLOTS`, `MODEL`), wired into
   `flash/serving/vm/host.py` and the 9B Base `LambdaPool` (`flash/serving/vm/lambda_pool.py`).
@@ -21,7 +21,7 @@
   token, never the private key; watchdog state) and recently rejected placements.
 - The instances are plain on-demand Lambda VMs. Nothing in Flash terminates them: the lease
   reaper and the training provider's sweep never match their names. They bill until an operator
-  terminates them (6 x H100, about $23–29/h at $3.79–4.89/h each).
+  terminates them (3 x H100, about $11–15/h at $3.79–4.89/h each).
 
 ## The switch: `FLASH_VM_RESERVED_H100`
 
@@ -72,11 +72,11 @@ recreate: `sudo flash-serving-deploy main <deployed 40-hex sha> manual-<n>`.
    the container (`sudo flash-serving-deploy main <sha> manual-<n>`, with the sha it is running).
 3. Watch acquisition: `sudo docker logs -f flash-serving-serving-main-1 | grep "reserved H100"`
    and `curl -s -H "Authorization: Bearer $FREESOLO_INTERNAL_KEY" localhost:8100/internal/serving-host | jq .reserved_h100`.
-   Wait until `report.serving` is `[1, 2, 3, 4, 5, 6]` and every slot logs `reserved H100 slot <n>: ok`.
+   Wait until `report.serving` is `[1, 3, 4]` and every slot logs `reserved H100 slot <n>: ok`.
    One slot launches per cycle; each boots and loads the model in roughly 10–20 minutes.
 4. Set `FLASH_VM_RESERVED_H100=serve` and recreate the container again.
-5. Verify: `/internal/serving-host` shows `reserved_h100.slots.<n>.routed == true` for 1–6 and the
-   9B Base pool's replicas with `reserved_slot` 1–6; smoke-test a 9B Base chat and a 9B Base LoRA
+5. Verify: `/internal/serving-host` shows `reserved_h100.slots.<n>.routed == true` for 1, 3, 4 and the
+   9B Base pool's replicas with `reserved_slot` 1, 3, 4; smoke-test a 9B Base chat and a 9B Base LoRA
    chat and check `picks` grows. The on-demand 9B Base workers drain and are released.
 
 ## Retiring the fleet
