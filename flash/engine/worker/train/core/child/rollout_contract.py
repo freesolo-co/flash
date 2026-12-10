@@ -1,5 +1,7 @@
 """Bind the pinned vLLM weight-sync hooks to the engine-independent V1 contract."""
 
+import asyncio
+
 from flash.engine.worker.train.core.rollout.contract import (
     RolloutRequest,
     digest,
@@ -13,6 +15,9 @@ REQUEST_FIELD = "_flash_rollout_request"
 RESULT_FIELD = "flash_rollout_result"
 # april rollout mode: which resumption of the request this call generates (0 = first)
 SEGMENT_FIELD = "_flash_rollout_segment"
+# april: a segment resubmitted while new weights load waits this long for their acknowledgement.
+# the transport resumes an aborted segment after ~1 s, but a weight sync takes longer.
+POLICY_LOAD_WAIT_SECONDS = 900
 
 
 class RolloutContractServer:
@@ -26,14 +31,35 @@ class RolloutContractServer:
             self._policy_identity = model_identity(self.model_config)
             self._weights_received = False
             self._partial = self.model_config.runtime_options.get("rollout_mode") == "april"
+            self._policy_loaded = asyncio.Event()
         return self._policy_lease
+
+    def _unload_policy(self, lease):
+        lease.invalidate()
+        self._policy_loaded.clear()
+
+    async def _await_loaded_policy(self, lease):
+        """April only: wait out a weight sync instead of failing the resumed segment.
+
+        verl aborts in-flight requests before a sync and the transport resubmits each aborted
+        segment about a second later, usually before the new weights are acknowledged. The
+        segment then runs under the newly loaded policy (``admit_segment`` checks lineage and
+        version). A sync that never acknowledges still fails the request after the timeout.
+        """
+        while lease.ack is None:
+            try:
+                await asyncio.wait_for(self._policy_loaded.wait(), POLICY_LOAD_WAIT_SECONDS)
+            except TimeoutError:
+                raise ValueError(
+                    "rollout requested policy has not been acknowledged as loaded"
+                ) from None
 
     async def collective_rpc(self, method, timeout=None, args=(), kwargs=None):  # noqa: ASYNC109
         # upstream RPC signature; timeout is forwarded to the engine.
         lease = self._contract()
         loading = isinstance(method, str) and method.startswith("update_weights")
         if lease is not None and loading:
-            lease.invalidate()
+            self._unload_policy(lease)
             self._weights_received = False
             if method != "update_weights_from_ipc":
                 raise ValueError("rollout V1 supports full weight synchronization only")
@@ -66,11 +92,12 @@ class RolloutContractServer:
                 raise ValueError(
                     "rollout policy acknowledgement requires successful weight loading"
                 )
-            lease.invalidate()
+            self._unload_policy(lease)
             self._weights_received = False
             policy = policy_identity(self._policy_identity, global_steps)
             result = await super().set_global_steps(global_steps)
             lease.acknowledge(policy)
+            self._policy_loaded.set()
             return result
         return await super().set_global_steps(global_steps)
 
@@ -106,6 +133,7 @@ class RolloutContractServer:
         ):
             raise ValueError("processed rollout logprobs require stochastic sampling")
         if self._partial:
+            await self._await_loaded_policy(lease)
             acknowledgement, policy = lease.admit_segment(request, index)
         else:
             acknowledgement, policy = lease.admit(request), None

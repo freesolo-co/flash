@@ -115,6 +115,58 @@ def test_partial_server_requires_segment_envelopes_and_sync_server_rejects_them(
     asyncio.run(scenario())
 
 
+def test_segment_resubmitted_during_a_weight_sync_waits_for_the_new_policy(partial):
+    """Regression: the transport resumes an aborted segment ~1 s after the abort, before the
+    weight sync acknowledges the new policy; it must wait and run under that policy, not fail."""
+
+    async def scenario():
+        await load(partial, 0)
+        req = request()
+        partial.abort_next = 1
+        first = await _call(partial, req, [1], 0)
+        assert first.extra_fields[RESULT_FIELD]["termination"] == "cancelled"
+        await partial.collective_rpc("update_weights_from_ipc")  # sync started: no ack yet
+        resumed = asyncio.create_task(_call(partial, req, [1, *first.token_ids], 1, max_tokens=3))
+        await asyncio.sleep(0.05)
+        assert not resumed.done()  # waiting for the acknowledgement, not failed
+        await partial.set_global_steps(1)
+        second = await asyncio.wait_for(resumed, 5)
+        assert second.extra_fields[RESULT_FIELD]["segment"]["policy"]["policy_version"] == 1
+
+    asyncio.run(scenario())
+
+
+def test_segment_still_fails_when_a_weight_sync_never_acknowledges(partial, monkeypatch):
+    from flash.engine.worker.train.core.child import rollout_contract
+
+    monkeypatch.setattr(rollout_contract, "POLICY_LOAD_WAIT_SECONDS", 0.05)
+
+    async def scenario():
+        await load(partial, 0)
+        partial.fail_load = True
+        with pytest.raises(RuntimeError, match="load failed"):
+            await partial.collective_rpc("update_weights_from_ipc")
+        with pytest.raises(ValueError, match="has not been acknowledged as loaded"):
+            await _call(partial, request(), [1], 0)
+
+    asyncio.run(scenario())
+
+
+def test_sync_server_still_rejects_requests_during_a_weight_sync():
+    async def scenario():
+        sync = Server()
+        await load(sync, 0)
+        await sync.collective_rpc("update_weights_from_ipc")
+        with pytest.raises(ValueError, match="has not been acknowledged as loaded"):
+            await sync.generate(
+                prompt_ids=[1],
+                sampling_params={"logprobs": True, REQUEST_FIELD: request().encode()},
+                request_id=request().request_id,
+            )
+
+    asyncio.run(scenario())
+
+
 def test_resumed_segment_cannot_run_under_an_older_or_foreign_policy(partial):
     async def scenario():
         await load(partial, 0)
