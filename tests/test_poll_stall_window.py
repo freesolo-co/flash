@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from flash.providers._lifecycle.instances import poll_instance as pi
+from flash.providers._lifecycle.instances import stall_window as sw
 
 STALL, GRACE = 1500.0, 3000.0
 
@@ -119,14 +120,14 @@ def test_slow_steps_widen_the_training_window():
     feed(ctx, state, now, [3100, 1560])  # one 1540 s step observed
     assert state.longest_training_gap == pytest.approx(1540)
     state.last_progress = now - 1600
-    assert pi._training_stall_limit(ctx, state) == pytest.approx(3080)
+    assert sw.training_stall_limit(ctx.stall_after_s, state) == pytest.approx(3080)
     assert stalled(ctx, state) is None
 
 
 def test_fast_runs_keep_the_flat_limit():
     ctx, state, now = make(20000, [])
     feed(ctx, state, now, [400, 300, 200])
-    assert pi._training_stall_limit(ctx, state) == STALL
+    assert sw.training_stall_limit(ctx.stall_after_s, state) == STALL
     state.last_progress = now - 1600
     assert stalled(ctx, state) is not None
 
@@ -134,6 +135,6 @@ def test_fast_runs_keep_the_flat_limit():
 def test_the_widened_window_is_capped():
     ctx, state, now = make(40000, [])
     feed(ctx, state, now, [30000, 100])
-    assert pi._training_stall_limit(ctx, state) == pi.TRAINING_STALL_MAX_FACTOR * STALL
+    assert sw.training_stall_limit(ctx.stall_after_s, state) == sw.TRAINING_STALL_MAX_FACTOR * STALL
     state.last_progress = now - 4600
     assert stalled(ctx, state) is not None

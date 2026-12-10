@@ -29,6 +29,11 @@ from flash.providers._lifecycle.instances.poll import (
     make_say,
     surface_heartbeat,
 )
+from flash.providers._lifecycle.instances.stall_window import (
+    credit_liveness_ping,
+    record_training_gap,
+    training_stall_limit,
+)
 from flash.providers._lifecycle.instances.startup import (
     StartupTracker,
     persisted_worker_start,
@@ -52,11 +57,6 @@ from flash.providers.artifacts.channel import (
     with_worker_cause,
 )
 from flash.providers.core.base import PollResult
-
-# training stall window = max(stall_after_s, factor x longest staged-heartbeat gap), at most
-# TRAINING_STALL_MAX_FACTOR x stall_after_s (4500 s with the 1500 s default).
-TRAINING_STALL_GAP_FACTOR = 2.0
-TRAINING_STALL_MAX_FACTOR = 3.0
 
 # a strict success marker and its metrics.json are separate artifacts; transient reads can fail.
 # re-read metrics before falling back to the infra-retryable poll_error so marker-authorized
@@ -691,52 +691,11 @@ def _process_heartbeat(ctx: _PollContext, state: _PollState) -> None:
                 # keeps cold-start pings, incl. the silent step=0 first rollout, under setup grace).
                 if is_training_heartbeat(stage, new_key[1]):
                     state.seen_training_hb = True
-                    _record_training_gap(state, hb_ts)
+                    record_training_gap(state, hb_ts)
             else:
-                _credit_liveness_ping(ctx, state, captured[-1] if captured else None, hb_ts)
-
-
-def _record_training_gap(state: _PollState, hb_ts: float) -> None:
-    """Track the longest gap between consecutive staged training heartbeats of this session."""
-    if state.last_training_hb_ts is not None and hb_ts > state.last_training_hb_ts:
-        state.longest_training_gap = max(
-            state.longest_training_gap, hb_ts - state.last_training_hb_ts
-        )
-    state.last_training_hb_ts = max(state.last_training_hb_ts or hb_ts, hb_ts)
-
-
-def _credit_liveness_ping(ctx: _PollContext, state: _PollState, hb, hb_ts: float) -> None:
-    """Credit the worker's own last-progress time carried by a liveness ping.
-
-    A ping reports ``progress_age_s``, the age of the worker's last genuine progress, so
-    ``ts - progress_age_s`` is when that progress happened. A wedged worker's age grows with every
-    ping, so this never extends its window; it only stops a reattached poll from dating progress
-    from VM start when the newest heartbeat is a ping (flash-1796773708 attempt 0 failed 4 s after
-    a reattach, ~990 s after its last real progress).
-
-    A ping never marks training as begun: a resumed attempt's baseline pings already carry the
-    restored step, so only a staged heartbeat may tighten setup grace to the training limit.
-    """
-    if not isinstance(hb, dict):
-        return
-    age = hb.get("progress_age_s")
-    if isinstance(age, bool) or not isinstance(age, (int, float)) or not math.isfinite(age):
-        return
-    if age < 0:
-        return
-    progress_ts = max(float(ctx.adapter.launch_ts), hb_ts - float(age))
-    state.last_progress = max(state.last_progress, min(progress_ts, time.time()))
-
-
-def _training_stall_limit(ctx: _PollContext, state: _PollState) -> float:
-    """The training stall window: the configured limit, widened for runs whose steps are slower.
-
-    A healthy multi-turn run whose environment tool calls are slow can take longer than the flat
-    limit between staged heartbeats (flash-1796773708: ~1540 s steps killed at 1500 s). Allow twice
-    the longest gap this session has seen, capped so a wedged worker still fails in bounded time.
-    """
-    widened = TRAINING_STALL_GAP_FACTOR * state.longest_training_gap
-    return max(ctx.stall_after_s, min(widened, TRAINING_STALL_MAX_FACTOR * ctx.stall_after_s))
+                credit_liveness_ping(
+                    ctx.adapter.launch_ts, state, captured[-1] if captured else None, hb_ts
+                )
 
 
 def _classify_load_timeout(
@@ -902,7 +861,11 @@ def _classify_running_stall(
         else:
             # Bootstrap is producing output -> healthy slow cold start; setup/stall below backstop.
             state.liveness_seen = True
-    limit = _training_stall_limit(ctx, state) if state.seen_training_hb else ctx.setup_grace_s
+    limit = (
+        training_stall_limit(ctx.stall_after_s, state)
+        if state.seen_training_hb
+        else ctx.setup_grace_s
+    )
     if time.time() - state.last_progress > limit:
         phase = "training" if state.seen_training_hb else "setup (pre-training)"
         detail = (
