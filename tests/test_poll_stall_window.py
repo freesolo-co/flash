@@ -55,13 +55,24 @@ def test_reattach_on_a_liveness_ping_dates_progress_from_the_ping_not_vm_start()
     ping = hb("rl_step", 9, 30, now, liveness=True, progress_age_s=960.0)
     ctx.heartbeat_reader = lambda: ping
     pi._process_heartbeat(ctx, state)
-    assert state.seen_training_hb
     assert state.last_progress == pytest.approx(now - 990, abs=2)
     assert stalled(ctx, state) is None
 
 
+def test_a_resumed_baseline_ping_keeps_setup_grace():
+    """Codex #2073: a resumed attempt's baseline pings carry the restored step before any update in
+    this attempt, so they must not tighten setup grace to the training limit."""
+    ctx, state, now = make(2000, [])
+    ping = hb("rl_step", 52, 0, now, liveness=True, progress_age_s=1600.0)
+    ctx.heartbeat_reader = lambda: ping
+    pi._process_heartbeat(ctx, state)
+    assert not state.seen_training_hb
+    assert stalled(ctx, state) is None  # 1600 s < 3000 s setup grace
+
+
 def test_a_wedged_worker_pinging_alive_still_stalls():
     ctx, state, now = make(5400, [])
+    state.seen_training_hb = True  # an earlier staged rl_step heartbeat
     for age in (1400.0, 1500.0, 1600.0):
         ping = hb("rl_step", 9, 0, now, liveness=True, progress_age_s=age)
         ctx.heartbeat_reader = lambda ping=ping: ping

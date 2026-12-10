@@ -693,9 +693,7 @@ def _process_heartbeat(ctx: _PollContext, state: _PollState) -> None:
                     state.seen_training_hb = True
                     _record_training_gap(state, hb_ts)
             else:
-                _credit_liveness_ping(
-                    ctx, state, captured[-1] if captured else None, new_key, hb_ts
-                )
+                _credit_liveness_ping(ctx, state, captured[-1] if captured else None, hb_ts)
 
 
 def _record_training_gap(state: _PollState, hb_ts: float) -> None:
@@ -707,17 +705,17 @@ def _record_training_gap(state: _PollState, hb_ts: float) -> None:
     state.last_training_hb_ts = max(state.last_training_hb_ts or hb_ts, hb_ts)
 
 
-def _credit_liveness_ping(
-    ctx: _PollContext, state: _PollState, hb, key: tuple | None, hb_ts: float
-) -> None:
+def _credit_liveness_ping(ctx: _PollContext, state: _PollState, hb, hb_ts: float) -> None:
     """Credit the worker's own last-progress time carried by a liveness ping.
 
     A ping reports ``progress_age_s``, the age of the worker's last genuine progress, so
     ``ts - progress_age_s`` is when that progress happened. A wedged worker's age grows with every
     ping, so this never extends its window; it only stops a reattached poll from dating progress
     from VM start when the newest heartbeat is a ping (flash-1796773708 attempt 0 failed 4 s after
-    a reattach, ~990 s after its last real progress). A ping whose stage shows a training step also
-    proves training began, which only tightens the window from setup grace to the stall limit.
+    a reattach, ~990 s after its last real progress).
+
+    A ping never marks training as begun: a resumed attempt's baseline pings already carry the
+    restored step, so only a staged heartbeat may tighten setup grace to the training limit.
     """
     if not isinstance(hb, dict):
         return
@@ -728,8 +726,6 @@ def _credit_liveness_ping(
         return
     progress_ts = max(float(ctx.adapter.launch_ts), hb_ts - float(age))
     state.last_progress = max(state.last_progress, min(progress_ts, time.time()))
-    if isinstance(key, tuple) and len(key) >= 2 and is_training_heartbeat(key[0], key[1]):
-        state.seen_training_hb = True
 
 
 def _training_stall_limit(ctx: _PollContext, state: _PollState) -> float:
