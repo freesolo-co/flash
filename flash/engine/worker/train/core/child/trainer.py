@@ -9,6 +9,10 @@ from verl.trainer.ppo.v1.trainer_sync import PPOTrainerSync
 
 from flash.engine.worker.runtime.phases import training_phase
 from flash.engine.worker.train.core.child import checkpoint_schedule
+from flash.engine.worker.train.core.child.april_data import (
+    discard_restored_rollouts,
+    distinct_step_batch,
+)
 from flash.engine.worker.train.core.child.options import RuntimeOptions
 from flash.engine.worker.train.core.child.queue import _init_transfer_queue
 from flash.engine.worker.train.core.child.readiness import publish_ready
@@ -85,7 +89,32 @@ class FlashSyncTrainer(FlashTrainerPolicy, PPOTrainerSync):
 
 
 class FlashColocateAsyncTrainer(FlashTrainerPolicy, PPOTrainerColocateAsync):
-    """APRIL: abort unfinished rollouts when a step has enough groups, resume after the update."""
+    """APRIL: abort unfinished rollouts when a step has enough groups, resume after the update.
+
+    Prompt supply keeps Flash's rollout identities exact (see ``april_data``): a resume starts from
+    whole batches instead of replaying restored queue state, and no submission step repeats an
+    example across an epoch boundary.
+    """
+
+    def _load_checkpoint(self):
+        result = super()._load_checkpoint()
+        discard_restored_rollouts(self)
+        return result
+
+    def _next_train_batch(self, num_prompts=None):
+        from verl.utils import tensordict_utils as tu
+
+        data = self.config.data
+        size = int(data.train_batch_size)
+        if int(data.get("gen_batch_size", None) or size) != 1:
+            # upstream async mode always fetches one prompt at a time; anything else is unexpected
+            return super()._next_train_batch(num_prompts)
+        return distinct_step_batch(
+            self,
+            size if num_prompts is None else int(num_prompts),
+            concat=tu.concat_tensordict,
+            assign_step=lambda batch, step: tu.assign_non_tensor_data(batch, "global_steps", step),
+        )
 
 
 class FlashTaskRunner:
