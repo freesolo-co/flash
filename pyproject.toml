@@ -63,10 +63,10 @@ server = [
     "fastapi>=0.136,<1",
     # fastapi 0.165 calls opentelemetry._logs.get_logger with the pre-1.46 signature from its
     # built-in telemetry, so opentelemetry-api 1.46.0 makes every request (health included) 500.
-    "opentelemetry-api>=1.44,<1.46",
+    "opentelemetry-api>=1.44,<1.47",
     "uvicorn>=0.52,<1",
     # customer-owned modal lifecycle mutations execute in the control plane.
-    "modal==1.6.4",
+    "modal==1.7.0",
     "httpx>=0.27",
     # Shared Hub error classification also recognizes requests transport errors.
     "requests>=2.32,<3",
@@ -108,12 +108,12 @@ serving = [
     "fastapi>=0.136,<1",
     # fastapi 0.165 calls opentelemetry._logs.get_logger with the pre-1.46 signature from its
     # built-in telemetry, so opentelemetry-api 1.46.0 makes every request (health included) 500.
-    "opentelemetry-api>=1.44,<1.46",
+    "opentelemetry-api>=1.44,<1.47",
     # the same exact pin as `server`, deliberately. both extras drive the same modal lifecycle, and
     # this one is what the serving image installs ALONE -- so a range here lets the container
     # resolve a different modal than the control plane was validated against, on a rebuild that
     # changed nothing else. one policy per package.
-    "modal==1.6.4",
+    "modal==1.7.0",
     "orjson>=3.10.0",
     # `src/multimodal.py` decodes and normalizes inbound images at module scope. the `gpu` extra
     # gets Pillow transitively via vllm, but this extra deliberately excludes vllm, so it has to
@@ -149,7 +149,7 @@ serve-runtime = [
 # CI compatibility: some workflows use `uv sync --extra dev` rather than `--group dev`.
 dev = [
     "cryptography>=46",
-    "modal==1.6.4",
+    "modal==1.7.0",
     "orjson>=3.10",
     "pydantic-settings>=2.7",
     "cloudpickle>=3.0",
@@ -166,7 +166,7 @@ dev = [
     "fastapi>=0.136,<1",
     # fastapi 0.165 calls opentelemetry._logs.get_logger with the pre-1.46 signature from its
     # built-in telemetry, so opentelemetry-api 1.46.0 makes every request (health included) 500.
-    "opentelemetry-api>=1.44,<1.46",
+    "opentelemetry-api>=1.44,<1.47",
     "uvicorn>=0.52,<1",
     "httpx>=0.27",
     # Shared Hub error classification also recognizes requests transport errors.
