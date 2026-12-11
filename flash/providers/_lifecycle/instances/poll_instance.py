@@ -29,6 +29,11 @@ from flash.providers._lifecycle.instances.poll import (
     make_say,
     surface_heartbeat,
 )
+from flash.providers._lifecycle.instances.stall_window import (
+    credit_liveness_ping,
+    record_training_gap,
+    training_stall_limit,
+)
 from flash.providers._lifecycle.instances.startup import (
     StartupTracker,
     persisted_worker_start,
@@ -399,6 +404,10 @@ class _PollState:
     boot_progress_read_at: float | None = None
     boot_progress_record: dict | None = None
     boot_extension_announced: bool = False
+    # staged training heartbeats this session: the longest gap between two of them scales the
+    # training stall window to the run's own cadence (see _training_stall_limit).
+    last_training_hb_ts: float | None = None
+    longest_training_gap: float = 0.0
 
 
 def _build_poll_context(
@@ -647,8 +656,18 @@ def _classify_dead_host(
 
 def _process_heartbeat(ctx: _PollContext, state: _PollState) -> None:
     """surface one heartbeat and advance only the clocks its evidence supports."""
+    # keep the payload surface_heartbeat read: a liveness ping's progress_age_s is evidence too.
+    captured: list = []
+    reader = None
+    if ctx.heartbeat_reader is not None:
+
+        def reader():
+            hb = ctx.heartbeat_reader()
+            captured.append(hb)
+            return hb
+
     new_key, stage = surface_heartbeat(
-        ctx.heartbeat_reader,
+        reader,
         ctx.artifacts.last_hb_key,
         ctx.say,
     )
@@ -672,6 +691,11 @@ def _process_heartbeat(ctx: _PollContext, state: _PollState) -> None:
                 # keeps cold-start pings, incl. the silent step=0 first rollout, under setup grace).
                 if is_training_heartbeat(stage, new_key[1]):
                     state.seen_training_hb = True
+                    record_training_gap(state, hb_ts)
+            else:
+                credit_liveness_ping(
+                    ctx.adapter.launch_ts, state, captured[-1] if captured else None, hb_ts
+                )
 
 
 def _classify_load_timeout(
@@ -837,7 +861,11 @@ def _classify_running_stall(
         else:
             # Bootstrap is producing output -> healthy slow cold start; setup/stall below backstop.
             state.liveness_seen = True
-    limit = ctx.stall_after_s if state.seen_training_hb else ctx.setup_grace_s
+    limit = (
+        training_stall_limit(ctx.stall_after_s, state)
+        if state.seen_training_hb
+        else ctx.setup_grace_s
+    )
     if time.time() - state.last_progress > limit:
         phase = "training" if state.seen_training_hb else "setup (pre-training)"
         detail = (
