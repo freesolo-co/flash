@@ -693,3 +693,73 @@ def test_unpaid_org_closes_every_session(pool_env):
         )
     mgr = PoolManager(provisioners=[], launch_in_thread=False)
     assert mgr.close_org_sessions("org-a", reason="insufficient_balance") == 205
+
+
+def test_close_during_evacuation_is_not_migrated(pool_env):
+    from flash.server.pool import sessions as pool_sessions
+
+    store.insert_worker(
+        worker_id="pw-src", base_model=MODEL, provider="static", url="http://src", state="ready"
+    )
+    store.insert_session(
+        session_id="ps-e",
+        org_id="o",
+        base_model=MODEL,
+        lora_rank=8,
+        optimizer="adamw",
+        worker_id="pw-src",
+        state="active",
+    )
+
+    class ClosesMeanwhile:
+        def delete_session(self, session_id, *, save):
+            store.update_session(session_id, state="closed", closed_at=time.time())
+            return {"checkpoint": "pool://x"}
+
+    moved = pool_sessions.evacuate(
+        store.worker("pw-src"), reachable=True, client_factory=lambda row: ClosesMeanwhile()
+    )
+    assert moved == 0
+    assert store.session("ps-e")["state"] == "closed"
+
+
+def test_workers_of_a_removed_model_are_retired_once_empty(api, provisioner, monkeypatch):
+    api.post("/v1/pool/sessions", json={"base_model": MODEL}, headers=_as("org-a"))
+    mgr = pool_manager.manager()
+    mgr.tick()
+    mgr.tick()
+    (worker,) = store.workers(base_model=MODEL)
+    monkeypatch.setenv("FLASH_POOL_MODELS", "Qwen/Qwen3.5-0.8B-Base:max=1")
+    mgr.tick()
+    assert store.worker(worker["worker_id"])["state"] == "terminated"
+    assert provisioner.terminated == [worker["instance_id"]]
+
+
+def test_abandoned_opening_reservation_is_released_and_cleaned(api, provisioner, monkeypatch):
+    a = FakeWorker("pw-aaaa").start()
+    try:
+        _static_worker(monkeypatch, a)
+        monkeypatch.setenv("FLASH_POOL_MODELS", f"{MODEL}:max=1:sessions=1")
+        mgr = pool_manager.manager()
+        mgr.tick()
+        store.insert_session(
+            session_id="ps-dead",
+            org_id="o",
+            base_model=MODEL,
+            lora_rank=8,
+            optimizer="adamw",
+            worker_id="pw-aaaa",
+            state="opening",
+            created_at=time.time() - 3600,
+        )
+        a.sessions["ps-dead"] = {"org_id": "o"}  # the worker did create it before the crash
+        full = api.post("/v1/pool/sessions", json={"base_model": MODEL}, headers=_as("org-a"))
+        assert full.status_code == 503  # the dead reservation holds the only slot
+        mgr.tick()
+        assert store.session("ps-dead") is None
+        assert "ps-dead" not in a.sessions
+        mgr.tick()  # the next health report shows the freed slot
+        ok = api.post("/v1/pool/sessions", json={"base_model": MODEL}, headers=_as("org-a"))
+        assert ok.status_code == 200
+    finally:
+        a.stop()

@@ -333,7 +333,34 @@ class PoolManager:
 
     # --- scaling -------------------------------------------------------------------------------
 
+    def retire_unconfigured(self, config: PoolSettings) -> int:
+        """Return provisioned workers of models no longer in ``FLASH_POOL_MODELS`` once empty.
+
+        Their sessions cannot migrate (no pool left to host them), so they run until closed or
+        idle-closed; the worker goes as soon as nothing pins it.
+        """
+        retired = 0
+        for worker in store.workers(states=("ready", "unhealthy", "booting", "launching")):
+            if worker["base_model"] in config.models or worker["provider"] == "static":
+                continue
+            if worker["state"] in ("booting", "launching"):
+                if worker["state"] == "booting":
+                    self._retire(
+                        config, worker, reason="model removed from config", reachable=False
+                    )
+                    retired += 1
+                continue  # a launch in flight records its VM first; the next tick retires it
+            if worker["state"] == "unhealthy":
+                continue  # handle_lost retires it if it does not recover
+            if store.drain_if_empty(worker["worker_id"], "model removed from config"):
+                self._retire(
+                    config, store.worker(worker["worker_id"]) or worker, reason="model removed"
+                )
+                retired += 1
+        return retired
+
     def scale(self, config: PoolSettings) -> None:
+        self.retire_unconfigured(config)
         for pool in config.models.values():
             live = store.workers(base_model=pool.base_model)
             provisioned = [w for w in live if w["provider"] != "static"]
@@ -473,6 +500,7 @@ class PoolManager:
                 self.handle_lost,
                 lambda c: sessions.place_migrating(c, client_factory=self.client_factory),
                 lambda c: sessions.retry_closing(client_factory=self.client_factory),
+                lambda c: sessions.release_abandoned_openings(),
                 lambda c: sessions.clean_strays(client_factory=self.client_factory),
                 self.close_idle_sessions,
                 self.scale,

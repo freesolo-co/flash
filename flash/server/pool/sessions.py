@@ -351,14 +351,41 @@ def evacuate(
                 _log.warning("save before migrating %s failed: %s", session["session_id"], error)
         if checkpoint is None:
             notice = "worker lost before a checkpoint; resumed from the session's starting weights"
-        store.update_session(
-            session["session_id"],
-            state="migrating",
-            checkpoint=checkpoint,
-            notice=notice or session.get("notice"),
+        # only a session still active on this worker moves: a close that landed while the
+        # source was saving wins, and the session is never re-created elsewhere
+        moved += store.execute(
+            "UPDATE pool_sessions SET state = 'migrating', checkpoint = ?, notice = ?"
+            " WHERE session_id = ? AND worker_id = ? AND state = 'active'",
+            (
+                checkpoint,
+                notice or session.get("notice"),
+                session["session_id"],
+                worker["worker_id"],
+            ),
         )
-        moved += 1
     return moved
+
+
+ABANDONED_OPENING_S = 600.0
+
+
+def release_abandoned_openings(*, now: float | None = None) -> int:
+    """Drop ``opening`` reservations whose API request died (e.g. a plane restart mid-create).
+
+    Any copy the worker may have created is recorded as a stray, which ``clean_strays`` deletes.
+    """
+    cutoff = (time.time() if now is None else now) - ABANDONED_OPENING_S
+    released = 0
+    for session in store.rows(
+        "SELECT * FROM pool_sessions WHERE state = 'opening' AND created_at < ?", (cutoff,)
+    ):
+        if session.get("worker_id"):
+            store.note_stray(session["worker_id"], session["session_id"])
+        released += store.execute(
+            "DELETE FROM pool_sessions WHERE session_id = ? AND state = 'opening'",
+            (session["session_id"],),
+        )
+    return released
 
 
 def place_migrating(settings: PoolSettings, *, client_factory: ClientFactory = default_client):
