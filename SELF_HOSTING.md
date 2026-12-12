@@ -115,21 +115,12 @@ lowest catalog rate x cards, which sets only the smallest class the run accepts,
 until a fitting class passes the entry check. Malformed, unavailable or stale (over 15 minutes)
 prices fail closed.
 
-Nobody tunes a price cap by hand; entry, bid and customer rate follow Nebius's public Spot
-price history (`flash/providers/nebius/market.py`):
-
-- **Entry.** With `w` minutes waited, `low` = the 25th percentile of the run's best hourly cost
-  over the last 3 days and `top` = max(`low`, its 90th percentile over the last 7 days), a pool
-  qualifies when its cost is at most `low + (top - low) x ln(1 + w/15) / ln(1 + 90/15)`. The
-  bar is lifted at 90 minutes of waiting (kept across control-plane restarts). Every pool is
-  also always capped at the 90th percentile of its own hourly price over the last 7 days, so a
-  run never starts into a spike. The queue reason is `waiting for a lower Spot price`.
-- **Bid** (the Nebius pricing-policy max price; you pay the live price, never the bid):
-  `max(1.02 x the pool's 7-day hourly high, 1.20 x live price)`, rounded up to $0.06.
-- **Customer rate** per class: `1.70 x` the median of the previous 3 days' hourly
-  cheapest-region price, reset at 3-day UTC boundaries and recorded on each run at submission.
-  Without enough history a class falls back to its catalog rate, the entry check admits any
-  price, and the bid falls back to 2 x the class rate. Jobs recheck every 60 seconds without creating VMs or consuming
+There is no price cap to configure: when a queued run starts, the VM's bid, and the
+per-class customer rate all follow Nebius's public Spot price history
+(`flash/providers/nebius/market.py`). A run waiting on price shows the queue reason
+`waiting for a lower Spot price`; that wait is lifted after 90 minutes, except that no
+run starts while a pool's price is far above its usual weekly range. Customer rates are
+reset every 3 days and recorded on each run at submission. Jobs recheck every 60 seconds without creating VMs or consuming
 training retries; waiting respects cancellation and the run deadline.
 
 A region's slot count includes preemptible VMs from other owners in that project. Two
