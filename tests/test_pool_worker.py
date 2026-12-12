@@ -379,3 +379,62 @@ def test_session_creation_is_idempotent_and_validated(served):
     with pytest.raises(ApiError) as gone:
         served.create("i", seed=1)
     assert gone.value.status == 409
+
+
+def test_disk_paged_session_keeps_its_admission_size(served):
+    served.create("d", seed=1)
+    tenant_d = tenant(served, "d")
+    size = tenant_d.nbytes()
+    from flash.pool.tenant import page_to_disk
+
+    served.compute(page_to_disk, tenant_d, served.scheduler.pager.directory)
+    assert tenant_d.parameters()[0].numel() == 0
+    assert tenant_d.nbytes() == size
+
+
+def test_checkpoint_with_other_lora_scaling_is_refused(served):
+    served.create("k", seed=1)
+    saved = served.client("k").save_checkpoint("ck")["checkpoint"]
+    from pathlib import Path
+
+    config = Path(saved["uri"][len("file://") :]) / "adapter" / "adapter_config.json"
+    data = json.loads(config.read_text())
+    config.write_text(json.dumps({**data, "lora_alpha": 3 * data["r"]}))
+    with pytest.raises(ApiError) as rejected:
+        served.create("k2", seed=1, init_from=saved["uri"])
+    assert rejected.value.status == 400
+    assert "alpha" in str(rejected.value)
+
+
+def test_concurrent_creations_respect_session_capacity(served):
+    import threading
+
+    served.scheduler.max_sessions = 1
+    statuses = []
+
+    def create(name):
+        try:
+            served.create(name)
+            statuses.append(200)
+        except ApiError as error:
+            statuses.append(error.status)
+
+    threads = [threading.Thread(target=create, args=(f"cap{i}",)) for i in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(statuses) == [200, 429, 429]
+    assert len(served.scheduler.sessions) == 1
+
+
+def test_delete_while_sampling_resolves_every_future(served):
+    served.create("ds", seed=1)
+    client = served.client("ds")
+    futures = [client.sample_async([3, 4, 5], max_tokens=8, num_samples=2) for _ in range(3)]
+    queued = client.forward_async(probe())
+    served.admin()._request("DELETE", "/v1/pool/sessions/ds")
+    for future in [*futures, queued]:
+        record = future.poll(10)
+        assert record["status"] in {"done", "error"}
+    assert "ds" not in served.scheduler.sessions

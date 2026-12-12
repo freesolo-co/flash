@@ -143,11 +143,17 @@ class PoolScheduler:
             if existing.spec != spec:
                 raise PoolError(409, "session id already exists with a different spec")
             return self.session_state(existing)
-        if len(self.sessions) >= self.max_sessions:
-            raise PoolError(429, "worker is at its session capacity")
         async with self._lock:
-            if session_id in self.sessions:
-                return self.session_state(self.sessions[session_id])
+            # rechecked under the lock: concurrent creations must not overfill the worker.
+            if session_id in self.deleted:
+                raise PoolError(409, "session was deleted; create a new session id")
+            existing = self.sessions.get(session_id)
+            if existing is not None:
+                if existing.spec != spec:
+                    raise PoolError(409, "session id already exists with a different spec")
+                return self.session_state(existing)
+            if len(self.sessions) >= self.max_sessions:
+                raise PoolError(429, "worker is at its session capacity")
             tenant = await build_tenant(self, spec)
             session = PoolSession(session_id, spec["org_id"], spec, tenant)
             self.sessions[session_id] = session
@@ -173,10 +179,18 @@ class PoolScheduler:
         session = self.session(session_id)
         session.state = "closing"
         deadline = time.monotonic() + 600
-        while (session.inflight or session.finalize) and time.monotonic() < deadline:
+        while True:
+            # a cycle may launch samples right up to settling, so check under the lock and
+            # wait for sampling and its finalization outside it.
+            await self._lock.acquire()
+            if not (session.inflight or session.finalize) or time.monotonic() >= deadline:
+                break
+            self._lock.release()
             self._wake.set()
             await asyncio.sleep(0.05)
-        async with self._lock:
+        try:
+            if session_id not in self.sessions:
+                raise PoolError(410, "session deleted")
             checkpoint = None
             if save:
                 checkpoint = await self._final_checkpoint(session)
@@ -190,6 +204,8 @@ class PoolScheduler:
             del self.sessions[session_id]
             self.deleted[session_id] = session.org_id
             await self.run_compute(_release, tenant)
+        finally:
+            self._lock.release()
         return {"session_id": session_id, "state": "deleted", "checkpoint": checkpoint}
 
     async def _final_checkpoint(self, session):
@@ -421,6 +437,11 @@ class PoolScheduler:
             sequences=sequences,
         )
         finalize.original = request
+        if self.sessions.get(session.session_id) is not session:
+            # deleted after its deadline passed with this sample still running.
+            self._complete(Outcome(request, error="session deleted"), session)
+            session.inflight -= 1
+            return
         session.finalize.append(finalize)
         session.inflight -= 1
         self._wake.set()

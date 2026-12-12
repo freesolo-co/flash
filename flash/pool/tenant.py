@@ -50,12 +50,15 @@ class Tenant:
                 if hasattr(value, "is_cuda") and value.dim() > 0:
                     yield value
 
-    def nbytes(self):
-        """Resident bytes: parameters, their grads (once allocated) and optimizer state."""
-        params = self.adapter.nbytes()
+    def __post_init__(self):
         # AdamW keeps two moments; grads appear on the first backward. Budget for all of them
-        # up front so admission never discovers a session's real size mid-cycle.
-        return params * 4
+        # up front so admission never discovers a session's real size mid-cycle. Fixed at
+        # creation: a disk-paged tenant's tensors are empty, but it needs this much to return.
+        self._budget = self.adapter.nbytes() * 4
+
+    def nbytes(self):
+        """Budgeted resident bytes: parameters, their grads and optimizer state."""
+        return self._budget
 
 
 def _move(tensor, device, pin):

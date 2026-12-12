@@ -133,6 +133,7 @@ def restore(engine, tenant, source):
         raise ValueError("checkpoint base model or immutable revision differs")
     if metadata.get("org_id") not in (None, tenant.org_id):
         raise ValueError("checkpoint belongs to another organization")
+    _check_scaling(source, tenant)
     state = torch.load(source / "state.pt", map_location="cpu", weights_only=True)
     named = dict(tenant.adapter.named_parameters(PEFT_PREFIX))
     saved = state["parameters"]
@@ -151,6 +152,22 @@ def restore(engine, tenant, source):
     algorithm = source / "algorithm.json"
     tenant.algorithm_state = json.loads(algorithm.read_text()) if algorithm.exists() else {}
     return metadata
+
+
+def _check_scaling(source, tenant):
+    """Reject an adapter whose alpha/r differs: copying A/B would change its delta."""
+    config_path = source / "adapter" / "adapter_config.json"
+    if not config_path.is_file():
+        raise ValueError("checkpoint has no adapter_config.json")
+    config = json.loads(config_path.read_text())
+    rank, alpha = config.get("r"), config.get("lora_alpha")
+    if not isinstance(rank, int) or not isinstance(alpha, int | float) or rank <= 0:
+        raise ValueError("checkpoint adapter_config.json has no valid r / lora_alpha")
+    if rank != tenant.lora_rank or float(alpha) != float(tenant.lora_alpha):
+        raise ValueError(
+            f"checkpoint LoRA r={rank}, alpha={alpha} differs from the session's "
+            f"r={tenant.lora_rank}, alpha={tenant.lora_alpha:g} (pool sessions use alpha = 2r)"
+        )
 
 
 def publish(directory, *, org_id, session_id, name):
