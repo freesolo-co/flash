@@ -21,8 +21,8 @@ from flash.cli.commands.ops.gym_billing import cmd_credits, cmd_gym_deploy
 from flash.cli.parsing.models import DEPLOYMENT_TIMEOUT_SECONDS, _wait_seconds
 
 
-def _json_flag(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--json", action="store_true", help="print the full job as JSON")
+def _json_flag(parser: argparse.ArgumentParser, what: str = "job") -> None:
+    parser.add_argument("--json", action="store_true", help=f"print the full {what} as JSON")
 
 
 def _job_id(parser: argparse.ArgumentParser) -> None:
@@ -47,7 +47,7 @@ def _add_gym_commands(sub: argparse._SubParsersAction) -> None:
     listing = gym_sub.add_parser("list", help="list gym runs, newest first")
     listing.add_argument("--project", help="only this project's runs")
     listing.add_argument("--limit", type=int, default=50, help="most runs to show (1-200)")
-    _json_flag(listing)
+    _json_flag(listing, "runs")
     listing.set_defaults(func=cmd_gym_list)
 
     status = gym_sub.add_parser("status", help="show a gym run's status and result")
@@ -69,7 +69,7 @@ def _add_gym_commands(sub: argparse._SubParsersAction) -> None:
     message = gym_sub.add_parser("message", help="steer a queued or running gym run")
     _job_id(message)
     message.add_argument("text", nargs="+", help="the message for the agent")
-    _json_flag(message)
+    _json_flag(message, "message")
     message.set_defaults(func=cmd_gym_message)
 
     messages = gym_sub.add_parser(
@@ -85,7 +85,7 @@ def _add_gym_commands(sub: argparse._SubParsersAction) -> None:
     messages.add_argument(
         "-f", "--follow", action="store_true", help="keep printing new messages until the run ends"
     )
-    _json_flag(messages)
+    _json_flag(messages, "messages")
     messages.set_defaults(func=cmd_gym_messages)
 
     logs = gym_sub.add_parser("logs", help="print a gym run's activity log")
@@ -94,10 +94,10 @@ def _add_gym_commands(sub: argparse._SubParsersAction) -> None:
     logs.add_argument(
         "-f", "--follow", action="store_true", help="keep printing new activity until the run ends"
     )
-    _json_flag(logs)
+    _json_flag(logs, "activity rows")
     logs.set_defaults(func=cmd_gym_logs)
 
-    _add_billing(gym_sub)
+    _add_deploy(gym_sub)
 
     secrets = gym_sub.add_parser("secrets", help="manage an Agent Training project's secrets")
     secrets_sub = secrets.add_subparsers(dest="gym_secrets_cmd", required=True)
@@ -167,9 +167,9 @@ def _add_start(gym_sub: argparse._SubParsersAction) -> None:
         action="append",
         metavar="KEY[=VALUE]",
         help=(
-            "an environment variable for this run only, e.g. an API key the task's judge or "
-            "simulated user needs; repeatable. A bare KEY copies it from this shell, which keeps "
-            "secrets out of process listings. Project secrets (`gym secrets set`) apply to every run"
+            "an environment variable for this run only, such as a judge's API key; "
+            "repeatable. A bare KEY copies it from this shell, keeping it out of process "
+            "listings. For every run in the project, use `gym secrets set`"
         ),
     )
     start.add_argument(
@@ -191,7 +191,7 @@ def _add_start(gym_sub: argparse._SubParsersAction) -> None:
     start.set_defaults(func=cmd_gym_start)
 
 
-def _add_billing(gym_sub: argparse._SubParsersAction) -> None:
+def _add_deploy(gym_sub: argparse._SubParsersAction) -> None:
     """`gym deploy`: serve the checkpoint a run delivered."""
     deploy = gym_sub.add_parser(
         "deploy",
@@ -205,7 +205,7 @@ def _add_billing(gym_sub: argparse._SubParsersAction) -> None:
     deploy.add_argument(
         "--dry-run", dest="dry_run", action="store_true", help="check it can deploy; deploy nothing"
     )
-    _json_flag(deploy)
+    _json_flag(deploy, "deployment")
     deploy.add_argument(
         "--wait",
         nargs="?",
@@ -224,10 +224,9 @@ def _add_credits_command(sub: argparse._SubParsersAction) -> None:
         "credits",
         help="show your organization's credits, the free gym run, and gym run prices",
         description=(
-            "the organization's prepaid credit balance, which gym runs, training runs and "
-            "serving all draw from, with its card and auto-topup; plus whether your free gym "
-            f"run is available and what a gym run costs per base model. To price one run, use "
-            f"`{CLI_NAME} gym start ... --dry-run`"
+            "the organization's prepaid balance (shared by gym runs, training and serving), "
+            "its card and auto-topup, your free gym run, and gym run prices per base model. "
+            f"Price one run with `{CLI_NAME} gym start ... --dry-run`"
         ),
     )
     credits_parser.add_argument(

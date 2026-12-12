@@ -12,7 +12,6 @@ rather than asking the caller for it.
 
 from __future__ import annotations
 
-import json
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -95,19 +94,11 @@ def quote_gym_run(
 ) -> dict[str, Any]:
     """Run every check ``start_gym_run`` would and price the run, without queueing it.
 
-    Returns the backend's ``{trainingTaskId, environment, quote}``. A backend from before
-    ``dryRun`` refuses the unknown field (422) rather than queueing, and anything but a quote
-    back is refused here too, so a dry run can never start a paid run.
+    Returns the backend's ``{trainingTaskId, environment, quote}``; anything but a quote back
+    is refused, so a dry run can never be mistaken for a started run.
     """
     body = {"action": "training", **request, "dryRun": True}
-    try:
-        payload = _request("POST", FREESOLO_TRAINING_JOBS_PATH, api_key, base_url, body=body)
-    except ApiError as exc:
-        if exc.status == 422 and "dryRun" in json.dumps(exc.detail, default=str):
-            raise ClientError(
-                "this Freesolo backend cannot price a run without starting it yet (--dry-run)"
-            ) from exc
-        raise
+    payload = _request("POST", FREESOLO_TRAINING_JOBS_PATH, api_key, base_url, body=body)
     if not isinstance(payload, dict) or payload.get("dryRun") is not True:
         raise ClientError("freesolo did not return a price quote for --dry-run")
     if not isinstance(payload.get("quote"), dict):
@@ -171,29 +162,9 @@ def list_gym_runs(
     return jobs
 
 
-# how far back the fallback below looks: the list route's own cap.
-_LIST_LIMIT = 200
-
-
 def get_gym_run(job_id: str, api_key: str, base_url: str | None = None) -> dict[str, Any]:
-    """One gym run by id.
-
-    A backend from before the id-only read answers 422 (it still requires the run's project
-    and task); the run is then found in the org's newest runs instead, so this CLI works
-    whichever side is deployed first.
-    """
-    path = _job_path(job_id)
-    try:
-        payload = _request("GET", path, api_key, base_url)
-    except ApiError as exc:
-        if exc.status != 422:
-            raise
-        canonical = path.rsplit("/", 1)[-1]
-        for job in list_gym_runs(api_key, limit=_LIST_LIMIT, base_url=base_url):
-            if job.get("jobId") == canonical:
-                return job
-        raise ClientError(f"gym run {canonical} was not found in this organization") from exc
-    return _job_from(payload, "reading a gym run")
+    """One gym run by id."""
+    return _job_from(_request("GET", _job_path(job_id), api_key, base_url), "reading a gym run")
 
 
 def stop_gym_run(job_id: str, api_key: str, base_url: str | None = None) -> dict[str, Any]:

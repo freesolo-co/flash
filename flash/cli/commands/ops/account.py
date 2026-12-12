@@ -41,6 +41,19 @@ def unavailable_without_a_freesolo_backend(what: str, *, because: str, instead: 
     return ClientError(f"{what} is not available on a self-hosted plane: {because}. {instead}.")
 
 
+def hosted_api_key(what: str, *, because: str, instead: str) -> str:
+    """The stored key for a command only hosted Freesolo serves (gym runs, credits)."""
+    api_url, api_key = load_credentials()
+    if not has_freesolo_backend(api_url):
+        raise unavailable_without_a_freesolo_backend(what, because=because, instead=instead)
+    if not api_key:
+        raise ClientError(
+            f"not logged in. Run `{CLI_NAME} login` with your freesolo API key "
+            "(or set FREESOLO_API_KEY)"
+        )
+    return api_key
+
+
 def _verifies_against_freesolo(api_url: str, freesolo_url: str | None) -> bool:
     """Whether ``flash login`` should check this key against the hosted Freesolo backend.
 
@@ -263,7 +276,5 @@ def cmd_projects_list(args) -> int:
     for project in projects:
         project_id = str(project.get("id") or "").strip()
         name = str(project.get("name") or "").strip()
-        # a third column only from a backend that reports modes: "agent" takes gym runs.
-        mode = f"\t{project.get('train_mode') or '-'}" if "train_mode" in project else ""
-        print(f"{project_id}\t{name}{mode}")
+        print(f"{project_id}\t{name}\t{project.get('train_mode') or '-'}")
     return 0

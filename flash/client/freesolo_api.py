@@ -162,8 +162,7 @@ def create_project(
     """Create a project in the authenticated caller's organization.
 
     ``train_mode="agent"`` makes an Agent Training project, the kind a gym run
-    (`flash gym start`) runs in. Left out, the body is what it has always been, so a plain
-    create keeps working against a backend that predates the field."""
+    (`flash gym start`) runs in."""
     name = str(name or "").strip()
     if not name:
         raise ClientError("project name must be nonblank")

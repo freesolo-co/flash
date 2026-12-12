@@ -74,7 +74,7 @@ def backend(monkeypatch):
     monkeypatch.setenv("FREESOLO_BASE_URL", BASE)
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
     monkeypatch.setattr(
-        gym_commands, "load_credentials", lambda: ("https://flash.freesolo.co", "fslo-key")
+        account_commands, "load_credentials", lambda: ("https://flash.freesolo.co", "fslo-key")
     )
     return (seen, replies)
 
@@ -203,7 +203,7 @@ def test_status_reads_the_run_by_id_alone(backend, capsys) -> None:
     seen, replies = backend
     replies[("GET", f"/api/training/jobs/{JOB}")] = {
         "ok": True,
-        "job": _job(status="succeeded", result={"checkpoint": "run-1/final"}),
+        "job": _job(status="succeeded", result={"checkpoint_id": CHECKPOINT}),
     }
 
     assert _run(["gym", "status", JOB, "--json"]) == 0
@@ -216,7 +216,7 @@ def test_status_reads_the_run_by_id_alone(backend, capsys) -> None:
             "body": None,
         }
     ]
-    assert json.loads(capsys.readouterr().out)["result"] == {"checkpoint": "run-1/final"}
+    assert json.loads(capsys.readouterr().out)["result"] == {"checkpoint_id": CHECKPOINT}
 
 
 def test_status_refuses_a_run_id_that_is_not_a_uuid(backend, capsys) -> None:
@@ -279,7 +279,7 @@ def test_message_steers_the_running_agent(backend, capsys) -> None:
 
 def test_gym_refuses_on_a_self_hosted_plane(monkeypatch, capsys) -> None:
     monkeypatch.delenv("FREESOLO_BASE_URL", raising=False)
-    monkeypatch.setattr(gym_commands, "load_credentials", lambda: ("http://plane:8080", "op"))
+    monkeypatch.setattr(account_commands, "load_credentials", lambda: ("http://plane:8080", "op"))
     monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: pytest.fail("hosted call"))
 
     assert _run(["gym", "list"]) == 1
@@ -323,32 +323,6 @@ def test_create_project_sends_train_mode_only_when_asked(monkeypatch) -> None:
         {"name": "Plain", "description": None},
         {"name": "Gym", "description": None, "trainMode": "agent"},
     ]
-
-
-def test_status_falls_back_to_the_run_list_on_an_older_backend(monkeypatch, capsys) -> None:
-    import io
-    import urllib.error
-
-    seen: list[str] = []
-
-    def urlopen(req, timeout=None):
-        path = req.full_url.removeprefix(BASE)
-        seen.append(path)
-        if path == f"/api/training/jobs/{JOB}":
-            # an older backend still requires projectId/trainingTaskId on this read.
-            body = json.dumps({"detail": [{"loc": ["query", "projectId"]}]}).encode()
-            raise urllib.error.HTTPError(req.full_url, 422, "Unprocessable", {}, io.BytesIO(body))
-        return _Response({"ok": True, "jobs": [_job(jobId="other"), _job(status="running")]})
-
-    monkeypatch.setenv("FREESOLO_BASE_URL", BASE)
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    monkeypatch.setattr(
-        gym_commands, "load_credentials", lambda: ("https://flash.freesolo.co", "fslo-key")
-    )
-
-    assert _run(["gym", "status", JOB, "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["status"] == "running"
-    assert seen == [f"/api/training/jobs/{JOB}", "/api/training/jobs?limit=200"]
 
 
 def test_messages_reads_the_thread_in_the_runs_own_project(backend, capsys) -> None:
@@ -436,17 +410,6 @@ def test_secrets_set_stores_project_secrets_from_the_shell(backend, monkeypatch,
     assert capsys.readouterr().out == "JUDGE_KEY\nMODE\n"
 
 
-def test_start_does_not_offer_a_researcher_choice(backend, capsys) -> None:
-    # the platform picks the researcher; the CLI must not let a run choose one.
-    seen, _replies = backend
-
-    with pytest.raises(SystemExit) as exc_info:
-        _run(["gym", "start", "--project", PROJECT, "--prompt", PROMPT, "--researcher", "x"])
-
-    assert exc_info.value.code == 2
-    assert seen == []
-
-
 def test_start_uploads_files_then_queues_the_run_with_them(
     backend, monkeypatch, tmp_path, capsys
 ) -> None:
@@ -499,6 +462,18 @@ def test_start_with_a_missing_file_queues_nothing(backend, capsys) -> None:
     assert code == 1
     assert "no such file" in capsys.readouterr().err
     assert seen == []
+
+
+def test_start_checks_every_file_before_uploading_any(backend, tmp_path, capsys) -> None:
+    seen, _replies = backend
+    good = tmp_path / "good.jsonl"
+    good.write_bytes(b"{}\n")
+    argv = ["gym", "start", "--project", PROJECT, "--prompt", PROMPT]
+
+    assert _run([*argv, "--file", str(good), "--file", "/no/such.jsonl"]) == 1
+
+    assert "no such file" in capsys.readouterr().err
+    assert seen == []  # good.jsonl was not uploaded either
 
 
 def test_start_follow_prints_the_id_then_the_thread(backend, monkeypatch, capsys) -> None:
@@ -659,22 +634,6 @@ def test_dry_run_refuses_anything_but_a_quote(backend, capsys) -> None:
     assert "did not return a price quote" in capsys.readouterr().err
 
 
-def test_dry_run_on_an_older_backend_says_so(backend, monkeypatch, capsys) -> None:
-    import io
-    import urllib.error
-
-    detail = [{"loc": ["body", "dryRun"], "msg": "Extra inputs are not permitted"}]
-
-    def refuse(req, timeout=None):
-        body = json.dumps({"detail": detail}).encode()
-        raise urllib.error.HTTPError(req.full_url, 422, "Unprocessable", {}, io.BytesIO(body))
-
-    monkeypatch.setattr("urllib.request.urlopen", refuse)
-
-    assert _run(["gym", "start", "--project", PROJECT, "--prompt", PROMPT, "--dry-run"]) == 1
-    assert "cannot price a run without starting it yet" in capsys.readouterr().err
-
-
 CREDITS = {
     "ok": True,
     "balanceCents": 1_000,
@@ -787,7 +746,7 @@ def test_deploy_before_a_checkpoint_reads_the_backends_refusal(backend, monkeypa
 
 def test_credits_refuses_on_a_self_hosted_plane(monkeypatch, capsys) -> None:
     monkeypatch.delenv("FREESOLO_BASE_URL", raising=False)
-    monkeypatch.setattr(gym_commands, "load_credentials", lambda: ("http://plane:8080", "op"))
+    monkeypatch.setattr(account_commands, "load_credentials", lambda: ("http://plane:8080", "op"))
     monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: pytest.fail("hosted call"))
 
     assert _run(["credits"]) == 1
@@ -863,3 +822,63 @@ def test_start_follow_json_is_json_lines(backend, monkeypatch, capsys) -> None:
     assert _run(["gym", "start", "--project", PROJECT, "--prompt", PROMPT, "-f", "--json"]) == 0
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert lines == [_job(), message]
+
+
+def test_follow_retries_a_transient_failure_instead_of_ending(backend, monkeypatch, capsys):
+    from flash.client import ApiError
+
+    _, replies = backend
+    monkeypatch.setattr(gym_commands, "FOLLOW_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(gym_commands.time, "sleep", lambda _s: None)
+    message = {"id": "m1", "author": "agent", "createdAt": "t", "content": "done"}
+    replies[("GET", f"/api/training/jobs/{JOB}/messages")] = {"ok": True, "messages": [message]}
+    reads = iter(
+        [
+            ApiError(502, "bad gateway"),
+            _job(status="running"),
+            _job(status="succeeded"),
+        ]
+    )
+
+    def get_gym_run(job_id, api_key):
+        item = next(reads)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(gym_commands, "get_gym_run", get_gym_run)
+
+    assert _run(["gym", "messages", JOB, "-f", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert [json.loads(line) for line in captured.out.splitlines()] == [message]
+    assert "retrying, the run is unaffected" in captured.err
+
+
+def test_deploy_wait_polls_through_a_transient_failure(backend, monkeypatch, capsys):
+    from flash.cli.commands.ops import gym_billing
+    from flash.client import ApiError
+
+    _, replies = backend
+    monkeypatch.setattr(gym_billing.time, "sleep", lambda _s: None)
+    replies[("POST", f"/api/training/jobs/{JOB}/deploy")] = {
+        "jobId": JOB,
+        "checkpointId": CHECKPOINT,
+        "deployment": {"state": "deploying"},
+    }
+    polls = iter(
+        [
+            ApiError(502, "bad gateway"),
+            {"checkpointId": CHECKPOINT, "deployment": {"state": "ready"}},
+        ]
+    )
+
+    def deployment(job_id, api_key, base_url=None, *, timeout):
+        item = next(polls)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(gym_billing, "gym_deployment", deployment)
+
+    assert _run(["gym", "deploy", JOB, "--wait", "60"]) == 0
+    assert capsys.readouterr().out.split("\t")[1] == "ready"

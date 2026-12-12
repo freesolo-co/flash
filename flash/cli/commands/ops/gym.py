@@ -1,12 +1,7 @@
-"""`flash gym`: start and manage gym runs (Freesolo Agent Training jobs) with an API key.
+"""`flash gym`: start and manage gym runs (Agent Training jobs) with an API key.
 
-A gym run is the job gym.freesolo.co's Agent Training page starts: a researcher agent trains a
-model for the task prompt within a fixed GPU-hour budget and time limit, then delivers the
-checkpoint it chose. These commands let a person's own agent do the same from a shell.
-
-Every command has three renderings: a styled card on a terminal, a bare machine line when piped
-(`start` prints only the job id, so `JOB=$(flash gym start ...)` works), and `--json` for the
-backend's full job object.
+Every command renders a styled card on a terminal, a bare machine line when piped (`start`
+prints only the run id), and the backend's full object with `--json`.
 """
 
 from __future__ import annotations
@@ -15,17 +10,17 @@ import json
 import os
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from flash._internal.channel import CLI_NAME
-from flash.cli.commands.ops.gym_billing import delivered_checkpoint, deploy_hint, dry_run
+from flash.cli.commands.ops.gym_billing import check_files, dollars, dry_run, gym_api_key
+from flash.cli.commands.ops.log_follow import _FollowRetry, _warn_follow_retry
 from flash.cli.ui import render
 from flash.cli.ui.render import _format_key_value_pairs, _format_table, header
 from flash.client import ClientError
-from flash.client.config import load_credentials
 from flash.client.gym import (
-    MAX_UPLOAD_FILES,
     get_gym_run,
     gym_activity,
     list_gym_messages,
@@ -37,7 +32,6 @@ from flash.client.gym import (
     stop_gym_run,
     upload_gym_file,
 )
-from flash.client.http import has_freesolo_backend
 from flash.core.spec import require_project_id
 
 # the backend's prompt bounds (TrainingRunRequest.prompt): checked here so a typo fails before
@@ -58,30 +52,11 @@ GYM_BASE_MODELS = (
 )
 
 
-def _api_key(feature: str = "gym runs") -> str:
-    """The stored key, refusing on a self-hosted plane: gym runs and credits live only on
-    hosted Freesolo."""
-    from flash.cli.commands.ops.account import unavailable_without_a_freesolo_backend
-
-    api_url, api_key = load_credentials()
-    if not has_freesolo_backend(api_url):
-        if feature == "credits":
-            raise unavailable_without_a_freesolo_backend(
-                "credits",
-                because="credits are billed by the hosted Freesolo platform, not by the plane",
-                instead="a self-hosted plane has no credit balance",
-            )
-        raise unavailable_without_a_freesolo_backend(
-            "gym runs",
-            because="Agent Training runs on the hosted Freesolo platform, not on the plane",
-            instead=f"train directly with `{CLI_NAME} train configs/sft.toml`",
-        )
-    if not api_key:
-        raise ClientError(
-            f"not logged in. Run `{CLI_NAME} login` with your freesolo API key "
-            "(or set FREESOLO_API_KEY)"
-        )
-    return api_key
+def project_id_arg(value: str) -> str:
+    try:
+        return require_project_id(value)
+    except (TypeError, ValueError) as exc:
+        raise ClientError(f"--project must be a project UUID: {exc}") from exc
 
 
 def _read_prompt(args) -> str:
@@ -122,11 +97,10 @@ def _environment_variables(pairs: list[str] | None) -> dict[str, str]:
 
 def build_start_request(args) -> dict[str, Any]:
     """The backend's TrainingRunRequest body from `flash gym start` arguments."""
-    try:
-        project_id = require_project_id(args.project)
-    except (TypeError, ValueError) as exc:
-        raise ClientError(f"--project must be a project UUID: {exc}") from exc
-    request: dict[str, Any] = {"projectId": project_id, "prompt": _read_prompt(args)}
+    request: dict[str, Any] = {
+        "projectId": project_id_arg(args.project),
+        "prompt": _read_prompt(args),
+    }
     optional = {
         "name": getattr(args, "name", None),
         "environmentSlug": getattr(args, "env", None),
@@ -145,13 +119,11 @@ def build_start_request(args) -> dict[str, Any]:
 
 
 def _upload_files(project_id: str, files: list[str] | None, api_key: str) -> list[dict]:
-    """Upload every --file before the run is queued, so a bad file never leaves a paid run
-    without its data."""
-    files = files or []
-    if len(files) > MAX_UPLOAD_FILES:
-        raise ClientError(f"at most {MAX_UPLOAD_FILES} --file uploads per run")
+    """Upload every --file before the run is queued, after checking them all, so a bad file
+    neither leaves a paid run without its data nor strands the files uploaded before it."""
+    check_files(files)
     uploads = []
-    for file_path in files:
+    for file_path in files or []:
         if render.styled():
             print(render.note(f"uploading {file_path}"), file=sys.stderr)
         uploads.append(upload_gym_file(project_id, file_path, api_key))
@@ -162,10 +134,17 @@ def _price(job: dict[str, Any]) -> str | None:
     if job.get("freeRun"):
         return "free run"
     cents = job.get("priceCents")
-    return f"${int(cents) / 100:.2f}" if isinstance(cents, (int, float)) else None
+    return dollars(cents) if isinstance(cents, (int, float)) else None
 
 
-def _job_card(cmd: str, job: dict[str, Any], desc: str | None = None) -> str:
+def delivered_checkpoint(job: dict[str, Any]) -> str | None:
+    """The checkpoint a finished run delivered (its result's ``checkpoint_id``), if any."""
+    result = job.get("result")
+    checkpoint = result.get("checkpoint_id") if isinstance(result, dict) else None
+    return checkpoint if isinstance(checkpoint, str) and checkpoint else None
+
+
+def _job_card(cmd: str, job: dict[str, Any]) -> str:
     status = str(job.get("status") or "")
     result = job.get("result")
     pairs: list[tuple[str, str | None]] = [
@@ -184,17 +163,16 @@ def _job_card(cmd: str, job: dict[str, Any], desc: str | None = None) -> str:
         ("checkpoint", delivered_checkpoint(job)),
         ("summary", result.get("summary") if isinstance(result, dict) else None),
     ]
-    return f"{header(cmd, desc)}\n  {job.get('jobId')}\n{_format_key_value_pairs(pairs)}"
+    return f"{header(cmd)}\n  {job.get('jobId')}\n{_format_key_value_pairs(pairs)}"
 
 
-def _print_job(cmd: str, job: dict[str, Any], args, desc: str | None = None) -> None:
+def _print_job(cmd: str, job: dict[str, Any], args) -> None:
     if getattr(args, "json", False):
         print(json.dumps(job, indent=2))
     elif render.styled():
-        print(_job_card(cmd, job, desc))
-        hint = deploy_hint(job)
-        if hint:
-            print(render.arrow(hint))
+        print(_job_card(cmd, job))
+        if delivered_checkpoint(job):
+            print(render.arrow(f"serve it: {CLI_NAME} gym deploy {job.get('jobId')}"))
     else:
         # the delivered checkpoint last, empty until the run delivers one.
         print(
@@ -205,7 +183,7 @@ def _print_job(cmd: str, job: dict[str, Any], args, desc: str | None = None) -> 
 
 def cmd_gym_start(args) -> int:
     request = build_start_request(args)
-    api_key = _api_key()
+    api_key = gym_api_key()
     if getattr(args, "dry_run", False):
         return dry_run(request, getattr(args, "file", None), api_key, args)
     uploads = _upload_files(request["projectId"], getattr(args, "file", None), api_key)
@@ -213,6 +191,7 @@ def cmd_gym_start(args) -> int:
         request["datasetUploads"] = uploads
     job = start_gym_run(request, api_key)
     if getattr(args, "follow", False):
+        show: Callable[[dict[str, Any]], None]
         if getattr(args, "json", False):
             # JSON lines throughout: the queued job, then each full message object.
             print(json.dumps(job), flush=True)
@@ -221,7 +200,7 @@ def cmd_gym_start(args) -> int:
             # the id first, so a caller holding stdout still learns it, then the thread.
             print(job["jobId"], flush=True)
             show = _print_message
-        return _follow(job["jobId"], api_key, _read_messages, show, follow=True)
+        return _follow(job["jobId"], api_key, list_gym_messages, show, follow=True)
     if getattr(args, "json", False):
         print(json.dumps(job, indent=2))
     elif render.styled():
@@ -242,11 +221,8 @@ def _short(text: Any, width: int = 60) -> str:
 def cmd_gym_list(args) -> int:
     project = getattr(args, "project", None)
     if project:
-        try:
-            project = require_project_id(project)
-        except (TypeError, ValueError) as exc:
-            raise ClientError(f"--project must be a project UUID: {exc}") from exc
-    jobs = list_gym_runs(_api_key(), project_id=project, limit=args.limit)
+        project = project_id_arg(project)
+    jobs = list_gym_runs(gym_api_key(), project_id=project, limit=args.limit)
     if getattr(args, "json", False):
         print(json.dumps(jobs, indent=2))
         return 0
@@ -276,12 +252,12 @@ def cmd_gym_list(args) -> int:
 
 
 def cmd_gym_status(args) -> int:
-    _print_job("gym status", get_gym_run(args.job_id, _api_key()), args)
+    _print_job("gym status", get_gym_run(args.job_id, gym_api_key()), args)
     return 0
 
 
 def cmd_gym_stop(args) -> int:
-    job = stop_gym_run(args.job_id, _api_key())
+    job = stop_gym_run(args.job_id, gym_api_key())
     if render.styled() and not getattr(args, "json", False):
         print(render.ok(f"stop requested for gym run {job['jobId']}"))
     _print_job("gym stop", job, args)
@@ -290,7 +266,7 @@ def cmd_gym_stop(args) -> int:
 
 def cmd_gym_resume(args) -> int:
     message = (getattr(args, "message", None) or "").strip() or None
-    job = resume_gym_run(args.job_id, _api_key(), message=message)
+    job = resume_gym_run(args.job_id, gym_api_key(), message=message)
     if render.styled() and not getattr(args, "json", False):
         print(render.ok(f"gym run {job['jobId']} continues"))
     _print_job("gym resume", job, args)
@@ -301,7 +277,7 @@ def cmd_gym_message(args) -> int:
     content = " ".join(args.text).strip()
     if not content:
         raise ClientError("the message is empty")
-    message = message_gym_run(args.job_id, content, _api_key())
+    message = message_gym_run(args.job_id, content, gym_api_key())
     if getattr(args, "json", False):
         print(json.dumps(message, indent=2))
     elif render.styled():
@@ -323,15 +299,11 @@ def _print_message(message: dict[str, Any]) -> None:
     if render.styled():
         print(f"{render._dim(when)} {render._bold(author)}\n{content}\n")
     else:
-        print(json.dumps({"author": author, "createdAt": when, "content": content}))
+        print(json.dumps(message))
 
 
 def _print_json_line(row: dict[str, Any]) -> None:
     print(json.dumps(row))
-
-
-def _read_messages(job: dict[str, Any], api_key: str) -> list[dict[str, Any]]:
-    return list_gym_messages(job, api_key)
 
 
 def _print_activity(row: dict[str, Any]) -> None:
@@ -341,11 +313,26 @@ def _print_activity(row: dict[str, Any]) -> None:
 
 
 def _follow(job_id: str, api_key: str, read, show, *, follow: bool) -> int:
-    """Print each row ``read`` returns once; with ``follow``, keep polling until the run ends."""
+    """Print each row ``read`` returns once; with ``follow``, keep polling until the run ends.
+
+    A follow can last hours, so a transient read failure is retried (as `flash train`'s follow
+    does) instead of ending it: the run is unaffected and still billing.
+    """
     seen: set[str] = set()
+    retry = _FollowRetry(job_id)
     while True:
-        job = get_gym_run(job_id, api_key)
-        for row in read(job, api_key):
+        try:
+            job = get_gym_run(job_id, api_key)
+            rows = read(job, api_key)
+        except ClientError as exc:
+            if not follow:
+                raise
+            delay, reason = retry.note_failure(exc)
+            _warn_follow_retry(None, job_id, reason, retry)
+            time.sleep(delay)
+            continue
+        retry.reset()
+        for row in rows:
             key = str(row.get("id") or json.dumps(row, sort_keys=True))
             if key not in seen:
                 seen.add(key)
@@ -358,7 +345,7 @@ def _follow(job_id: str, api_key: str, read, show, *, follow: bool) -> int:
 
 def cmd_gym_messages(args) -> int:
     """The run's chat thread: the agent's replies and questions, and what was sent to it."""
-    api_key = _api_key()
+    api_key = gym_api_key()
     follow = bool(getattr(args, "follow", False))
     as_json = bool(getattr(args, "json", False))
     if as_json and not follow:
@@ -366,12 +353,12 @@ def cmd_gym_messages(args) -> int:
         return 0
     # --json --follow: each full message object as one JSON line, styled terminal or not.
     show = _print_json_line if as_json else _print_message
-    return _follow(args.job_id, api_key, _read_messages, show, follow=follow)
+    return _follow(args.job_id, api_key, list_gym_messages, show, follow=follow)
 
 
 def cmd_gym_logs(args) -> int:
     """The run's newest activity: what the agent ran, read and decided."""
-    api_key = _api_key()
+    api_key = gym_api_key()
     follow = bool(getattr(args, "follow", False))
 
     def read(job: dict[str, Any], key: str) -> list[dict[str, Any]]:
@@ -380,18 +367,14 @@ def cmd_gym_logs(args) -> int:
     if getattr(args, "json", False) and not follow:
         print(json.dumps(read(get_gym_run(args.job_id, api_key), api_key), indent=2))
         return 0
-    show = (lambda row: print(json.dumps(row))) if getattr(args, "json", False) else _print_activity
+    show = _print_json_line if getattr(args, "json", False) else _print_activity
     return _follow(args.job_id, api_key, read, show, follow=follow)
 
 
 def cmd_gym_secrets_set(args) -> int:
     """Store secrets on a project; every later gym run there gets them as env variables."""
-    try:
-        project_id = require_project_id(args.project)
-    except (TypeError, ValueError) as exc:
-        raise ClientError(f"--project must be a project UUID: {exc}") from exc
     secrets = _environment_variables(args.pairs)
-    saved = set_project_secrets(project_id, secrets, _api_key())
+    saved = set_project_secrets(project_id_arg(args.project), secrets, gym_api_key())
     if render.styled():
         print(render.ok(f"saved on the project: {', '.join(saved)}"))
     else:
