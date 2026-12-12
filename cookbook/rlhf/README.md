@@ -20,15 +20,27 @@ held-out pairwise accuracy before and after.
 
 **Stage 2: RL (`configs/rl.toml`, built-in GRPO).** Deploy the RM adapter, then GRPO the policy
 with `reward_model = "<rm-run>/final"`. The environment asks the deployed RM the same judge
-question through Flash serving (`serve.freesolo.co/v1`, model = the checkpoint id) with `logprob_token_ids = [Yes, No]` (`max_tokens = 1`, no
-sampling) and rewards `sigmoid(s)`, so training and serving compute the identical score. It
-also logs `metadata.correct`, a rule check of the gold answer, so RM gaming shows up as reward
+question through Flash serving (`serve.freesolo.co/v1`, model = the checkpoint id) with
+`logprob_token_ids = [Yes, No]` (`max_tokens = 1`, no sampling) and rewards `sigmoid(s)`, so
+training and serving compute the identical score. It also logs `metadata.correct`, a rule check of the gold answer, so RM gaming shows up as reward
 rising while `correct` does not.
 
 - `make_dataset.py` writes 192 training / 48 held-out pairs: the chosen reply answers in one
   correct, polite sentence; the rejected one is wrong, evasive or curt.
 - Without `reward_model` the environment falls back to a rule reward (correct and concise), so
   `flash env test` and a no-RM baseline run work.
+
+`reward_model` is any model id Flash serves: a deployed checkpoint (`<run>/final`) or a base
+model such as `Qwen/Qwen3.5-9B-Base`, which turns the same code into a zero-shot prompted judge
+(a useful baseline for how much the trained RM adds).
+
+**Known limitation (Flash 1.5.47/1.5.48).** Adapters from custom runs on
+`Qwen/Qwen3.5-0.8B-Base` currently fail `flash models deploy`: the deployment smoke gets a
+`400 Bad Request` from serving. Their `adapter_config.json` lists explicit target modules that
+include the Gated DeltaNet projections (`in_proj_a`, `in_proj_b`, `in_proj_qkv`, `in_proj_z`,
+`out_proj`), while a built-in SFT adapter of the same base (target `all-linear`) deploys fine.
+Until that is fixed, stage 2 was verified with `reward_model = "Qwen/Qwen3.5-9B-Base"` as a
+zero-shot judge through the identical serving path; stage 1 and stage 2 were each run live.
 
 Why two separate runs: one custom session trains a single LoRA adapter, so a policy and a reward
 model cannot share it; serving the RM as its own deployment keeps both exact.

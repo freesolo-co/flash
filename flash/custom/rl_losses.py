@@ -262,13 +262,18 @@ def _sigmoid(x):
     return 1.0 / (1.0 + math.exp(-x)) if x >= 0 else math.exp(x) / (1.0 + math.exp(x))
 
 
-def dpo_loss_fn(reference_logprobs, *, beta: float = 0.1) -> Callable:
+def dpo_loss_fn(reference_logprobs, *, beta: float = 0.1, sft_weight: float = 0.0) -> Callable:
     """DPO over (chosen, rejected) row pairs: rows 0/1 are pair 0, rows 2/3 pair 1, ...
 
     Each row is scored over its completion only (see :func:`completion_datum`), and
     ``reference_logprobs`` holds the frozen reference's logprobs for the same rows (a
     ``forward`` before training). L = -mean log sigmoid(beta * margin), margin =
     (chosen - ref_chosen) - (rejected - ref_rejected) of summed sequence logprobs.
+
+    ``sft_weight`` adds sft_weight * the chosen rows' mean per-token NLL (the "RPO" variant).
+    Plain DPO only widens the margin, so it can lower the chosen reply's likelihood too; tokens
+    chosen and rejected share (an end-of-turn after the answer, say) then lose probability and
+    generation drifts. The NLL term anchors the chosen replies.
     """
 
     def loss_fn(_data, logprobs):
@@ -285,7 +290,9 @@ def dpo_loss_fn(reference_logprobs, *, beta: float = 0.1) -> Callable:
             total -= _log_sigmoid(beta * margin) / pairs
             # d(-log sigmoid(b m))/dm = -b * sigmoid(-b m)
             slope = -beta * _sigmoid(-beta * margin) / pairs
-            grads.extend(([slope] * len(chosen), [-slope] * len(rejected)))
+            anchor = sft_weight / (pairs * len(chosen)) if chosen else 0.0
+            total -= anchor * sum(chosen)
+            grads.extend(([slope - anchor] * len(chosen), [-slope] * len(rejected)))
             margins += margin
             wins += margin > 0
         metrics = {"dpo_loss": total, "dpo_margin": margins / pairs, "dpo_accuracy": wins / pairs}

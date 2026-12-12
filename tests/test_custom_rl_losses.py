@@ -58,6 +58,7 @@ def _assert_gradient_matches(loss_fn, logprobs=LOGPROBS):
         lambda: dro_loss_fn([[0.2, -0.1, 1.0], [0.0, 3.0]], OLD, normalize="sum"),
         lambda: gspo_loss_fn(ADVANTAGES, OLD, clip_low=0.5, clip_high=0.5),
         lambda: dpo_loss_fn([[-0.4, -1.0, -0.2], [-1.9, -0.4]], beta=0.5),
+        lambda: dpo_loss_fn([[-0.4, -1.0, -0.2], [-1.9, -0.4]], beta=0.5, sft_weight=0.7),
     ],
 )
 def test_analytic_gradient_matches_finite_differences(factory) -> None:
@@ -128,6 +129,16 @@ def test_dpo_prefers_the_chosen_row() -> None:
     assert grads[0][0] < 0 < grads[1][0]
     with pytest.raises(ValueError, match="pairs"):
         dpo_loss_fn([[-1.0]])(None, [[-1.0]])
+
+
+def test_dpo_sft_weight_adds_the_chosen_mean_nll() -> None:
+    reference = [[-1.0, -1.0], [-1.0]]
+    rows = [[-0.5, -1.5], [-2.0]]
+    plain, _, plain_grads = dpo_loss_fn(reference)(None, rows)
+    anchored, _, grads = dpo_loss_fn(reference, sft_weight=2.0)(None, rows)
+    assert anchored == pytest.approx(plain + 2.0 * (0.5 + 1.5) / 2)
+    assert grads[0] == pytest.approx([g - 1.0 for g in plain_grads[0]])
+    assert grads[1] == plain_grads[1]
 
 
 def test_group_advantages_center_each_group_and_zero_ties() -> None:

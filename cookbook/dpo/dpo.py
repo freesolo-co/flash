@@ -14,6 +14,9 @@ import json
 from flash.custom.rl_losses import completion_datum, dpo_loss_fn
 
 BETA = 0.1
+# NLL on the chosen replies (RPO). Without it the run below drifted: chosen and rejected share
+# the end-of-turn token after a number, DPO pushed that token down, and replies stopped ending.
+SFT_WEIGHT = 1.0
 LEARNING_RATE = (
     2e-5  # DPO margins explode at LoRA SFT rates: 2e-4 hit margin 100+ and broke held-out replies
 )
@@ -81,7 +84,7 @@ async def main(client):
         batch = data[start : start + rows_per_step]
         ref = [[value] for value in reference[start : start + rows_per_step]]
         backward = await client.forward_backward_custom(
-            batch, dpo_loss_fn(ref, beta=BETA), gradients=True
+            batch, dpo_loss_fn(ref, beta=BETA, sft_weight=SFT_WEIGHT), gradients=True
         )
         update = await client.optim_step(
             learning_rate=LEARNING_RATE,

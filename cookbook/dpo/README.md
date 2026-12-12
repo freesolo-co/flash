@@ -19,8 +19,12 @@ human labels, a judge, or A/B logs.
 - `dpo.py` encodes each pair as two completion-only rows
   (`flash.custom.rl_losses.completion_datum`), takes the reference logprobs with one `forward`
   at step 0 (stored in `algorithm_state`, so a Spot resume keeps the same reference), then
-  trains `flash.custom.rl_losses.dpo_loss_fn` (beta 0.1, 8 pairs per step). It logs the DPO
-  loss, margin and pair accuracy per step, and greedy held-out accuracy before and after.
+  trains `flash.custom.rl_losses.dpo_loss_fn` (beta 0.1, lr 2e-5, 8 pairs per step, chosen-NLL
+  anchor `sft_weight = 1.0`). It logs the DPO loss, margin and pair accuracy per step, and greedy
+  held-out accuracy before and after with sample replies.
+- Why the anchor: without it the live run widened the margin by also lowering the chosen
+  replies, including the end-of-turn token both replies share, so replies stopped ending and
+  held-out accuracy fell 0.56 to 0.06. With it: 0.56 to 0.94.
 
 ## Online DPO
 
