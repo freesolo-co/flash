@@ -115,6 +115,14 @@ def test_every_org_binding_command_is_registered():
         "cmd_traces_export",
         "cmd_env_setup",
         "cmd_env_eval",
+        # start or change a billed gym run in the key's organization.
+        "cmd_gym_start",
+        "cmd_gym_stop",
+        "cmd_gym_resume",
+        "cmd_gym_message",
+        "cmd_gym_secrets_set",
+        # deploys the run's checkpoint in the key's organization.
+        "cmd_gym_deploy",
     }
 
 
