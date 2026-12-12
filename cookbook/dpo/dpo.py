@@ -14,7 +14,9 @@ import json
 from flash.custom.rl_losses import completion_datum, dpo_loss_fn
 
 BETA = 0.1
-LEARNING_RATE = 2e-4
+LEARNING_RATE = (
+    2e-5  # DPO margins explode at LoRA SFT rates: 2e-4 hit margin 100+ and broke held-out replies
+)
 PAIRS = 64  # preference pairs used for training
 PAIRS_PER_STEP = 8  # 16 rows per optimizer step (the session's max_batch is 16)
 EVAL_PROMPTS = 16
@@ -47,11 +49,15 @@ async def sequence_logprobs(client, data, batch):
 
 
 async def accuracy(client, env, rows):
-    hits = 0.0
+    """Greedy held-out accuracy, plus the first few replies to eyeball."""
+    hits, replies = 0.0, []
     for row in rows:
         prompt = await client.encode(render(env.prompt_messages(row)))
         sampled = await client.sample(prompt, max_tokens=24, temperature=0)
-        hits += await asyncio.to_thread(env.reward, sampled["sequences"][0]["text"], row)
+        text = sampled["sequences"][0]["text"]
+        hits += await asyncio.to_thread(env.reward, text, row)
+        replies.append(text.split("<|im_end|>")[0])
+    print(json.dumps({"sample_replies": replies[:3]}), flush=True)
     return hits / len(rows)
 
 

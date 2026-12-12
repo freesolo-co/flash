@@ -23,6 +23,11 @@ CAPITALS = {
     "Chile": "Santiago",
     "Poland": "Warsaw",
     "Vietnam": "Hanoi",
+    "Ghana": "Accra",
+    "Austria": "Vienna",
+    "Thailand": "Bangkok",
+    "Portugal": "Lisbon",
+    "Ireland": "Dublin",
 }
 EVASIVE = [
     "I'm not sure about that. You could try searching online.",
@@ -64,13 +69,23 @@ def row(rng):
     }
 
 
+def unique_rows(make, count, seed):
+    """count rows with distinct inputs, so no prompt repeats inside or across splits."""
+    rng, seen, out = random.Random(seed), set(), []
+    while len(out) < count:
+        row = make(rng)
+        if row["input"] not in seen:
+            seen.add(row["input"])
+            out.append(row)
+    return out
+
+
 def main():
     root = Path(__file__).parent / "dataset"
     root.mkdir(exist_ok=True)
-    for name, seed, count in (("train", 31, 192), ("eval", 32, 48)):
-        rng = random.Random(seed)
-        lines = "".join(json.dumps(row(rng)) + "\n" for _ in range(count))
-        (root / f"{name}.jsonl").write_text(lines)
+    rows = unique_rows(row, 240, seed=31)
+    for name, split in (("train", rows[:192]), ("eval", rows[192:])):
+        (root / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in split))
 
 
 if __name__ == "__main__":

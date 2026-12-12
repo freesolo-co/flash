@@ -48,21 +48,26 @@ def problem(rng):
     return text, answer
 
 
-def rows(seed, count):
-    rng = random.Random(seed)
-    out = []
-    for _ in range(count):
+def rows(seed, count, exclude=()):
+    """count problems with distinct texts, none of them in exclude (the other split)."""
+    rng, seen, out = random.Random(seed), set(exclude), []
+    while len(out) < count:
         text, answer = problem(rng)
-        out.append({"input": text, "output": f"Answer: {answer}", "metadata": {"answer": answer}})
+        if text not in seen:
+            seen.add(text)
+            out.append(
+                {"input": text, "output": f"Answer: {answer}", "metadata": {"answer": answer}}
+            )
     return out
 
 
 def main():
     root = Path(__file__).parent / "dataset"
     root.mkdir(exist_ok=True)
-    for name, seed, count in (("train", 11, 256), ("eval", 12, 64)):
-        lines = "".join(json.dumps(row) + "\n" for row in rows(seed, count))
-        (root / f"{name}.jsonl").write_text(lines)
+    train = rows(11, 256)
+    held_out = rows(12, 64, exclude={row["input"] for row in train})
+    for name, split in (("train", train), ("eval", held_out)):
+        (root / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in split))
 
 
 if __name__ == "__main__":

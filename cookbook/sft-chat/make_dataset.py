@@ -74,21 +74,28 @@ def to_json(rng):
 TASKS = (unit_conversion, sort_words, reverse_word, count_vowels, to_json)
 
 
-def rows(seed, count):
-    rng = random.Random(seed)
-    out = []
-    for index in range(count):
-        prompt, answer = TASKS[index % len(TASKS)](rng)
-        out.append({"input": prompt, "output": answer})
+def make_row(rng):
+    prompt, answer = rng.choice(TASKS)(rng)
+    return {"input": prompt, "output": answer}
+
+
+def unique_rows(make, count, seed):
+    """count rows with distinct inputs, so no prompt repeats inside or across splits."""
+    rng, seen, out = random.Random(seed), set(), []
+    while len(out) < count:
+        row = make(rng)
+        if row["input"] not in seen:
+            seen.add(row["input"])
+            out.append(row)
     return out
 
 
 def main():
     root = Path(__file__).parent / "dataset"
     root.mkdir(exist_ok=True)
-    for name, seed, count in (("train", 1, 200), ("eval", 2, 50)):
-        lines = "".join(json.dumps(row) + "\n" for row in rows(seed, count))
-        (root / f"{name}.jsonl").write_text(lines)
+    rows = unique_rows(make_row, 250, seed=1)
+    for name, split in (("train", rows[:200]), ("eval", rows[200:])):
+        (root / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in split))
 
 
 if __name__ == "__main__":

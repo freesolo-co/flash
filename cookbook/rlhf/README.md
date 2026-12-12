@@ -20,7 +20,7 @@ held-out pairwise accuracy before and after.
 
 **Stage 2: RL (`configs/rl.toml`, built-in GRPO).** Deploy the RM adapter, then GRPO the policy
 with `reward_model = "<rm-run>/final"`. The environment asks the deployed RM the same judge
-question through Flash serving with `logprob_token_ids = [Yes, No]` (`max_tokens = 1`, no
+question through Flash serving (`serve.freesolo.co/v1`, model = the checkpoint id) with `logprob_token_ids = [Yes, No]` (`max_tokens = 1`, no
 sampling) and rewards `sigmoid(s)`, so training and serving compute the identical score. It
 also logs `metadata.correct`, a rule check of the gold answer, so RM gaming shows up as reward
 rising while `correct` does not.

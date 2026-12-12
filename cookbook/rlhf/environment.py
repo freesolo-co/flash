@@ -10,8 +10,9 @@ that reward model, deployed with `flash models deploy <rm-run>/final`:
 
 The RM is asked JUDGE_TEMPLATE and its score is logprob("Yes") - logprob("No") for the first
 reply token, exactly the quantity train_rm.py trains; the reward is sigmoid(score) in [0, 1].
-The serving call requests just those two token ids (logprob_token_ids), so no sampling is
-involved. `metadata.correct` logs a rule-based check of the gold answer beside the learned
+The call goes to Flash serving's OpenAI-compatible endpoint (FLASH_SERVE_URL, default
+https://serve.freesolo.co/v1, model = the checkpoint id) and requests just those two token ids
+(logprob_token_ids), so no sampling is involved. `metadata.correct` logs a rule-based check of the gold answer beside the learned
 reward, the usual guard against the policy gaming the RM.
 """
 
@@ -50,11 +51,10 @@ def judge_messages(question, response):
     ]
 
 
-def rm_score(reward_model, question, response, api_url, api_key):
+def rm_score(reward_model, question, response, serve_url, api_key):
     """logprob(Yes) - logprob(No) from the deployed reward-model checkpoint."""
-    run_id = reward_model.split("/")[0]
     body = {
-        "checkpoint_id": reward_model,
+        "model": reward_model,  # a deployed checkpoint id is its OpenAI model name
         "messages": judge_messages(question, response),
         "temperature": 0.0,
         "max_tokens": 1,
@@ -63,13 +63,13 @@ def rm_score(reward_model, question, response, api_url, api_key):
         "logprob_token_ids": [YES_ID, NO_ID],
     }
     request = urllib.request.Request(
-        f"{api_url.rstrip('/')}/v1/runs/{run_id}/chat",
+        f"{serve_url.rstrip('/')}/chat/completions",
         json.dumps(body).encode(),
         {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=300) as response:
-        payload = json.load(response)
+    with urllib.request.urlopen(request, timeout=300) as reply:
+        payload = json.load(reply)
     first = payload["choices"][0]["logprobs"]["content"][0]
     # with logprob_token_ids, top_logprobs lists exactly those ids (plus the sampled token).
     values = {item["token"]: item["logprob"] for item in first["top_logprobs"]}
@@ -83,7 +83,7 @@ class RLHFEnv(EnvironmentSingleTurn):
     def __init__(self, split="train", reward_model=""):
         self.dataset = load_jsonl(DATASET_DIR / f"{split}.jsonl")
         self.reward_model = reward_model
-        self.api_url = os.environ.get("FLASH_API_URL", "https://flash.freesolo.co")
+        self.serve_url = os.environ.get("FLASH_SERVE_URL", "https://serve.freesolo.co/v1")
         self.api_key = os.environ.get("FLASH_API_KEY", "")
         if reward_model and not self.api_key:
             raise ValueError("reward_model needs FLASH_API_KEY: list it in [environment] secrets")
@@ -95,7 +95,9 @@ class RLHFEnv(EnvironmentSingleTurn):
         response = clean(response_text)
         correct = float(example.metadata["answer"].lower() in response.lower())
         if self.reward_model:
-            score = rm_score(self.reward_model, example.input, response, self.api_url, self.api_key)
+            score = rm_score(
+                self.reward_model, example.input, response, self.serve_url, self.api_key
+            )
             reward = 1.0 / (1.0 + math.exp(-score))
         else:
             # stand-in without an RM: correct and concise.

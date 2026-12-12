@@ -1,48 +1,48 @@
-{"input": "What is 38 + 29?", "output": "38 + 29 = 67.", "metadata": {"chosen": "38 + 29 = 67.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "67"}}
-{"input": "What is 15 + 23?", "output": "15 + 23 = 38.", "metadata": {"chosen": "15 + 23 = 38.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "38"}}
-{"input": "What is the capital of Peru?", "output": "The capital of Peru is Lima.", "metadata": {"chosen": "The capital of Peru is Lima.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "Lima"}}
-{"input": "What is the capital of Peru?", "output": "The capital of Peru is Lima.", "metadata": {"chosen": "The capital of Peru is Lima.", "rejected": "Figure it out yourself.", "answer": "Lima"}}
-{"input": "What is 53 + 26?", "output": "53 + 26 = 79.", "metadata": {"chosen": "53 + 26 = 79.", "rejected": "Figure it out yourself.", "answer": "79"}}
-{"input": "What is the capital of Peru?", "output": "The capital of Peru is Lima.", "metadata": {"chosen": "The capital of Peru is Lima.", "rejected": "The capital of Peru is Paris.", "answer": "Lima"}}
-{"input": "What is the capital of Poland?", "output": "The capital of Poland is Warsaw.", "metadata": {"chosen": "The capital of Poland is Warsaw.", "rejected": "The capital of Poland is Oslo.", "answer": "Warsaw"}}
-{"input": "What is 74 + 32?", "output": "74 + 32 = 106.", "metadata": {"chosen": "74 + 32 = 106.", "rejected": "Why would you even ask that?", "answer": "106"}}
-{"input": "What is the capital of Vietnam?", "output": "The capital of Vietnam is Hanoi.", "metadata": {"chosen": "The capital of Vietnam is Hanoi.", "rejected": "Why would you even ask that?", "answer": "Hanoi"}}
-{"input": "What is 53 + 21?", "output": "53 + 21 = 74.", "metadata": {"chosen": "53 + 21 = 74.", "rejected": "That depends on many factors, so I can't really say.", "answer": "74"}}
-{"input": "What is 19 + 72?", "output": "19 + 72 = 91.", "metadata": {"chosen": "19 + 72 = 91.", "rejected": "Why would you even ask that?", "answer": "91"}}
-{"input": "What is 22 + 18?", "output": "22 + 18 = 40.", "metadata": {"chosen": "22 + 18 = 40.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "40"}}
-{"input": "What is the capital of Egypt?", "output": "The capital of Egypt is Cairo.", "metadata": {"chosen": "The capital of Egypt is Cairo.", "rejected": "The capital of Egypt is Santiago.", "answer": "Cairo"}}
-{"input": "What is the capital of Peru?", "output": "The capital of Peru is Lima.", "metadata": {"chosen": "The capital of Peru is Lima.", "rejected": "That depends on many factors, so I can't really say.", "answer": "Lima"}}
-{"input": "What is the capital of Peru?", "output": "The capital of Peru is Lima.", "metadata": {"chosen": "The capital of Peru is Lima.", "rejected": "Figure it out yourself.", "answer": "Lima"}}
-{"input": "What is the capital of Poland?", "output": "The capital of Poland is Warsaw.", "metadata": {"chosen": "The capital of Poland is Warsaw.", "rejected": "The capital of Poland is Hanoi.", "answer": "Warsaw"}}
-{"input": "What is 85 + 58?", "output": "85 + 58 = 143.", "metadata": {"chosen": "85 + 58 = 143.", "rejected": "Figure it out yourself.", "answer": "143"}}
-{"input": "What is the capital of Kenya?", "output": "The capital of Kenya is Nairobi.", "metadata": {"chosen": "The capital of Kenya is Nairobi.", "rejected": "The capital of Kenya is Cairo.", "answer": "Nairobi"}}
-{"input": "What is 11 + 74?", "output": "11 + 74 = 85.", "metadata": {"chosen": "11 + 74 = 85.", "rejected": "11 + 74 = 74.", "answer": "85"}}
-{"input": "What is 32 + 51?", "output": "32 + 51 = 83.", "metadata": {"chosen": "32 + 51 = 83.", "rejected": "Why would you even ask that?", "answer": "83"}}
-{"input": "What is 51 + 66?", "output": "51 + 66 = 117.", "metadata": {"chosen": "51 + 66 = 117.", "rejected": "Why would you even ask that?", "answer": "117"}}
-{"input": "What is 75 + 37?", "output": "75 + 37 = 112.", "metadata": {"chosen": "75 + 37 = 112.", "rejected": "Why would you even ask that?", "answer": "112"}}
-{"input": "What is 57 + 59?", "output": "57 + 59 = 116.", "metadata": {"chosen": "57 + 59 = 116.", "rejected": "Figure it out yourself.", "answer": "116"}}
-{"input": "What is the capital of Egypt?", "output": "The capital of Egypt is Cairo.", "metadata": {"chosen": "The capital of Egypt is Cairo.", "rejected": "The capital of Egypt is Paris.", "answer": "Cairo"}}
-{"input": "What is the capital of France?", "output": "The capital of France is Paris.", "metadata": {"chosen": "The capital of France is Paris.", "rejected": "Why would you even ask that?", "answer": "Paris"}}
-{"input": "What is 62 + 51?", "output": "62 + 51 = 113.", "metadata": {"chosen": "62 + 51 = 113.", "rejected": "Figure it out yourself.", "answer": "113"}}
-{"input": "What is 67 + 18?", "output": "67 + 18 = 85.", "metadata": {"chosen": "67 + 18 = 85.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "85"}}
-{"input": "What is 43 + 13?", "output": "43 + 13 = 56.", "metadata": {"chosen": "43 + 13 = 56.", "rejected": "43 + 13 = 58.", "answer": "56"}}
-{"input": "What is 26 + 75?", "output": "26 + 75 = 101.", "metadata": {"chosen": "26 + 75 = 101.", "rejected": "Why would you even ask that?", "answer": "101"}}
-{"input": "What is the capital of Chile?", "output": "The capital of Chile is Santiago.", "metadata": {"chosen": "The capital of Chile is Santiago.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "Santiago"}}
-{"input": "What is the capital of Chile?", "output": "The capital of Chile is Santiago.", "metadata": {"chosen": "The capital of Chile is Santiago.", "rejected": "The capital of Chile is Tokyo.", "answer": "Santiago"}}
-{"input": "What is the capital of Canada?", "output": "The capital of Canada is Ottawa.", "metadata": {"chosen": "The capital of Canada is Ottawa.", "rejected": "Why would you even ask that?", "answer": "Ottawa"}}
-{"input": "What is the capital of Poland?", "output": "The capital of Poland is Warsaw.", "metadata": {"chosen": "The capital of Poland is Warsaw.", "rejected": "The capital of Poland is Oslo.", "answer": "Warsaw"}}
-{"input": "What is the capital of Vietnam?", "output": "The capital of Vietnam is Hanoi.", "metadata": {"chosen": "The capital of Vietnam is Hanoi.", "rejected": "The capital of Vietnam is Oslo.", "answer": "Hanoi"}}
-{"input": "What is the capital of Canada?", "output": "The capital of Canada is Ottawa.", "metadata": {"chosen": "The capital of Canada is Ottawa.", "rejected": "The capital of Canada is Nairobi.", "answer": "Ottawa"}}
-{"input": "What is the capital of France?", "output": "The capital of France is Paris.", "metadata": {"chosen": "The capital of France is Paris.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "Paris"}}
-{"input": "What is the capital of Poland?", "output": "The capital of Poland is Warsaw.", "metadata": {"chosen": "The capital of Poland is Warsaw.", "rejected": "The capital of Poland is Nairobi.", "answer": "Warsaw"}}
-{"input": "What is the capital of France?", "output": "The capital of France is Paris.", "metadata": {"chosen": "The capital of France is Paris.", "rejected": "The capital of France is Oslo.", "answer": "Paris"}}
-{"input": "What is 39 + 15?", "output": "39 + 15 = 54.", "metadata": {"chosen": "39 + 15 = 54.", "rejected": "39 + 15 = 53.", "answer": "54"}}
-{"input": "What is the capital of Japan?", "output": "The capital of Japan is Tokyo.", "metadata": {"chosen": "The capital of Japan is Tokyo.", "rejected": "Figure it out yourself.", "answer": "Tokyo"}}
-{"input": "What is 79 + 26?", "output": "79 + 26 = 105.", "metadata": {"chosen": "79 + 26 = 105.", "rejected": "That depends on many factors, so I can't really say.", "answer": "105"}}
-{"input": "What is 49 + 48?", "output": "49 + 48 = 97.", "metadata": {"chosen": "49 + 48 = 97.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "97"}}
-{"input": "What is the capital of Egypt?", "output": "The capital of Egypt is Cairo.", "metadata": {"chosen": "The capital of Egypt is Cairo.", "rejected": "The capital of Egypt is Nairobi.", "answer": "Cairo"}}
-{"input": "What is 42 + 21?", "output": "42 + 21 = 63.", "metadata": {"chosen": "42 + 21 = 63.", "rejected": "Figure it out yourself.", "answer": "63"}}
-{"input": "What is 27 + 49?", "output": "27 + 49 = 76.", "metadata": {"chosen": "27 + 49 = 76.", "rejected": "That depends on many factors, so I can't really say.", "answer": "76"}}
-{"input": "What is 83 + 13?", "output": "83 + 13 = 96.", "metadata": {"chosen": "83 + 13 = 96.", "rejected": "Why would you even ask that?", "answer": "96"}}
-{"input": "What is the capital of Japan?", "output": "The capital of Japan is Tokyo.", "metadata": {"chosen": "The capital of Japan is Tokyo.", "rejected": "Why would you even ask that?", "answer": "Tokyo"}}
-{"input": "What is the capital of Kenya?", "output": "The capital of Kenya is Nairobi.", "metadata": {"chosen": "The capital of Kenya is Nairobi.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "Nairobi"}}
+{"input": "What is 97 + 12?", "output": "97 + 12 = 109.", "metadata": {"chosen": "97 + 12 = 109.", "rejected": "That depends on many factors, so I can't really say.", "answer": "109"}}
+{"input": "What is 12 + 87?", "output": "12 + 87 = 99.", "metadata": {"chosen": "12 + 87 = 99.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "99"}}
+{"input": "What is 75 + 75?", "output": "75 + 75 = 150.", "metadata": {"chosen": "75 + 75 = 150.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "150"}}
+{"input": "What is 43 + 82?", "output": "43 + 82 = 125.", "metadata": {"chosen": "43 + 82 = 125.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "125"}}
+{"input": "What is 31 + 26?", "output": "31 + 26 = 57.", "metadata": {"chosen": "31 + 26 = 57.", "rejected": "31 + 26 = 56.", "answer": "57"}}
+{"input": "What is 79 + 61?", "output": "79 + 61 = 140.", "metadata": {"chosen": "79 + 61 = 140.", "rejected": "79 + 61 = 138.", "answer": "140"}}
+{"input": "What is 86 + 75?", "output": "86 + 75 = 161.", "metadata": {"chosen": "86 + 75 = 161.", "rejected": "86 + 75 = 163.", "answer": "161"}}
+{"input": "What is 11 + 35?", "output": "11 + 35 = 46.", "metadata": {"chosen": "11 + 35 = 46.", "rejected": "Figure it out yourself.", "answer": "46"}}
+{"input": "What is 46 + 69?", "output": "46 + 69 = 115.", "metadata": {"chosen": "46 + 69 = 115.", "rejected": "46 + 69 = 125.", "answer": "115"}}
+{"input": "What is 26 + 68?", "output": "26 + 68 = 94.", "metadata": {"chosen": "26 + 68 = 94.", "rejected": "That depends on many factors, so I can't really say.", "answer": "94"}}
+{"input": "What is 35 + 69?", "output": "35 + 69 = 104.", "metadata": {"chosen": "35 + 69 = 104.", "rejected": "35 + 69 = 106.", "answer": "104"}}
+{"input": "What is 13 + 95?", "output": "13 + 95 = 108.", "metadata": {"chosen": "13 + 95 = 108.", "rejected": "That depends on many factors, so I can't really say.", "answer": "108"}}
+{"input": "What is 91 + 47?", "output": "91 + 47 = 138.", "metadata": {"chosen": "91 + 47 = 138.", "rejected": "91 + 47 = 136.", "answer": "138"}}
+{"input": "What is 51 + 58?", "output": "51 + 58 = 109.", "metadata": {"chosen": "51 + 58 = 109.", "rejected": "Why would you even ask that?", "answer": "109"}}
+{"input": "What is 95 + 33?", "output": "95 + 33 = 128.", "metadata": {"chosen": "95 + 33 = 128.", "rejected": "That depends on many factors, so I can't really say.", "answer": "128"}}
+{"input": "What is 94 + 87?", "output": "94 + 87 = 181.", "metadata": {"chosen": "94 + 87 = 181.", "rejected": "That depends on many factors, so I can't really say.", "answer": "181"}}
+{"input": "What is 80 + 43?", "output": "80 + 43 = 123.", "metadata": {"chosen": "80 + 43 = 123.", "rejected": "80 + 43 = 124.", "answer": "123"}}
+{"input": "What is 76 + 66?", "output": "76 + 66 = 142.", "metadata": {"chosen": "76 + 66 = 142.", "rejected": "76 + 66 = 152.", "answer": "142"}}
+{"input": "What is 69 + 73?", "output": "69 + 73 = 142.", "metadata": {"chosen": "69 + 73 = 142.", "rejected": "69 + 73 = 131.", "answer": "142"}}
+{"input": "What is 82 + 76?", "output": "82 + 76 = 158.", "metadata": {"chosen": "82 + 76 = 158.", "rejected": "82 + 76 = 168.", "answer": "158"}}
+{"input": "What is 41 + 71?", "output": "41 + 71 = 112.", "metadata": {"chosen": "41 + 71 = 112.", "rejected": "Figure it out yourself.", "answer": "112"}}
+{"input": "What is 84 + 43?", "output": "84 + 43 = 127.", "metadata": {"chosen": "84 + 43 = 127.", "rejected": "84 + 43 = 129.", "answer": "127"}}
+{"input": "What is 96 + 51?", "output": "96 + 51 = 147.", "metadata": {"chosen": "96 + 51 = 147.", "rejected": "96 + 51 = 148.", "answer": "147"}}
+{"input": "What is 67 + 22?", "output": "67 + 22 = 89.", "metadata": {"chosen": "67 + 22 = 89.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "89"}}
+{"input": "What is 71 + 42?", "output": "71 + 42 = 113.", "metadata": {"chosen": "71 + 42 = 113.", "rejected": "71 + 42 = 115.", "answer": "113"}}
+{"input": "What is 72 + 57?", "output": "72 + 57 = 129.", "metadata": {"chosen": "72 + 57 = 129.", "rejected": "72 + 57 = 139.", "answer": "129"}}
+{"input": "What is 83 + 86?", "output": "83 + 86 = 169.", "metadata": {"chosen": "83 + 86 = 169.", "rejected": "Figure it out yourself.", "answer": "169"}}
+{"input": "What is 20 + 88?", "output": "20 + 88 = 108.", "metadata": {"chosen": "20 + 88 = 108.", "rejected": "20 + 88 = 110.", "answer": "108"}}
+{"input": "What is 26 + 27?", "output": "26 + 27 = 53.", "metadata": {"chosen": "26 + 27 = 53.", "rejected": "26 + 27 = 42.", "answer": "53"}}
+{"input": "What is 97 + 67?", "output": "97 + 67 = 164.", "metadata": {"chosen": "97 + 67 = 164.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "164"}}
+{"input": "What is 32 + 73?", "output": "32 + 73 = 105.", "metadata": {"chosen": "32 + 73 = 105.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "105"}}
+{"input": "What is 53 + 16?", "output": "53 + 16 = 69.", "metadata": {"chosen": "53 + 16 = 69.", "rejected": "53 + 16 = 71.", "answer": "69"}}
+{"input": "What is 67 + 48?", "output": "67 + 48 = 115.", "metadata": {"chosen": "67 + 48 = 115.", "rejected": "67 + 48 = 104.", "answer": "115"}}
+{"input": "What is 42 + 67?", "output": "42 + 67 = 109.", "metadata": {"chosen": "42 + 67 = 109.", "rejected": "Why would you even ask that?", "answer": "109"}}
+{"input": "What is 43 + 83?", "output": "43 + 83 = 126.", "metadata": {"chosen": "43 + 83 = 126.", "rejected": "43 + 83 = 115.", "answer": "126"}}
+{"input": "What is 67 + 40?", "output": "67 + 40 = 107.", "metadata": {"chosen": "67 + 40 = 107.", "rejected": "67 + 40 = 105.", "answer": "107"}}
+{"input": "What is 18 + 49?", "output": "18 + 49 = 67.", "metadata": {"chosen": "18 + 49 = 67.", "rejected": "18 + 49 = 65.", "answer": "67"}}
+{"input": "What is 76 + 73?", "output": "76 + 73 = 149.", "metadata": {"chosen": "76 + 73 = 149.", "rejected": "Why would you even ask that?", "answer": "149"}}
+{"input": "What is 35 + 24?", "output": "35 + 24 = 59.", "metadata": {"chosen": "35 + 24 = 59.", "rejected": "35 + 24 = 61.", "answer": "59"}}
+{"input": "What is 42 + 29?", "output": "42 + 29 = 71.", "metadata": {"chosen": "42 + 29 = 71.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "71"}}
+{"input": "What is 62 + 62?", "output": "62 + 62 = 124.", "metadata": {"chosen": "62 + 62 = 124.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "124"}}
+{"input": "What is 89 + 27?", "output": "89 + 27 = 116.", "metadata": {"chosen": "89 + 27 = 116.", "rejected": "That depends on many factors, so I can't really say.", "answer": "116"}}
+{"input": "What is 17 + 79?", "output": "17 + 79 = 96.", "metadata": {"chosen": "17 + 79 = 96.", "rejected": "17 + 79 = 97.", "answer": "96"}}
+{"input": "What is 32 + 24?", "output": "32 + 24 = 56.", "metadata": {"chosen": "32 + 24 = 56.", "rejected": "Figure it out yourself.", "answer": "56"}}
+{"input": "What is 33 + 70?", "output": "33 + 70 = 103.", "metadata": {"chosen": "33 + 70 = 103.", "rejected": "33 + 70 = 101.", "answer": "103"}}
+{"input": "What is 65 + 51?", "output": "65 + 51 = 116.", "metadata": {"chosen": "65 + 51 = 116.", "rejected": "65 + 51 = 114.", "answer": "116"}}
+{"input": "What is 28 + 79?", "output": "28 + 79 = 107.", "metadata": {"chosen": "28 + 79 = 107.", "rejected": "28 + 79 = 96.", "answer": "107"}}
+{"input": "What is 78 + 50?", "output": "78 + 50 = 128.", "metadata": {"chosen": "78 + 50 = 128.", "rejected": "78 + 50 = 138.", "answer": "128"}}
