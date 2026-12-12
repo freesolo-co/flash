@@ -286,3 +286,31 @@ def test_env_extra_declares_the_sdk_and_the_base_install_stays_empty():
     assert any(
         dep.startswith("freesolo>=") for dep in project["project"]["optional-dependencies"]["env"]
     )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "HEARTBEAT upload failed for rl_step",
+        "HEARTBEAT upload-lock busy >30s; skipping commit for rl_step",
+    ],
+)
+def test_heartbeat_upload_diagnostics_are_kept(line):
+    assert not is_noise(line)
+
+
+def test_tagged_heartbeat_json_is_noise():
+    assert is_noise('HEARTBEAT [superseded attempt=0; current attempt=1] {"stage":"rl_step"}')
+
+
+@pytest.mark.parametrize("extra", [[], ["--cost"]])
+def test_json_without_background_or_dry_run_is_refused_before_submitting(
+    monkeypatch, tmp_path, capsys, extra
+):
+    client = _Client()
+    calls = []
+    monkeypatch.setattr(client, "create_run", lambda *a, **k: calls.append(a) or dict(STATUS))
+    _use(monkeypatch, client)
+    assert cli.main(["train", _config(tmp_path), "--json", *extra]) == 2
+    assert calls == []
+    assert "--json applies only with --background or --dry-run" in capsys.readouterr().err

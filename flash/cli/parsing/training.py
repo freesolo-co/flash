@@ -41,7 +41,8 @@ def _add_train_commands(sub: argparse._SubParsersAction) -> None:
     train.add_argument(
         "--json",
         action="store_true",
-        help="print the server's submission/dry-run response as JSON (for scripts)",
+        help="with --background or --dry-run: print the server's submission/dry-run response "
+        "as JSON (for scripts)",
     )
     train.set_defaults(func=cmd_train)
 

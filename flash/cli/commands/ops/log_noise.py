@@ -41,8 +41,9 @@ _NOISE_PATTERNS = (
     r"^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ I \d+ \d+\] \(",
     # Ray python components (dashboard modules, agents) at INFO/DEBUG level
     r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+\s+(INFO|DEBUG) \S+:\d+ -- ",
-    # the worker's raw heartbeat JSON; `worker: stage=... step=...` lines carry its content
-    r"^HEARTBEAT ",
+    # the worker's raw heartbeat JSON snapshot (optionally provenance-tagged); `worker: stage=...
+    # step=...` lines carry its content. `HEARTBEAT upload failed ...` diagnostics stay.
+    r"^HEARTBEAT (\[[^\]]*\] )?\{",
 )
 NOISE = re.compile("|".join(_NOISE_PATTERNS))
 

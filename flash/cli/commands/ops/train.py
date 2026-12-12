@@ -473,6 +473,16 @@ def _print_background_summary(status: dict) -> None:
 
 
 def cmd_train(args) -> int:
+    if getattr(args, "json", False) and (
+        getattr(args, "cost", False) or not (args.background or args.dry_run)
+    ):
+        # a foreground submit streams logs, and --cost prints a quote: neither has one JSON
+        # response to print, so refuse before anything is submitted or billed.
+        print(
+            "error: --json applies only with --background or --dry-run",
+            file=sys.stderr,
+        )
+        return 2
     if getattr(args, "cost", False):
         return _cmd_train_cost(args)
     spec, authored_train_keys = spec_and_train_keys_from_file(
