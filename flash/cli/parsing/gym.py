@@ -17,7 +17,7 @@ from flash.cli.commands.ops.gym import (
     cmd_gym_status,
     cmd_gym_stop,
 )
-from flash.cli.commands.ops.gym_billing import cmd_gym_credits, cmd_gym_deploy
+from flash.cli.commands.ops.gym_billing import cmd_credits, cmd_gym_deploy
 from flash.cli.parsing.models import DEPLOYMENT_TIMEOUT_SECONDS, _wait_seconds
 
 
@@ -30,7 +30,7 @@ def _job_id(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_gym_commands(sub: argparse._SubParsersAction) -> None:
-    """`gym start/list/status/stop/resume/message/messages/logs/credits/deploy/secrets`."""
+    """`gym start/list/status/stop/resume/message/messages/logs/deploy/secrets`."""
     gym = sub.add_parser(
         "gym",
         help="start and manage gym runs (Agent Training jobs)",
@@ -192,15 +192,7 @@ def _add_start(gym_sub: argparse._SubParsersAction) -> None:
 
 
 def _add_billing(gym_sub: argparse._SubParsersAction) -> None:
-    """`gym credits` before a run, and `gym deploy` after it."""
-    credits_parser = gym_sub.add_parser(
-        "credits", help="show your credits, the free run, and what a gym run costs per model"
-    )
-    credits_parser.add_argument(
-        "--json", action="store_true", help="print the full response as JSON"
-    )
-    credits_parser.set_defaults(func=cmd_gym_credits)
-
+    """`gym deploy`: serve the checkpoint a run delivered."""
     deploy = gym_sub.add_parser(
         "deploy",
         help="deploy the checkpoint a gym run delivered",
@@ -224,3 +216,21 @@ def _add_billing(gym_sub: argparse._SubParsersAction) -> None:
         help=f"block until the deployment is ready or failed (default {DEPLOYMENT_TIMEOUT_SECONDS}s)",
     )
     deploy.set_defaults(func=cmd_gym_deploy)
+
+
+def _add_credits_command(sub: argparse._SubParsersAction) -> None:
+    """`flash credits`: the organization's one prepaid balance."""
+    credits_parser = sub.add_parser(
+        "credits",
+        help="show your organization's credits, the free gym run, and gym run prices",
+        description=(
+            "the organization's prepaid credit balance, which gym runs, training runs and "
+            "serving all draw from, with its card and auto-topup; plus whether your free gym "
+            f"run is available and what a gym run costs per base model. To price one run, use "
+            f"`{CLI_NAME} gym start ... --dry-run`"
+        ),
+    )
+    credits_parser.add_argument(
+        "--json", action="store_true", help="print the full response as JSON"
+    )
+    credits_parser.set_defaults(func=cmd_credits)

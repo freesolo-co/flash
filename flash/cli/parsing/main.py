@@ -50,6 +50,7 @@ _HELP_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
         [
             ("login", "log in with your freesolo API key"),
             ("whoami", "show the identity behind your stored key"),
+            ("credits", "show your credits, the free gym run, and gym run prices"),
             ("projects create", "create a Freesolo project"),
             ("projects list", "list Freesolo projects and UUIDs"),
             ("version", "print the flash version"),
@@ -98,7 +99,6 @@ _HELP_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("gym message", "steer a running gym run"),
             ("gym messages", "read a gym run's chat: agent replies and questions"),
             ("gym logs", "print a gym run's activity log"),
-            ("gym credits", "show credits, the free run, and gym run prices"),
             ("gym deploy", "deploy the checkpoint a gym run delivered"),
             ("gym secrets set", "store secrets for every gym run in a project"),
         ],
@@ -218,6 +218,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add_custom_commands(sub)
     training._add_runs_commands(sub)
     gym._add_gym_commands(sub)
+    gym._add_credits_command(sub)
     models._add_deployment_commands(models_sub)
     _add_serve_commands(sub)
     # the control plane is operator-only and run as a separate one-off service via the

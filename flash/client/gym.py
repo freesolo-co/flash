@@ -22,7 +22,7 @@ from typing import Any
 
 from flash.client.freesolo_api import _freesolo_request
 from flash.client.http import (
-    FREESOLO_TRAINING_CREDITS_PATH,
+    FREESOLO_CREDITS_PATH,
     FREESOLO_TRAINING_JOBS_PATH,
     FREESOLO_TRAINING_SECRETS_PATH,
     FREESOLO_TRAINING_UPLOAD_URL_PATH,
@@ -117,7 +117,7 @@ def quote_gym_run(
 
 def gym_credits(api_key: str, base_url: str | None = None) -> dict[str, Any]:
     """The org's credits, whether the next gym run is the free one, and each model's price."""
-    payload = _request("GET", FREESOLO_TRAINING_CREDITS_PATH, api_key, base_url)
+    payload = _request("GET", FREESOLO_CREDITS_PATH, api_key, base_url)
     if not isinstance(payload, dict) or not isinstance(payload.get("balanceCents"), int):
         raise ClientError("freesolo returned an invalid credits response")
     return payload

@@ -688,9 +688,9 @@ CREDITS = {
 
 def test_credits_prints_balance_free_run_and_prices(backend, capsys) -> None:
     seen, replies = backend
-    replies[("GET", "/api/training/credits")] = CREDITS
+    replies[("GET", "/api/billing/credits")] = CREDITS
 
-    assert _run(["gym", "credits"]) == 0
+    assert _run(["credits"]) == 0
 
     assert seen[0]["auth"] == "Bearer fslo-key"
     assert capsys.readouterr().out == (
@@ -701,9 +701,9 @@ def test_credits_prints_balance_free_run_and_prices(backend, capsys) -> None:
 
 def test_credits_json(backend, capsys) -> None:
     _, replies = backend
-    replies[("GET", "/api/training/credits")] = CREDITS
+    replies[("GET", "/api/billing/credits")] = CREDITS
 
-    assert _run(["gym", "credits", "--json"]) == 0
+    assert _run(["credits", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == CREDITS
 
 
@@ -783,3 +783,12 @@ def test_deploy_before_a_checkpoint_reads_the_backends_refusal(backend, monkeypa
 
     assert _run(["gym", "deploy", JOB]) == 1
     assert capsys.readouterr().err == "error: This job has not delivered a checkpoint yet.\n"
+
+
+def test_credits_refuses_on_a_self_hosted_plane(monkeypatch, capsys) -> None:
+    monkeypatch.delenv("FREESOLO_BASE_URL", raising=False)
+    monkeypatch.setattr(gym_commands, "load_credentials", lambda: ("http://plane:8080", "op"))
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: pytest.fail("hosted call"))
+
+    assert _run(["credits"]) == 1
+    assert "credits" in capsys.readouterr().err

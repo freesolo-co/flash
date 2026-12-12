@@ -1,8 +1,8 @@
-"""`flash gym credits`, `gym start --dry-run`, and `gym deploy`: what a run costs before it is
+"""`flash credits`, `gym start --dry-run`, and `gym deploy`: what a run costs before it is
 started, and serving the checkpoint it delivered after.
 
 A gym run is billed when the worker claims it, a few seconds after `gym start`, so an agent
-checks the price and its credits first: `gym credits` reads them, and `gym start --dry-run`
+checks the price and its credits first: `flash credits` reads them, and `gym start --dry-run`
 runs every check `gym start` would (project, environment, model, prompt, files) and prices the
 run without queueing it, charging, uploading, or taking the account's free run.
 """
@@ -97,11 +97,12 @@ def dry_run(request: dict[str, Any], files: list[str] | None, api_key: str, args
     return 0 if affordable else 1
 
 
-def cmd_gym_credits(args) -> int:
-    """The org's credits, the free run, and what a gym run on each base model costs."""
+def cmd_credits(args) -> int:
+    """`flash credits`: the org's one prepaid balance (gym runs, training and serving all draw
+    from it), the free gym run, and what a gym run on each base model costs."""
     from flash.cli.commands.ops.gym import _api_key
 
-    org_credits = gym_credits(_api_key())
+    org_credits = gym_credits(_api_key("credits"))
     prices = org_credits.get("jobPriceCents") or {}
     if getattr(args, "json", False):
         print(json.dumps(org_credits, indent=2))
@@ -115,7 +116,7 @@ def cmd_gym_credits(args) -> int:
         for model, cents in prices.items():
             print(f"price_cents\t{model}\t{int(cents)}")
         return 0
-    print(header("gym credits", "what gym runs cost this organization"))
+    print(header("credits", "your organization's prepaid balance"))
     pairs: list[tuple[str, str | None]] = [
         ("credits", _funding(org_credits)),
         (

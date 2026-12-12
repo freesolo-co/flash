@@ -58,12 +58,19 @@ GYM_BASE_MODELS = (
 )
 
 
-def _api_key() -> str:
-    """The stored key, refusing on a self-hosted plane: gym runs live only on hosted Freesolo."""
+def _api_key(feature: str = "gym runs") -> str:
+    """The stored key, refusing on a self-hosted plane: gym runs and credits live only on
+    hosted Freesolo."""
     from flash.cli.commands.ops.account import unavailable_without_a_freesolo_backend
 
     api_url, api_key = load_credentials()
     if not has_freesolo_backend(api_url):
+        if feature == "credits":
+            raise unavailable_without_a_freesolo_backend(
+                "credits",
+                because="credits are billed by the hosted Freesolo platform, not by the plane",
+                instead="a self-hosted plane has no credit balance",
+            )
         raise unavailable_without_a_freesolo_backend(
             "gym runs",
             because="Agent Training runs on the hosted Freesolo platform, not on the plane",
