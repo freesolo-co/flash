@@ -325,20 +325,57 @@ def _redacted_args(raw_args: list[str]) -> list[str]:
     """
     redacted: list[str] = []
     drop_value = False
-    for arg in raw_args:
+    assignment_next = False
+    # `gym secrets set KEY=VALUE...` takes its secrets as positionals: every later KEY=VALUE.
+    secrets_from = _secrets_set_start(raw_args)
+    for index, arg in enumerate(raw_args):
         if drop_value:
             redacted.append("<redacted>")
             drop_value = False
+            continue
+        if assignment_next:
+            # `--env-var KEY=VALUE`: keep the name, drop the value; a bare KEY carries none.
+            redacted.append(_redacted_assignment(arg))
+            assignment_next = False
             continue
         if _is_credential_flag(arg):
             redacted.append(arg)
             drop_value = True
             continue
-        flag, sep, _ = arg.partition("=")
+        if arg in _ASSIGNMENT_FLAGS:
+            redacted.append(arg)
+            assignment_next = True
+            continue
+        flag, sep, value = arg.partition("=")
         # `--api-key=secret` is one argv entry, so the split form has to be handled separately or
         # the value rides along inside it.
-        redacted.append(f"{flag}=<redacted>" if sep and _is_credential_flag(flag) else arg)
+        if sep and _is_credential_flag(flag):
+            redacted.append(f"{flag}=<redacted>")
+        elif sep and flag in _ASSIGNMENT_FLAGS:
+            redacted.append(f"{flag}={_redacted_assignment(value)}")
+        elif secrets_from is not None and index >= secrets_from and not arg.startswith("-"):
+            redacted.append(_redacted_assignment(arg))
+        else:
+            redacted.append(arg)
     return redacted
+
+
+# flags whose value is a KEY=VALUE secret assignment (`gym start --env-var`).
+_ASSIGNMENT_FLAGS = frozenset({"--env-var"})
+
+
+def _redacted_assignment(arg: str) -> str:
+    key, sep, _ = arg.partition("=")
+    return f"{key}=<redacted>" if sep else arg
+
+
+def _secrets_set_start(raw_args: list[str]) -> int | None:
+    """The argv index after `gym secrets set`, where its KEY=VALUE positionals begin."""
+    words = [(i, a) for i, a in enumerate(raw_args) if not a.startswith("-")]
+    for (i, a), (_, b), (_, c) in zip(words, words[1:], words[2:], strict=False):
+        if (a, b, c) == ("gym", "secrets", "set"):
+            return raw_args.index("set", i) + 1
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:

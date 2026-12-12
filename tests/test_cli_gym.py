@@ -792,3 +792,60 @@ def test_credits_refuses_on_a_self_hosted_plane(monkeypatch, capsys) -> None:
 
     assert _run(["credits"]) == 1
     assert "credits" in capsys.readouterr().err
+
+
+def test_messages_follow_json_prints_full_objects_even_styled(backend, monkeypatch, capsys):
+    _, replies = backend
+    monkeypatch.setenv("FLASH_STYLE", "1")
+    monkeypatch.setattr(gym_commands, "FOLLOW_INTERVAL_SECONDS", 0)
+    message = {"id": "m1", "author": "agent", "createdAt": "t", "content": "hi"}
+    replies[("GET", f"/api/training/jobs/{JOB}")] = {"ok": True, "job": _job(status="succeeded")}
+    replies[("GET", f"/api/training/jobs/{JOB}/messages")] = {"ok": True, "messages": [message]}
+
+    assert _run(["gym", "messages", JOB, "-f", "--json"]) == 0
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [message]
+
+
+def test_deploy_json_stays_valid_json_on_a_styled_terminal(backend, monkeypatch, capsys):
+    _, replies = backend
+    monkeypatch.setenv("FLASH_STYLE", "1")
+    body = {"jobId": JOB, "checkpointId": CHECKPOINT, "deployment": {"state": "deploying"}}
+    replies[("POST", f"/api/training/jobs/{JOB}/deploy")] = body
+
+    assert _run(["gym", "deploy", JOB, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == body
+
+
+def test_deploy_wait_never_outlasts_its_budget(backend, monkeypatch, capsys):
+    from flash.cli.commands.ops import gym_billing
+
+    _, replies = backend
+    clock = {"now": 0.0}
+    sleeps: list[float] = []
+    reads: list[float] = []
+    monkeypatch.setattr(gym_billing.time, "monotonic", lambda: clock["now"])
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock["now"] += seconds
+
+    monkeypatch.setattr(gym_billing.time, "sleep", sleep)
+
+    def deployment(job_id, api_key, base_url=None, *, timeout):
+        reads.append(timeout)
+        clock["now"] += 0.5
+        return {"checkpointId": CHECKPOINT, "deployment": {"state": "deploying"}}
+
+    monkeypatch.setattr(gym_billing, "gym_deployment", deployment)
+    replies[("POST", f"/api/training/jobs/{JOB}/deploy")] = {
+        "jobId": JOB,
+        "checkpointId": CHECKPOINT,
+        "deployment": {"state": "deploying"},
+    }
+
+    assert _run(["gym", "deploy", JOB, "--wait", "7"]) == 1
+    # sleeps 5, reads with the 2 s left (taking 0.5), sleeps the last 1.5, then stops.
+    assert sleeps == [5.0, 1.5]
+    assert reads == [2.0]
+    assert clock["now"] == 7.0
+    assert "not ready yet" in capsys.readouterr().err

@@ -145,13 +145,23 @@ _SETTLED_STATES = frozenset({"ready", "failed", "dry_run", "undeployed"})
 DEPLOY_POLL_SECONDS = 5.0
 
 
+# a poll needs a positive http timeout, even with almost no budget left.
+_MIN_POLL_TIMEOUT_SECONDS = 1.0
+
+
 def _await_deployment(job_id: str, api_key: str, result: dict[str, Any], timeout: float):
+    """Poll until the deployment settles or ``timeout`` runs out; every sleep and every read
+    stays inside the budget, so `--wait 1` cannot turn into a minute."""
     deadline = time.monotonic() + timeout
     while str(result["deployment"].get("state") or "") not in _SETTLED_STATES:
-        if time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             break
-        time.sleep(DEPLOY_POLL_SECONDS)
-        result = gym_deployment(job_id, api_key)
+        time.sleep(min(DEPLOY_POLL_SECONDS, remaining))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        result = gym_deployment(job_id, api_key, timeout=max(remaining, _MIN_POLL_TIMEOUT_SECONDS))
     return result
 
 
@@ -195,7 +205,7 @@ def cmd_gym_deploy(args) -> int:
     if wait is not None and not args.dry_run and state != "ready":
         print(f"error: {result['checkpointId']} is not ready yet (state: {state})", file=sys.stderr)
         return 1
-    if not args.dry_run and render.styled():
+    if not args.dry_run and render.styled() and not getattr(args, "json", False):
         print(render.arrow("serving is billed per token; call it with the model id above"))
     return 0
 

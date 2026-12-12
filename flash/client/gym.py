@@ -136,9 +136,12 @@ def deploy_gym_run(
     return _deployment_from(payload)
 
 
-def gym_deployment(job_id: str, api_key: str, base_url: str | None = None) -> dict[str, Any]:
+def gym_deployment(
+    job_id: str, api_key: str, base_url: str | None = None, *, timeout: float = 60.0
+) -> dict[str, Any]:
     """The deployment state of the checkpoint a gym run delivered."""
-    return _deployment_from(_request("GET", _job_path(job_id, "/deploy"), api_key, base_url))
+    path = _job_path(job_id, "/deploy")
+    return _deployment_from(_request("GET", path, api_key, base_url, timeout=timeout))
 
 
 def _deployment_from(payload: Any) -> dict[str, Any]:

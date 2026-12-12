@@ -350,10 +350,13 @@ def cmd_gym_messages(args) -> int:
     """The run's chat thread: the agent's replies and questions, and what was sent to it."""
     api_key = _api_key()
     follow = bool(getattr(args, "follow", False))
-    if getattr(args, "json", False) and not follow:
+    as_json = bool(getattr(args, "json", False))
+    if as_json and not follow:
         print(json.dumps(list_gym_messages(get_gym_run(args.job_id, api_key), api_key), indent=2))
         return 0
-    return _follow(args.job_id, api_key, _read_messages, _print_message, follow=follow)
+    # --json --follow: each full message object as one JSON line, styled terminal or not.
+    show = (lambda row: print(json.dumps(row))) if as_json else _print_message
+    return _follow(args.job_id, api_key, _read_messages, show, follow=follow)
 
 
 def cmd_gym_logs(args) -> int:
