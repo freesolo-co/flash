@@ -18,6 +18,7 @@ from flash.cli.commands.ops.deploy import cmd_deploy, cmd_export, cmd_undeploy
 from flash.cli.commands.ops.gym import (
     cmd_gym_message,
     cmd_gym_resume,
+    cmd_gym_secrets_set,
     cmd_gym_start,
     cmd_gym_stop,
 )
@@ -94,6 +95,9 @@ _HELP_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("gym stop", "stop a queued or running gym run"),
             ("gym resume", "continue a stopped or failed gym run"),
             ("gym message", "steer a running gym run"),
+            ("gym messages", "read a gym run's chat: agent replies and questions"),
+            ("gym logs", "print a gym run's activity log"),
+            ("gym secrets set", "store secrets for every gym run in a project"),
         ],
     ),
     (
@@ -266,6 +270,7 @@ _ORG_BINDING_COMMANDS = frozenset(
         cmd_gym_stop,
         cmd_gym_resume,
         cmd_gym_message,
+        cmd_gym_secrets_set,
     }
 )
 

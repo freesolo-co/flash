@@ -7,8 +7,11 @@ import argparse
 from flash._internal.channel import CLI_NAME
 from flash.cli.commands.ops.gym import (
     cmd_gym_list,
+    cmd_gym_logs,
     cmd_gym_message,
+    cmd_gym_messages,
     cmd_gym_resume,
+    cmd_gym_secrets_set,
     cmd_gym_start,
     cmd_gym_status,
     cmd_gym_stop,
@@ -24,7 +27,7 @@ def _job_id(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_gym_commands(sub: argparse._SubParsersAction) -> None:
-    """`gym start/list/status/stop/resume/message`."""
+    """`gym start/list/status/stop/resume/message/messages/logs/secrets`."""
     gym = sub.add_parser(
         "gym",
         help="start and manage gym runs (Agent Training jobs)",
@@ -79,8 +82,9 @@ def _add_gym_commands(sub: argparse._SubParsersAction) -> None:
         action="append",
         metavar="KEY[=VALUE]",
         help=(
-            "an environment variable for the agent; repeatable. A bare KEY copies it from this "
-            "shell, which keeps secrets out of process listings"
+            "an environment variable for this run only, e.g. an API key the task's judge or "
+            "simulated user needs; repeatable. A bare KEY copies it from this shell, which keeps "
+            "secrets out of process listings. Project secrets (`gym secrets set`) apply to every run"
         ),
     )
     _json_flag(start)
@@ -113,3 +117,40 @@ def _add_gym_commands(sub: argparse._SubParsersAction) -> None:
     message.add_argument("text", nargs="+", help="the message for the agent")
     _json_flag(message)
     message.set_defaults(func=cmd_gym_message)
+
+    messages = gym_sub.add_parser(
+        "messages",
+        help="read a gym run's chat: the agent's replies and questions",
+        description=(
+            "the run's chat thread, oldest first. The agent answers every message here and asks "
+            f"here when it needs a decision (answer with `{CLI_NAME} gym message`). Piped, each "
+            "message is one JSON line"
+        ),
+    )
+    _job_id(messages)
+    messages.add_argument(
+        "-f", "--follow", action="store_true", help="keep printing new messages until the run ends"
+    )
+    _json_flag(messages)
+    messages.set_defaults(func=cmd_gym_messages)
+
+    logs = gym_sub.add_parser("logs", help="print a gym run's activity log")
+    _job_id(logs)
+    logs.add_argument("--limit", type=int, default=200, help="newest rows to show (max 200)")
+    _json_flag(logs)
+    logs.set_defaults(func=cmd_gym_logs)
+
+    secrets = gym_sub.add_parser("secrets", help="manage an Agent Training project's secrets")
+    secrets_sub = secrets.add_subparsers(dest="gym_secrets_cmd", required=True)
+    secrets_set = secrets_sub.add_parser(
+        "set",
+        help="store secrets every later gym run in the project gets as environment variables",
+    )
+    secrets_set.add_argument("--project", required=True, help="Agent Training project UUID")
+    secrets_set.add_argument(
+        "pairs",
+        nargs="+",
+        metavar="KEY[=VALUE]",
+        help="a bare KEY copies the value from this shell, keeping it out of process listings",
+    )
+    secrets_set.set_defaults(func=cmd_gym_secrets_set)

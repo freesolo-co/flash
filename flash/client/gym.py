@@ -17,7 +17,12 @@ import uuid
 from typing import Any
 
 from flash.client.freesolo_api import _freesolo_request
-from flash.client.http import FREESOLO_TRAINING_JOBS_PATH, ApiError, ClientError
+from flash.client.http import (
+    FREESOLO_TRAINING_JOBS_PATH,
+    FREESOLO_TRAINING_SECRETS_PATH,
+    ApiError,
+    ClientError,
+)
 
 
 def _job_path(job_id: str, suffix: str = "") -> str:
@@ -138,3 +143,64 @@ def message_gym_run(
     if not isinstance(message, dict):
         raise ClientError("freesolo returned an invalid response to messaging a gym run")
     return message
+
+
+def list_gym_messages(
+    job: dict[str, Any], api_key: str, base_url: str | None = None
+) -> list[dict[str, Any]]:
+    """The run's chat thread, oldest first: the user's messages and the agent's replies.
+
+    The agent answers every message here (`bench-flash reply`), and asks the user here when it
+    needs something only they can decide, such as a budget for LLMs paid with their keys.
+    """
+    query = urllib.parse.urlencode(_job_scope(job))
+    payload = _freesolo_request(
+        "GET", f"{_job_path(job['jobId'], '/messages')}?{query}", api_key, base_url
+    )
+    messages = payload.get("messages") if isinstance(payload, dict) else None
+    if not isinstance(messages, list) or any(not isinstance(m, dict) for m in messages):
+        raise ClientError("freesolo returned an invalid gym run thread")
+    return messages
+
+
+def gym_activity(
+    job: dict[str, Any], api_key: str, limit: int = 200, base_url: str | None = None
+) -> list[dict[str, Any]]:
+    """The run's newest activity log rows (what the agent did), oldest first."""
+    scope = _job_scope(job)
+    query = urllib.parse.urlencode(
+        {
+            "projectId": scope["projectId"],
+            "trainingTaskId": scope["trainingTaskId"],
+            "limit": "1",
+            "activityLimit": str(int(limit)),
+        }
+    )
+    payload = _freesolo_request(
+        "GET", f"{_job_path(job['jobId'], '/page')}?{query}", api_key, base_url
+    )
+    activity = payload.get("activity") if isinstance(payload, dict) else None
+    if activity is None:
+        raise ClientError("freesolo could not read this gym run's activity; try again shortly")
+    if not isinstance(activity, list):
+        raise ClientError("freesolo returned an invalid gym run activity log")
+    # the route returns newest first (the page's first screen); a log reads oldest first.
+    return list(reversed(activity))
+
+
+def set_project_secrets(
+    project_id: str, secrets: dict[str, str], api_key: str, base_url: str | None = None
+) -> list[str]:
+    """Store secrets on an Agent Training project: every later run there gets them as
+    environment variables. Returns the names saved (values are never sent back)."""
+    payload = _freesolo_request(
+        "POST",
+        FREESOLO_TRAINING_SECRETS_PATH,
+        api_key,
+        base_url,
+        body={"projectId": project_id, "secrets": secrets},
+    )
+    saved = payload.get("saved") if isinstance(payload, dict) else None
+    if not isinstance(saved, list):
+        raise ClientError("freesolo returned an invalid response to saving secrets")
+    return [str(name) for name in saved]

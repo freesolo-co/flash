@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -24,9 +25,12 @@ from flash.client import ClientError
 from flash.client.config import load_credentials
 from flash.client.gym import (
     get_gym_run,
+    gym_activity,
+    list_gym_messages,
     list_gym_runs,
     message_gym_run,
     resume_gym_run,
+    set_project_secrets,
     start_gym_run,
     stop_gym_run,
 )
@@ -246,4 +250,70 @@ def cmd_gym_message(args) -> int:
         print(render.ok("message sent; the agent reads it within seconds"))
     else:
         print(message.get("id") or "sent")
+    return 0
+
+
+# statuses a run can still change from; anything else is final for `messages --follow`.
+_LIVE_STATUSES = frozenset({"queued", "running"})
+FOLLOW_INTERVAL_SECONDS = 5.0
+
+
+def _print_message(message: dict[str, Any]) -> None:
+    author = str(message.get("author") or "user")
+    when = str(message.get("createdAt") or "")
+    content = str(message.get("content") or "")
+    if render.styled():
+        print(f"{render._dim(when)} {render._bold(author)}\n{content}\n")
+    else:
+        print(json.dumps({"author": author, "createdAt": when, "content": content}))
+
+
+def cmd_gym_messages(args) -> int:
+    """The run's chat thread: the agent's replies and questions, and what was sent to it."""
+    api_key = _api_key()
+    job = get_gym_run(args.job_id, api_key)
+    messages = list_gym_messages(job, api_key)
+    if getattr(args, "json", False) and not getattr(args, "follow", False):
+        print(json.dumps(messages, indent=2))
+        return 0
+    seen: set[str] = set()
+    while True:
+        for message in messages:
+            if str(message.get("id")) not in seen:
+                seen.add(str(message.get("id")))
+                _print_message(message)
+        sys.stdout.flush()
+        if not getattr(args, "follow", False) or job.get("status") not in _LIVE_STATUSES:
+            return 0
+        time.sleep(FOLLOW_INTERVAL_SECONDS)
+        job = get_gym_run(args.job_id, api_key)
+        messages = list_gym_messages(job, api_key)
+
+
+def cmd_gym_logs(args) -> int:
+    """The run's newest activity: what the agent ran, read and decided."""
+    api_key = _api_key()
+    rows = gym_activity(get_gym_run(args.job_id, api_key), api_key, limit=args.limit)
+    if getattr(args, "json", False):
+        print(json.dumps(rows, indent=2))
+        return 0
+    for row in rows:
+        when = str(row.get("created_at") or "")
+        prefix = render._dim(when) if render.styled() else when
+        print(f"{prefix} {row.get('content') or ''}")
+    return 0
+
+
+def cmd_gym_secrets_set(args) -> int:
+    """Store secrets on a project; every later gym run there gets them as env variables."""
+    try:
+        project_id = require_project_id(args.project)
+    except (TypeError, ValueError) as exc:
+        raise ClientError(f"--project must be a project UUID: {exc}") from exc
+    secrets = _environment_variables(args.pairs)
+    saved = set_project_secrets(project_id, secrets, _api_key())
+    if render.styled():
+        print(render.ok(f"saved on the project: {', '.join(saved)}"))
+    else:
+        print("\n".join(saved))
     return 0

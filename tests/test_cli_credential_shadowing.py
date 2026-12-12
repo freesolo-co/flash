@@ -120,6 +120,7 @@ def test_every_org_binding_command_is_registered():
         "cmd_gym_stop",
         "cmd_gym_resume",
         "cmd_gym_message",
+        "cmd_gym_secrets_set",
     }
 
 

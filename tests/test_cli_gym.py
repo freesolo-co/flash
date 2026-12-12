@@ -349,3 +349,88 @@ def test_status_falls_back_to_the_run_list_on_an_older_backend(monkeypatch, caps
     assert _run(["gym", "status", JOB, "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "running"
     assert seen == [f"/api/training/jobs/{JOB}", "/api/training/jobs?limit=200"]
+
+
+def test_messages_reads_the_thread_in_the_runs_own_project(backend, capsys) -> None:
+    seen, replies = backend
+    replies[("GET", f"/api/training/jobs/{JOB}")] = {"ok": True, "job": _job(status="running")}
+    replies[("GET", f"/api/training/jobs/{JOB}/messages")] = {
+        "ok": True,
+        "messages": [
+            {"id": "m-1", "author": "agent", "content": "Budget for the judge?", "createdAt": "t1"},
+            {"id": "m-2", "author": "user", "content": "$20", "createdAt": "t2"},
+        ],
+    }
+
+    assert _run(["gym", "messages", JOB]) == 0
+
+    assert seen[1]["path"] == (
+        f"/api/training/jobs/{JOB}/messages?projectId={PROJECT}&trainingTaskId={TASK}"
+    )
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [(m["author"], m["content"]) for m in lines] == [
+        ("agent", "Budget for the judge?"),
+        ("user", "$20"),
+    ]
+
+
+def test_messages_follow_prints_new_messages_until_the_run_ends(
+    backend, monkeypatch, capsys
+) -> None:
+    del backend  # credentials only: this test answers every request itself.
+    monkeypatch.setattr(gym_commands, "FOLLOW_INTERVAL_SECONDS", 0)
+    statuses = iter(["running", "succeeded"])
+    threads = iter(
+        [
+            [{"id": "m-1", "content": "a"}],
+            [{"id": "m-1", "content": "a"}, {"id": "m-2", "content": "b"}],
+        ]
+    )
+
+    def urlopen(req, timeout=None):
+        path = req.full_url.removeprefix(BASE).split("?", 1)[0]
+        if path.endswith("/messages"):
+            return _Response({"ok": True, "messages": next(threads)})
+        return _Response({"ok": True, "job": _job(status=next(statuses))})
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+
+    assert _run(["gym", "messages", JOB, "--follow"]) == 0
+    printed = [json.loads(line)["content"] for line in capsys.readouterr().out.splitlines()]
+    # each message once, and the follow ends with the run.
+    assert printed == ["a", "b"]
+
+
+def test_logs_prints_the_activity_oldest_first(backend, capsys) -> None:
+    seen, replies = backend
+    replies[("GET", f"/api/training/jobs/{JOB}")] = {"ok": True, "job": _job()}
+    replies[("GET", f"/api/training/jobs/{JOB}/page")] = {
+        "ok": True,
+        "job": _job(),
+        "activity": [
+            {"created_at": "t2", "content": "second"},
+            {"created_at": "t1", "content": "first"},
+        ],
+    }
+
+    assert _run(["gym", "logs", JOB, "--limit", "2"]) == 0
+
+    assert seen[1]["path"] == (
+        f"/api/training/jobs/{JOB}/page?projectId={PROJECT}&trainingTaskId={TASK}"
+        "&limit=1&activityLimit=2"
+    )
+    assert capsys.readouterr().out == "t1 first\nt2 second\n"
+
+
+def test_secrets_set_stores_project_secrets_from_the_shell(backend, monkeypatch, capsys) -> None:
+    seen, replies = backend
+    replies[("POST", "/api/training/secrets")] = {"ok": True, "saved": ["JUDGE_KEY", "MODE"]}
+    monkeypatch.setenv("JUDGE_KEY", "sk-judge")
+
+    assert _run(["gym", "secrets", "set", "--project", PROJECT, "JUDGE_KEY", "MODE=fast"]) == 0
+
+    assert seen[0]["body"] == {
+        "projectId": PROJECT,
+        "secrets": {"JUDGE_KEY": "sk-judge", "MODE": "fast"},
+    }
+    assert capsys.readouterr().out == "JUDGE_KEY\nMODE\n"
