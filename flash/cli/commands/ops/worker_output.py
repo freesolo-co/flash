@@ -14,11 +14,13 @@ explains why a retry exists at all.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from flash.cli.ui import heartbeat as heartbeat_ui
 from flash.cli.ui import render
 from flash.client import ClientError
+from flash.runner.lifecycle.state import TERMINAL_STATES
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -31,6 +33,26 @@ if TYPE_CHECKING:
 # live worker (an explicitly null ``remote``). distinct from ``None``, which means UNKNOWN.
 _NO_LIVE_WORKER = "no-live-worker"
 
+# run states after which no further attempt will start (the CLI's done set: `runs.py` follows to it).
+_ENDED_STATES = TERMINAL_STATES | {"deployed"}
+
+
+@dataclass(frozen=True)
+class EndedRun:
+    """The run is over: its last attempt is FINAL, not superseded.
+
+    A finished run also has an explicitly null ``remote`` (its worker is torn down), which used to
+    read as the mid-retry teardown window, so a one-attempt run's own heartbeats were printed as
+    ``[superseded attempt=unknown; worker torn down]`` -- superseded by nothing. Only attempts the
+    run moved PAST are superseded; ``final_attempt`` is the last one (``None`` when unknown).
+    """
+
+    state: str
+    final_attempt: int | None
+
+
+CurrentAttempt = int | str | EndedRun | None
+
 
 def _artifact_attempt(name: str) -> int | None:
     """Return the bounded attempt encoded by a worker artifact name."""
@@ -40,9 +62,11 @@ def _artifact_attempt(name: str) -> int | None:
     return _attempt_int(int(match.group(1))) if match else None
 
 
-def _worker_section_name(name: str, current_attempt: int | str | None) -> str:
+def _worker_section_name(name: str, current_attempt: CurrentAttempt) -> str:
     """Label an attempt-scoped artifact and identify superseded output."""
     attempt = _artifact_attempt(name)
+    if isinstance(current_attempt, EndedRun):
+        return _ended_section_name(name, attempt, current_attempt)
     if attempt is None:
         return name
     if current_attempt == _NO_LIVE_WORKER:
@@ -54,10 +78,45 @@ def _worker_section_name(name: str, current_attempt: int | str | None) -> str:
     return f"{name} (attempt={attempt}, current attempt)"
 
 
+def _ended_section_name(name: str, attempt: int | None, ended: EndedRun) -> str:
+    final = ended.final_attempt
+    if attempt is None:
+        return name
+    if final is not None and attempt != final:
+        return f"{name} (attempt={attempt}, previous attempt; run {ended.state} on attempt={final})"
+    return f"{name} (attempt={attempt}, final attempt; run {ended.state})"
+
+
+def _resolve_ended(sections: Mapping[str, str], ended: EndedRun) -> EndedRun:
+    """The run's final attempt: the later of the last heartbeat's attempt and the highest attempt
+    an uploaded artifact names. A replacement attempt can end before its first heartbeat is
+    persisted, leaving the heartbeat on the previous attempt (see ``costs._attempt_meters``); its
+    artifacts still name the newer attempt, so they win."""
+    named = [a for a in (_artifact_attempt(name) for name in sections) if a is not None]
+    if ended.final_attempt is not None:
+        named.append(ended.final_attempt)
+    return EndedRun(ended.state, max(named)) if named else ended
+
+
+def _ended_supersedes(attempt: int | None, ended: EndedRun) -> bool:
+    """Whether a finished run's artifact belongs to an attempt the run moved past.
+
+    The canonical ``console_<phase>.txt`` names no attempt. In a run that never retried (final
+    attempt 0 or unknown) there is nothing it could predate, so it is the run's own output; after
+    a retry it may be an older attempt's (see ``_mark_superseded_heartbeats``) and stays tagged.
+    """
+    final = ended.final_attempt
+    if attempt is None:
+        return bool(final)
+    return final is not None and attempt != final
+
+
 _HEARTBEAT_LINE_RE = re.compile(r"(?m)^(HEARTBEAT )(?!\[superseded)")
 
 
-def _mark_superseded_heartbeats(text: str, attempt: int | None, current_attempt: int | str) -> str:
+def _mark_superseded_heartbeats(
+    text: str, attempt: int | None, current_attempt: CurrentAttempt
+) -> str:
     """Tag every HEARTBEAT line in a dead attempt's console dump.
 
     The section heading already says which attempt produced this text, but a heading is only read
@@ -79,11 +138,12 @@ def _mark_superseded_heartbeats(text: str, attempt: int | None, current_attempt:
     teardown, so on a retry whose terminal upload never ran it belongs to an OLDER attempt, and
     naming a number the filename does not carry would be a second wrong answer rather than a fix.
     """
-    current = (
-        "worker torn down"
-        if current_attempt == _NO_LIVE_WORKER
-        else f"current attempt={current_attempt}"
-    )
+    if isinstance(current_attempt, EndedRun):
+        current = f"run {current_attempt.state} on attempt={current_attempt.final_attempt}"
+    elif current_attempt == _NO_LIVE_WORKER:
+        current = "worker torn down"
+    else:
+        current = f"current attempt={current_attempt}"
     which = "unknown" if attempt is None else attempt
     return _HEARTBEAT_LINE_RE.sub(f"\\1[superseded attempt={which}; {current}] ", text)
 
@@ -93,8 +153,9 @@ def _worker_sections(client: ApiClient, run_id: str) -> dict[str, str]:
     return {name: text for name, text in (client.get_worker_output(run_id) or {}).items() if text}
 
 
-def live_attempt_of(run: Mapping[str, object]) -> int | str | None:
-    """The live attempt, ``_NO_LIVE_WORKER`` during teardown, or ``None`` when unknown.
+def live_attempt_of(run: Mapping[str, object]) -> CurrentAttempt:
+    """The live attempt, ``_NO_LIVE_WORKER`` during teardown, an ``EndedRun`` once the run is over,
+    or ``None`` when unknown.
 
     ``live_attempt`` answers ``None`` for two opposite situations: an explicitly null ``remote``,
     which is PROOF the attached heartbeat belongs to a worker that is already gone, and a run whose
@@ -109,11 +170,18 @@ def live_attempt_of(run: Mapping[str, object]) -> int | str | None:
     """
     attempt = heartbeat_ui.live_attempt(run)
     if attempt is None and run.get("remote", False) is None:
+        state = str(run.get("state") or "")
+        if state in _ENDED_STATES:
+            from flash.providers._lifecycle.instances.poll import _attempt_int
+
+            heartbeat = run.get("last_heartbeat")
+            final = _attempt_int(heartbeat.get("attempt")) if isinstance(heartbeat, dict) else None
+            return EndedRun(state, final)
         return _NO_LIVE_WORKER
     return attempt
 
 
-def _snapshot_live_attempt(client: ApiClient, run_id: str) -> int | str | None:
+def _snapshot_live_attempt(client: ApiClient, run_id: str) -> CurrentAttempt:
     """``live_attempt_of`` for the non-follow path, which has to fetch the status itself.
 
     A lookup failure stays ``None``: not knowing the live attempt must not make this claim there
@@ -130,13 +198,15 @@ def _print_worker_output(
     sections: Mapping[str, str],
     *,
     printed_any: bool = False,
-    current_attempt: int | str | None = None,
+    current_attempt: CurrentAttempt = None,
     noise: LogNoiseFilter | None = None,
 ) -> bool:
     """Print worker artifacts under headings naming the attempt that produced them.
 
     ``noise`` drops known Ray/runtime noise lines (``log_noise``); None prints them verbatim.
     """
+    if isinstance(current_attempt, EndedRun):
+        current_attempt = _resolve_ended(sections, current_attempt)
     for name, text in sections.items():
         # label provenance from the filename rather than letting the final section, which is merely
         # the last one appended, read as the live attempt's output.
@@ -149,10 +219,15 @@ def _print_worker_output(
         # too. it is fetched alongside the scoped snapshot and appended last, so it is what a pipe
         # sees -- and being written at teardown it can belong to an older attempt on a retry.
         # unknown provenance is not evidence of liveness, so it does not earn an untagged pass.
+        # once the run has ENDED, only attempts it moved past are superseded: the final attempt's
+        # heartbeats are the run's own last words, not a dead retry's (see `EndedRun`).
         attempt = _artifact_attempt(name)
-        supersedes = current_attempt is not None and (
-            current_attempt == _NO_LIVE_WORKER or attempt != current_attempt
-        )
+        if isinstance(current_attempt, EndedRun):
+            supersedes = _ended_supersedes(attempt, current_attempt)
+        else:
+            supersedes = current_attempt is not None and (
+                current_attempt == _NO_LIVE_WORKER or attempt != current_attempt
+            )
         if supersedes:
             text = _mark_superseded_heartbeats(text, attempt, current_attempt)
         if noise is not None:

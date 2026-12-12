@@ -119,6 +119,7 @@ def prepare_job(
         from flash.providers.core.registry import (
             PROVIDER_NAMES,
             available_providers,
+            provider_not_configured,
             validated_provider_preferences,
         )
 
@@ -131,7 +132,7 @@ def prepare_job(
             if provider not in PROVIDER_NAMES:
                 raise ValueError(f"unknown gpu.provider {spec.gpu.provider!r}")
             if provider not in configured:
-                raise ValueError(f"requested gpu.provider {provider!r} is not configured")
+                raise ValueError(provider_not_configured(provider))
             for gpu_type in spec.gpu.acceptable_types:
                 if provider not in providers_for(gpu_type):
                     raise ValueError(

@@ -17,6 +17,7 @@ from collections.abc import Callable
 
 from flash.providers._lifecycle.instances.poll import (
     SETUP_HEARTBEAT_STAGES,
+    STEP_GATED_STAGES,
     heartbeat_progress_ts,
     is_training_heartbeat,
 )
@@ -44,7 +45,16 @@ _MODEL_LOAD_STAGES = frozenset(
 
 
 def heartbeat_startup_stage(stage: object) -> str | None:
-    """The startup stage a setup heartbeat proves, or None when it proves no particular one."""
+    """The startup stage a setup heartbeat proves, or None when it proves no particular one.
+
+    A step-gated stage before its first completed step (``rl_step`` step 0: the first rollout is
+    under way) is not training yet, but it proves the worker is past image pull and model load.
+    Mapping it to nothing left the narrator on ``starting_worker`` whenever the poll missed the
+    brief setup heartbeats, so it kept printing "still ... pulling the worker image" while the
+    worker was already running its first step.
+    """
+    if stage in STEP_GATED_STAGES:
+        return "initializing_training"
     if not isinstance(stage, str) or stage not in SETUP_HEARTBEAT_STAGES:
         return None
     if stage in _MODEL_LOAD_STAGES or stage in _WORKER_STARTED_STAGES:

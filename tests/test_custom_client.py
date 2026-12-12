@@ -107,8 +107,29 @@ def test_scaffold_is_editable_and_never_overwrites(tmp_path):
         isinstance(node, ast.AsyncFunctionDef) and node.name == "main"
         for node in ast.parse(destination.read_text()).body
     )
-    with pytest.raises(FileExistsError):
+    with pytest.raises(ValueError, match="already exists; refusing to overwrite"):
         args.func(args)
+
+
+def test_init_over_existing_files_is_a_clean_error_unless_forced(tmp_path, monkeypatch, capsys):
+    """A second `custom init` exits 1 naming the file, not a FileExistsError traceback."""
+    import flash.cli.parsing.main as cli
+
+    monkeypatch.chdir(tmp_path)
+    project = "11111111-1111-4111-8111-111111111111"
+    assert cli.main(["custom", "init", "algorithm.py", "--project", project]) == 0
+    (tmp_path / "algorithm.py").write_text("# my edits\n")
+    capsys.readouterr()
+
+    assert cli.main(["custom", "init", "algorithm.py", "--project", project]) == 1
+    err = capsys.readouterr().err
+    assert "algorithm.py and algorithm.toml already exist" in err
+    assert "--force" in err
+    assert "Traceback" not in err
+    assert (tmp_path / "algorithm.py").read_text() == "# my edits\n"
+
+    assert cli.main(["custom", "init", "algorithm.py", "--project", project, "--force"]) == 0
+    assert "make_dpo_loss" in (tmp_path / "algorithm.py").read_text()
 
 
 def test_custom_api_imports_without_any_site_packages():
@@ -255,7 +276,7 @@ def test_scaffold_project_creates_normal_train_config_without_overwriting(tmp_pa
     assert spec.custom["file"] == destination.name
     assert spec.project == args.project
     destination.unlink()
-    with pytest.raises(FileExistsError):
+    with pytest.raises(ValueError, match="already exists; refusing to overwrite"):
         args.func(args)
     assert not destination.exists()
     assert spec_and_train_keys_from_file(str(config))[0].project == args.project

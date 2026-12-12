@@ -139,6 +139,15 @@ def _deployment_attempt_failed(requested: dict, final: dict) -> bool:
 
 
 def cmd_deploy(args) -> int:
+    from flash.cli.commands.ops.gym_billing import explain_unknown_run
+
+    try:
+        return _deploy(args)
+    except ClientError as exc:
+        raise explain_unknown_run(exc, args.run_id, "deploy") from exc
+
+
+def _deploy(args) -> int:
     from flash.schema import parse_checkpoint_ref
 
     # `flash models deploy <run_id>/step-n` is the same ref `flash runs checkpoint` prints.
@@ -514,7 +523,12 @@ def cmd_export(args) -> int:
 
 
 def cmd_undeploy(args) -> int:
-    result = client_from_config().undeploy(args.run_id)
+    from flash.cli.commands.ops.gym_billing import explain_unknown_run
+
+    try:
+        result = client_from_config().undeploy(args.run_id)
+    except ClientError as exc:
+        raise explain_unknown_run(exc, args.run_id, "undeploy") from exc
     if render.styled():
         print(render.undeployed(result))
     else:
@@ -562,6 +576,15 @@ def cmd_deployments(args) -> int:
 
 
 def cmd_chat(args) -> int:
+    from flash.cli.commands.ops.gym_billing import explain_unknown_run
+
+    try:
+        return _chat(args)
+    except ClientError as exc:
+        raise explain_unknown_run(exc, args.run_id, "chat") from exc
+
+
+def _chat(args) -> int:
     from flash.schema import parse_checkpoint_ref
 
     parsed = parse_checkpoint_ref(args.run_id)

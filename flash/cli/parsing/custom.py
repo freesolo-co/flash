@@ -32,11 +32,20 @@ def cmd_custom_init(args):
             '# optimizer = "muon"\n\n'
             "[train]\nmax_steps = 10\nsave_every = 2\n"
         )
+    force = bool(getattr(args, "force", False))
+    existing = [path for path in outputs if path.exists() or path.is_symlink()]
+    if existing and not force:
+        names = " and ".join(str(path) for path in existing)
+        raise ValueError(
+            f"{names} already exist{'s' if len(existing) == 1 else ''}; refusing to overwrite. "
+            f"Pass --force to replace {'it' if len(existing) == 1 else 'them'}, or give a new "
+            f"path: {CLI_NAME} custom init my_algorithm.py"
+        )
     destination.parent.mkdir(parents=True, exist_ok=True)
     created = []
     try:
         for path, content in outputs.items():
-            with path.open("x") as handle:
+            with path.open("w" if force else "x") as handle:
                 created.append(path)
                 handle.write(content)
     except BaseException:
@@ -54,6 +63,7 @@ def cmd_custom_init(args):
             f'file = "{destination.name}" in your TOML, then run: {CLI_NAME} train run.toml'
         )
     print("Async by default. For blocking calls, use def main(client) and remove await.")
+    return 0
 
 
 def add_custom_commands(sub: argparse._SubParsersAction):
@@ -63,5 +73,8 @@ def add_custom_commands(sub: argparse._SubParsersAction):
     init.add_argument("path", nargs="?", default="algorithm.py", help="new script path")
     init.add_argument(
         "--project", help="project UUID; also create a training TOML beside the script"
+    )
+    init.add_argument(
+        "-f", "--force", action="store_true", help="overwrite the script/TOML if they exist"
     )
     init.set_defaults(func=cmd_custom_init)

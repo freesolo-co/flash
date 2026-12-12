@@ -48,6 +48,7 @@ from flash.providers.core.registry import (
     PROVIDER_NAMES,
     available_providers,
     get_provider,
+    provider_not_configured,
     validated_provider_preferences,
 )
 from flash.providers.core.sharding import (
@@ -861,7 +862,7 @@ def _resolve_providers(
     unpinned = None
     if provider:
         if provider not in available:
-            raise UnsupportedGpuError(f"requested provider {provider!r} is not configured")
+            raise UnsupportedGpuError(provider_not_configured(provider, available_providers()))
         unpinned = available
         available = (provider,)
     return provider, providers, available, unpinned

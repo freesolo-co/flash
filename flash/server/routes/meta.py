@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
@@ -28,7 +29,21 @@ async def health(request: Request):
         "version": __version__,
         "capabilities": [CUSTOM_TRAINING_CAPABILITY],
         "control_plane": _control_plane_role(request.app.state),
+        # what `[gpu] provider` may name here, so `flash gpus` offers only those (Lambda is a
+        # self-hosting provider that a plane may or may not have credentials for).
+        "training_providers": list(_training_providers()),
     }
+
+
+@functools.cache
+def _training_providers() -> tuple[str, ...]:
+    """Providers with credentials on this plane; cached, as credentials change only on restart."""
+    from flash.providers.core.registry import available_providers
+
+    try:
+        return available_providers()
+    except Exception:
+        return ()
 
 
 def _control_plane_role(state) -> str:

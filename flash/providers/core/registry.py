@@ -73,6 +73,17 @@ def available_providers() -> tuple[str, ...]:
     return tuple(n for n in PROVIDER_NAMES if get_provider(n).is_configured())
 
 
+def provider_not_configured(provider: str, configured: tuple[str, ...] | None = None) -> str:
+    """The error for a pinned provider this plane has no credentials for, naming the ones it has."""
+    if configured is None:
+        configured = available_providers()
+    listed = ", ".join(configured) if configured else "none"
+    return (
+        f"requested gpu.provider {provider!r} is not configured on this plane "
+        f"(configured training providers: {listed})"
+    )
+
+
 def configured_providers() -> list[Provider]:
     """enabled Provider objects in registered order (see available_providers)."""
     return [get_provider(n) for n in available_providers()]

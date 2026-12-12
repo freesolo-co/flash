@@ -235,3 +235,51 @@ def test_counter_covers_preparation_and_stream_lifetime(path, finish):
         assert counts["active"] == 0
 
     asyncio.run(run())
+
+
+def test_a_fresh_warm_start_is_held_for_one_scaledown_window_then_released():
+    """Regression: a replica that finished its ~20 minute cold start with no request in flight
+    was drained 48 s after it became ready, so the retry that followed hit a cold pool again."""
+    from flash.serving.deepinfer.contract.config import SCALEDOWN_SECONDS
+
+    server = Server(floor=0, containers=("a",))
+    store = Store(a={"at": 1000, "active": 0, "ready_at": 1000})
+    assert update_pool_capacity(server, store, now=1000)["floor"] == 1
+    for now in range(1005, 1000 + SCALEDOWN_SECONDS, 5):
+        store["a"] = {"at": now, "active": 0, "ready_at": 1000}
+        update_pool_capacity(server, store, now=now)
+    assert server.updates == [1], "the warm replica must stay up for a retry to land"
+    now = 1000 + SCALEDOWN_SECONDS
+    store["a"] = {"at": now, "active": 0, "ready_at": 1000}
+    update_pool_capacity(server, store, now=now)
+    assert server.updates == [1, 0], "an unused warm start costs one window, not two"
+
+
+def test_a_retry_landing_on_the_warm_replica_keeps_normal_demand_scaling():
+    server = Server(floor=0, containers=("a",))
+    store = Store(a={"at": 1000, "active": 0, "ready_at": 1000})
+    update_pool_capacity(server, store, now=1000)
+    store["a"] = {"at": 1100, "active": 1, "ready_at": 1000}
+    assert update_pool_capacity(server, store, now=1100)["floor"] == 1
+    assert server.updates == [1]
+
+
+def test_load_reports_carry_when_the_replica_first_became_ready(monkeypatch):
+    import io
+    import json as json_module
+
+    from flash.serving.deepinfer.app import autoscaling
+
+    clock = iter([500.0, 505.0])
+    monkeypatch.setattr(autoscaling.time, "time", lambda: next(clock))
+    monkeypatch.setattr(autoscaling.time, "sleep", lambda _s: None)
+    body = json_module.dumps({"status": "ok", "active_http_requests": 0}).encode()
+    monkeypatch.setattr(autoscaling, "urlopen", lambda *a, **k: io.BytesIO(body))
+    polls = iter([None, None, 0])
+    process = SimpleNamespace(poll=lambda: next(polls))
+    store = Store()
+    seen = []
+    store.put = lambda key, value: seen.append(value)
+    autoscaling.report_load(process, store, "a")
+    assert [row["ready_at"] for row in seen] == [500.0, 500.0]
+    assert [row["at"] for row in seen] == [500.0, 505.0]

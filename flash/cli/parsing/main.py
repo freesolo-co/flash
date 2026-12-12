@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shlex
 import sys
 from typing import NoReturn
@@ -379,6 +380,33 @@ def _secrets_set_start(raw_args: list[str]) -> int | None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """The `flash` entrypoint: `_main` plus a quiet exit when stdout's reader goes away.
+
+    `flash runs list | head` closes the pipe after ten lines; the next write (or the flush at
+    interpreter exit) raises BrokenPipeError, which used to print a traceback plus an
+    "Exception ignored ... BrokenPipeError" line. Flush inside the guard so a buffered tail
+    fails here rather than at shutdown, then point stdout at devnull so that final flush has
+    nowhere to fail, and exit 141 (128 + SIGPIPE) like any other pipeline producer.
+    """
+    try:
+        status = _main(argv)
+        sys.stdout.flush()
+        return status
+    except BrokenPipeError:
+        _silence_stdout()
+        return 141
+
+
+def _silence_stdout() -> None:
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+    except (OSError, ValueError, AttributeError):
+        # stdout without a real descriptor (a test's capture buffer): nothing left to flush
+        pass
+
+
+def _main(argv: list[str] | None = None) -> int:
     raw_args = list(argv) if argv is not None else sys.argv[1:]
     parser = _build_parser()
     # the tokens this invocation was actually given, for the error hook: argparse reports a
@@ -403,6 +431,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"error: {exc}", file=sys.stderr)
         return 1
+    except BrokenPipeError:
+        raise
     except KeyboardInterrupt:
         print(render.note("aborted") if render.styled() else "aborted", file=sys.stderr)
         return 130

@@ -9,6 +9,9 @@ from typing import Any
 from flash.content.image_descriptors import MAX_IMAGES_PER_CONVERSATION
 
 ALGORITHMS = ("sft", "grpo")
+# Every `algorithm =` a run config accepts: the built-in recipes plus a `[custom]` script. Built-in
+# recipes alone (ALGORITHMS) is what model rows and `env eval` offer; the config accepts this set.
+ACCEPTED_ALGORITHMS = (*ALGORITHMS, "custom")
 
 # algorithms whose training step samples on-policy student completions, unlike fixed-dataset sft.
 # import ``samples_on_policy`` instead of hand-rolling algorithm tuples at each call site.
@@ -99,8 +102,8 @@ def normalize_algorithm(value: str) -> str:
         # escapes the callers' ValueError/ConfigError guards -> uncaught 500. Raise ValueError instead.
         raise ValueError(f"algorithm must be a string, got {type(value).__name__}")
     value = value.lower()
-    if value not in (*ALGORITHMS, "custom"):
-        raise ValueError(f"unsupported algorithm: {value}; known: {', '.join(ALGORITHMS)}")
+    if value not in ACCEPTED_ALGORITHMS:
+        raise ValueError(f"unsupported algorithm: {value}; known: {', '.join(ACCEPTED_ALGORITHMS)}")
     return value
 
 

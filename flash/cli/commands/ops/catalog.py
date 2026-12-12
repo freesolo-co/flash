@@ -16,6 +16,41 @@ def cmd_models(args) -> int:
     return 0
 
 
+_LAMBDA_TIP = (
+    '\nSet provider = "lambda" for Lambda Cloud on-demand (A10, A100 SXM 40GB, H100, B200; no '
+    "H200) at Lambda's live list price."
+)
+
+
+def _plane_trains_on_lambda() -> bool:
+    """Whether the logged-in plane can take `[gpu] provider = "lambda"` for training.
+
+    Lambda is a self-hosting provider: a plane offers it only with Lambda credentials, and managed
+    Flash has none, so advertising it there sent users to "requested gpu.provider 'lambda' is not
+    configured". Managed Flash answers without a network call; a self-hosted plane is asked
+    (`/v1/health` lists its `training_providers`), and one too old to say keeps the hint.
+    """
+    from flash.client.config import load_credentials
+    from flash.serve.contract.urls import is_freesolo_hosted_url
+
+    try:
+        api_url, api_key = load_credentials()
+    except Exception:
+        return False
+    if is_freesolo_hosted_url(api_url):
+        return False
+    try:
+        from flash.client import ApiClient
+
+        health = ApiClient(api_url, api_key or "", timeout=3.0)._request(
+            "GET", "/v1/health", timeout=3.0
+        )
+    except Exception:
+        return True
+    providers = health.get("training_providers") if isinstance(health, dict) else None
+    return "lambda" in providers if isinstance(providers, list) else True
+
+
 def cmd_gpus(args) -> int:
     """List validated managed GPU classes, VRAM, and estimated $/hr."""
     from flash.providers.core.base import GPU_INFO
@@ -38,11 +73,10 @@ def cmd_gpus(args) -> int:
         "A queued run waits up to 90 minutes for a price near the last 3 days' low (never above a pool's "
         "7-day 90th-percentile price), then takes the "
         "fitting class with the lowest job cost; a run quoted under $1.00 expected skips that wait "
-        "(set wait_for_low_price = true to keep it). A running VM keeps running through price "
-        "swings.\n"
-        'Set provider = "lambda" for Lambda Cloud on-demand (A10, A100 SXM 40GB, H100, B200; no H200) '
-        "at Lambda's live list price."
+        "(set wait_for_low_price = true to keep it). A running VM keeps running through price swings."
     )
+    if _plane_trains_on_lambda():
+        tip += _LAMBDA_TIP
     if render.styled():
         rows = [(info.name, info.vram_gb, modal_rates.get(info.name)) for info in infos]
         rows += [

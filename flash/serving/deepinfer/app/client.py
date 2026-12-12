@@ -16,7 +16,7 @@ from flash.serving.deepinfer.contract.config import (
     REQUEST_SECONDS,
     STREAM_IDLE_SECONDS,
 )
-from flash.serving.deepinfer.contract.errors import DeepInferError
+from flash.serving.deepinfer.contract.errors import DeepInferError, starting_error
 
 CONNECTION_KEYS = ("DEEPINFER_PROXY_KEY", "DEEPINFER_PROXY_SECRET")
 
@@ -46,6 +46,29 @@ async def _check_redirect(response):
             source.port,
         ):
             raise DeepInferError(502, "DeepInfer returned an unsafe result redirect")
+
+
+async def _rejection(response):
+    """Map a non-200 generation response; a pool that is still cold start says so.
+
+    The engine binds its port only after warmup (``http.main``), so every answer our own server
+    gives carries its JSON ``detail`` ("DeepInfer replica ...") or the not-started header. A
+    502/503/504 without either came from Modal's proxy with no ready replica behind it: a cold
+    start, which used to surface as the same "backend rejected the request" as a real refusal.
+    """
+    status = response.status_code
+    try:
+        payload = json.loads(await response.aread())
+    except Exception:
+        payload = None
+    detail = payload.get("detail") if isinstance(payload, dict) else None
+    from_engine = (isinstance(detail, str) and detail.startswith("DeepInfer")) or (
+        "X-DeepInfer-Retryable" in response.headers
+    )
+    if status in {502, 503, 504} and not from_engine:
+        return starting_error()
+    code = status if status in {400, 422, 429} else 503
+    return DeepInferError(code, "DeepInfer backend rejected the request")
 
 
 def configured():
@@ -120,8 +143,7 @@ class HostedDeepInfer:
                 )
             try:
                 if response.status_code != 200:
-                    code = response.status_code if response.status_code in {400, 422, 429} else 503
-                    raise DeepInferError(code, "DeepInfer backend rejected the request")
+                    raise await _rejection(response)
                 async for line in _stream_lines(response, deadline):
                     if not line:
                         continue
