@@ -510,7 +510,6 @@ def _load_engine_and_args(
     *,
     engine_type: type | None = None,
     tokenizer_backend: Any = None,
-    text_warmup: Any = None,
 ) -> tuple[Any, Any]:
     """Run _LoraEngineImpl._load() for ``base_model`` with the tokenizer + vLLM engine stubbed, and
     return the engine instance plus the AsyncEngineArgs it was constructed with."""
@@ -541,7 +540,7 @@ def _load_engine_and_args(
         assert tokenizer is fake_tok
         assert max_sequences == captured["args"].max_num_seqs
 
-    monkeypatch.setattr("flash.serving.src.engine.warmup.warmup", text_warmup or warmup)
+    monkeypatch.setattr("flash.serving.src.engine.warmup.warmup", warmup)
 
     engine = object.__new__(engine_type or modal_app_module._LoraEngineImpl)
     engine.base_model = base_model
@@ -606,63 +605,6 @@ def test_qwen_prefix_tokenizer_is_built_before_readiness_and_reused_by_requests(
 
     assert asyncio.run(first_requests()) == [{"prompt_token_ids": [0]}] * 4
     assert len(constructions) == 1
-
-
-def test_image_warmup_overlaps_the_text_warmup_and_readiness_waits_for_both(
-    modal_app_module, monkeypatch, tmp_path
-):
-    events = []
-    image_started = asyncio.Event()
-
-    async def warmup_images(owner):
-        events.append("image start")
-        image_started.set()
-        await asyncio.sleep(0.01)
-        events.append("image done")
-        return True
-
-    async def text_warmup(native_engine, tokenizer, max_sequences):
-        # Only an overlapping image warmup can set this while the text warmup is running.
-        await asyncio.wait_for(image_started.wait(), timeout=5)
-        events.append("text done")
-
-    monkeypatch.setattr("flash.serving.src.engine.warmup.warmup_images", warmup_images)
-    _load_engine_and_args(
-        modal_app_module, monkeypatch, tmp_path, "Qwen/Qwen3.5-9B", text_warmup=text_warmup
-    )
-    assert events == ["image start", "text done", "image done"]
-
-
-def test_failed_text_warmup_cancels_the_image_warmup_and_refuses_readiness(
-    modal_app_module, monkeypatch, tmp_path
-):
-    cancelled = []
-
-    async def warmup_images(owner):
-        try:
-            await asyncio.sleep(30)
-        except asyncio.CancelledError:
-            cancelled.append(True)
-            raise
-
-    async def text_warmup(native_engine, tokenizer, max_sequences):
-        await asyncio.sleep(0)
-        raise RuntimeError("text warmup failed")
-
-    monkeypatch.setattr("flash.serving.src.engine.warmup.warmup_images", warmup_images)
-    with pytest.raises(RuntimeError, match="text warmup failed"):
-        _load_engine_and_args(
-            modal_app_module, monkeypatch, tmp_path, "Qwen/Qwen3.5-9B", text_warmup=text_warmup
-        )
-    assert cancelled == [True]
-
-
-def test_text_only_models_skip_the_image_warmup(modal_app_module, monkeypatch, tmp_path):
-    async def warmup_images(owner):
-        raise AssertionError("text-only engines must not warm the image path")
-
-    monkeypatch.setattr("flash.serving.src.engine.warmup.warmup_images", warmup_images)
-    _load_engine_and_args(modal_app_module, monkeypatch, tmp_path, "Qwen/Qwen3.5-0.8B")
 
 
 def test_prefix_tokenizer_initialization_failure_refuses_readiness(

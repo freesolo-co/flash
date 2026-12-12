@@ -125,21 +125,9 @@ class _LoraEngineImpl(TextPromptTokenizer):
         )
         from flash.serving.src.engine.warmup import warmup, warmup_images
 
-        # The image warmup (mostly host-side multimodal processing, ~21 s) overlaps the text
-        # warmup (GPU-side, ~19 s) instead of following it: readiness still waits for both, so
-        # the first image request stays warm, but a cold 9B boot no longer pays them back to back.
-        images = None
+        await warmup(self.engine, self.tokenizer, int(kwargs.get("max_num_seqs", 8)))
         if supports_image_input(self.base_model) and getattr(self, "processor", None) is not None:
-            images = asyncio.create_task(warmup_images(self))
-        try:
-            await warmup(self.engine, self.tokenizer, int(kwargs.get("max_num_seqs", 8)))
-        except BaseException:
-            if images is not None:
-                images.cancel()
-                await asyncio.gather(images, return_exceptions=True)
-            raise
-        if images is not None:
-            await images
+            await warmup_images(self)
         # No in-engine kernel-patching hook runs here (2026-07-05 35B outage post-mortem): under
         # vLLM V1 the model executes in a SEPARATE EngineCore process, so patching this process's
         # vLLM classes never reaches the running model — and a prior attempt's extra CUDA context +

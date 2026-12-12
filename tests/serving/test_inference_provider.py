@@ -222,6 +222,9 @@ def test_modal_gpu_selection_uses_actual_device_and_rejects_wrong_shapes():
     assert selected_gpu(options, "NVIDIA L40S", 48 * 2**30, 1) == "L40S"
     assert selected_gpu(options, "NVIDIA A100-SXM4-80GB", 80 * 2**30, 1) == "A100-80GB"
     assert selected_gpu(options, "NVIDIA A10", 24 * 2**30, 1) == "A10G"
+    # Modal's A10G pool also hands out cards that report "NVIDIA A10G"; rejecting them
+    # crash-looped containers ("unapproved GPU") before the first request.
+    assert selected_gpu(options, "NVIDIA A10G", 24 * 2**30, 1) == "A10G"
     for name, gib, count in [("NVIDIA L40", 48, 1), ("NVIDIA A100", 40, 1), ("NVIDIA L40S", 48, 2)]:
         with pytest.raises(RuntimeError, match="unapproved GPU"):
             selected_gpu(options, name, gib * 2**30, count)
@@ -235,6 +238,7 @@ async def test_modal_load_selects_actual_profile_and_isolates_compiled_cache(mon
     from flash.serving.app.modal_engine import HostedModalEngine, _LoraEngineImpl
 
     monkeypatch.setenv("VLLM_CACHE_ROOT", "/cache/vllm")
+    monkeypatch.setenv("TRITON_CACHE_DIR", "/cache/triton")
     torch = SimpleNamespace(
         cuda=SimpleNamespace(
             get_device_name=lambda _: "NVIDIA L40S",
@@ -252,6 +256,8 @@ async def test_modal_load_selects_actual_profile_and_isolates_compiled_cache(mon
     assert engine.pinned_gpu == "L40S"
     assert engine.engine_overrides["serve_model_id"] == "Freesolo-Co/Qwen3.5-9B-FP8"
     assert os.environ["VLLM_CACHE_ROOT"] == "/cache/vllm/L40S"
+    # Triton binaries and autotune results persist on the volume, split per card.
+    assert os.environ["TRITON_CACHE_DIR"] == "/cache/triton/L40S"
     load.assert_awaited_once()
 
 
