@@ -360,6 +360,7 @@ ignored. Everything in the block above (`epochs`, `max_examples`, `max_steps`, `
 | `prompts_per_step`                                                                                              | rejected | yes      |
 | `group_size`, `temperature`, `max_completion_tokens`, `kl_penalty_coef`, `stop_sequences`, `structured_outputs` | rejected | yes      |
 | `thinking_length_penalty_coef`, `credit_assignment`                                         | rejected | yes      |
+| `policy_loss`, `loss_agg_mode`                                                                                  | rejected | yes      |
 
 **The optimizer batch has a different name per algorithm because it is a different quantity.**
 Under SFT, `batch_size` is an input to the packaged-dataset estimate, which resolves it against the
@@ -1051,6 +1052,23 @@ in a sensible value, so only override with a reason.
 | `learning_rate`                | Change it in small steps. Too high destabilizes RL and degrades output quality; if the model is collapsing, lower it.                                                                                                                                                                                                                                                                                             |
 | `prompts_per_step`             | The optimizer prompt batch. It defaults to `64`. Flash preserves the authored positive integer in the job spec and admission checks and never rounds it. At execution, after `max_examples` and prompt-budget filtering, the effective value clamps to the number of retained valid prompts when fewer remain. Too small and the reward trend is pure noise.                                                      |
 | `structured_outputs`           | Guided decoding for every GRPO rollout: a JSON schema (inline table or JSON string), `regex`, or `choice`. The sampler then _cannot_ emit off-format text, so the reward measures content instead of formatting. Works with `thinking = true`: the grammar is held until the `</think>` boundary (via a reasoning-aware decoding gate), so the model reasons freely first and only its answer is constrained. |
+| `policy_loss`                  | The policy-gradient loss. Default `"ppo"` (PPO-clip, ratio clip 0.2 with dual clip 3.0; what every run used before this key). `"importance_sampling"`: unclipped `-(pi/pi_old) * A`. `"cispo"`: clipped, stop-gradient IS weight on `A * log pi` (upper clip 0.2, no lower clip), so clipped tokens still learn. `"gspo"`: one length-normalized sequence ratio per response, clipped at 3e-4/4e-4. `"sapo"`: a smooth sigmoid gate instead of a hard clip. `"clip_cov"` / `"kl_cov"`: exempt or KL-penalize the few highest-covariance tokens to resist entropy collapse. Anything else is rejected at submit. See "Choosing a policy loss" below. |
+| `loss_agg_mode`                | How per-token losses reduce to one number. Default `"seq-mean-token-sum-norm"` (Dr. GRPO: no per-response length bias); `"gspo"` and `"sapo"` default to `"seq-mean-token-mean"` (`"sapo"` accepts only that). Also `"token-mean"` and `"seq-mean-token-sum"`.                                                                                                                                                      |
+
+### Choosing a policy loss
+
+Flash makes one optimizer update per rollout batch. For dense text models the update reuses the
+sampler's own log-probs as `pi_old` (no recompute), so every loss sees the ratio
+`pi_train / pi_sampler`: it starts near 1, and what the losses disagree on is how they treat the
+tokens where trainer and sampler differ, and (under APRIL) tokens sampled by a slightly older
+policy. With fp8 KV cache, fused-expert MoE models, or images, `pi_old` is recomputed instead (the
+ratio is then exactly 1 at the update) and a truncated importance weight (cap 2.0) corrects for the
+sampler. The loss choice never changes which of the two applies, the advantages (group-mean
+centered, no std scaling), multi-turn masking, `credit_assignment`, or `kl_penalty_coef`.
+
+Start with the default. Reach for `"cispo"` when PPO clipping discards too much signal, `"gspo"` for long responses or MoE models where token ratios are noisy, and
+`"clip_cov"` / `"kl_cov"` when entropy collapses early. `actor/pg_loss` is not comparable across
+losses, so compare runs by reward and held-out score, not by loss curve.
 
 The default GRPO step is `64 * 8 = 512` completions. Every configured step must satisfy
 `prompts_per_step * group_size <= 512`; admission checks the authored values, or their defaults when
