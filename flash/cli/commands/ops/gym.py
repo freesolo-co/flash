@@ -110,7 +110,6 @@ def build_start_request(args) -> dict[str, Any]:
         "environmentSlug": getattr(args, "env", None),
         "sourceRepoUrl": getattr(args, "repo", None),
         "baseModel": getattr(args, "base_model", None),
-        "researcherModel": getattr(args, "researcher", None),
     }
     request.update({key: value for key, value in optional.items() if value})
     if getattr(args, "thinking", False):
@@ -141,7 +140,6 @@ def _job_card(cmd: str, job: dict[str, Any], desc: str | None = None) -> str:
         ("environment", job.get("environmentSlug")),
         ("repo", job.get("repoUrl")),
         ("base model", job.get("baseModel")),
-        ("researcher", job.get("researcherModel")),
         ("price", _price(job)),
         ("created", job.get("createdAt")),
         ("started", job.get("startedAt")),

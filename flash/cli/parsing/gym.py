@@ -65,9 +65,6 @@ def _add_gym_commands(sub: argparse._SubParsersAction) -> None:
         "--base-model", dest="base_model", help="the model to post-train (default: the platform's)"
     )
     start.add_argument(
-        "--researcher", help="the researcher model that trains it (default: the platform's)"
-    )
-    start.add_argument(
         "--thinking", action="store_true", help="train and serve the model reasoning first"
     )
     start.add_argument(

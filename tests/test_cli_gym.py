@@ -434,3 +434,14 @@ def test_secrets_set_stores_project_secrets_from_the_shell(backend, monkeypatch,
         "secrets": {"JUDGE_KEY": "sk-judge", "MODE": "fast"},
     }
     assert capsys.readouterr().out == "JUDGE_KEY\nMODE\n"
+
+
+def test_start_does_not_offer_a_researcher_choice(backend, capsys) -> None:
+    # the platform picks the researcher; the CLI must not let a run choose one.
+    seen, _replies = backend
+
+    with pytest.raises(SystemExit) as exc_info:
+        _run(["gym", "start", "--project", PROJECT, "--prompt", PROMPT, "--researcher", "x"])
+
+    assert exc_info.value.code == 2
+    assert seen == []
