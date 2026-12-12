@@ -1,0 +1,115 @@
+"""`flash gym` parser registration: gym runs (Freesolo Agent Training jobs)."""
+
+from __future__ import annotations
+
+import argparse
+
+from flash._internal.channel import CLI_NAME
+from flash.cli.commands.ops.gym import (
+    cmd_gym_list,
+    cmd_gym_message,
+    cmd_gym_resume,
+    cmd_gym_start,
+    cmd_gym_status,
+    cmd_gym_stop,
+)
+
+
+def _json_flag(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--json", action="store_true", help="print the full job as JSON")
+
+
+def _job_id(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("job_id", metavar="RUN_ID", help="the gym run's id")
+
+
+def _add_gym_commands(sub: argparse._SubParsersAction) -> None:
+    """`gym start/list/status/stop/resume/message`."""
+    gym = sub.add_parser(
+        "gym",
+        help="start and manage gym runs (Agent Training jobs)",
+        description=(
+            "A gym run is an Agent Training job: a researcher agent trains a model for your task "
+            "within a fixed GPU-hour budget and delivers the checkpoint it chose. It runs in an "
+            f"Agent Training project (`{CLI_NAME} projects create NAME --agent`)."
+        ),
+    )
+    gym_sub = gym.add_subparsers(dest="gym_cmd", required=True)
+
+    start = gym_sub.add_parser(
+        "start",
+        help="start a gym run",
+        description=(
+            "queue a gym run in an Agent Training project. Prints the run id when piped, so "
+            f"`RUN=$({CLI_NAME} gym start ...)` keeps hold of it. The run is billed to the "
+            "key's organization"
+        ),
+    )
+    start.add_argument("--project", required=True, help="Agent Training project UUID")
+    prompt = start.add_mutually_exclusive_group(required=True)
+    prompt.add_argument("--prompt", help="what the model should learn to do (20-8000 chars)")
+    prompt.add_argument(
+        "--prompt-file", dest="prompt_file", help="read the task prompt from a file ('-' = stdin)"
+    )
+    start.add_argument("--name", help="a name for the run")
+    start.add_argument(
+        "--env",
+        metavar="SLUG",
+        help="an environment pushed to this project (`env push`), as <org>/<project>/<name>",
+    )
+    start.add_argument("--repo", help="a GitHub repository URL the agent starts from")
+    start.add_argument(
+        "--base-model", dest="base_model", help="the model to post-train (default: the platform's)"
+    )
+    start.add_argument(
+        "--researcher", help="the researcher model that trains it (default: the platform's)"
+    )
+    start.add_argument(
+        "--thinking", action="store_true", help="train and serve the model reasoning first"
+    )
+    start.add_argument(
+        "--include-traces",
+        dest="include_traces",
+        action="store_true",
+        help="give the agent this project's recorded traces",
+    )
+    start.add_argument(
+        "--env-var",
+        dest="env_var",
+        action="append",
+        metavar="KEY[=VALUE]",
+        help=(
+            "an environment variable for the agent; repeatable. A bare KEY copies it from this "
+            "shell, which keeps secrets out of process listings"
+        ),
+    )
+    _json_flag(start)
+    start.set_defaults(func=cmd_gym_start)
+
+    listing = gym_sub.add_parser("list", help="list gym runs, newest first")
+    listing.add_argument("--project", help="only this project's runs")
+    listing.add_argument("--limit", type=int, default=50, help="most runs to show (1-200)")
+    _json_flag(listing)
+    listing.set_defaults(func=cmd_gym_list)
+
+    status = gym_sub.add_parser("status", help="show a gym run's status and result")
+    _job_id(status)
+    _json_flag(status)
+    status.set_defaults(func=cmd_gym_status)
+
+    stop = gym_sub.add_parser("stop", help="stop a queued or running gym run")
+    _job_id(stop)
+    _json_flag(stop)
+    stop.set_defaults(func=cmd_gym_stop)
+
+    resume = gym_sub.add_parser("resume", help="continue a stopped, failed or blocked gym run")
+    _job_id(resume)
+    resume.add_argument("--message", help="what the agent should do next")
+    _json_flag(resume)
+    resume.set_defaults(func=cmd_gym_resume)
+
+    message = gym_sub.add_parser("message", help="steer a queued or running gym run")
+    _job_id(message)
+    message.add_argument("text", nargs="+", help="the message for the agent")
+    _json_flag(message)
+    message.set_defaults(func=cmd_gym_message)

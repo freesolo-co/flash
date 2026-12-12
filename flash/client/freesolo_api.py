@@ -156,8 +156,14 @@ def create_project(
     description: str | None,
     api_key: str,
     base_url: str | None = None,
+    *,
+    train_mode: str | None = None,
 ) -> dict[str, Any]:
-    """Create a project in the authenticated caller's organization."""
+    """Create a project in the authenticated caller's organization.
+
+    ``train_mode="agent"`` makes an Agent Training project, the kind a gym run
+    (`flash gym start`) runs in. Left out, the body is what it has always been, so a plain
+    create keeps working against a backend that predates the field."""
     name = str(name or "").strip()
     if not name:
         raise ClientError("project name must be nonblank")
@@ -169,7 +175,11 @@ def create_project(
         FREESOLO_PROJECTS_PATH,
         api_key,
         base_url,
-        body={"name": name, "description": normalized_description},
+        body={
+            "name": name,
+            "description": normalized_description,
+            **({"trainMode": train_mode} if train_mode else {}),
+        },
     )
     if not isinstance(payload, dict):
         raise ClientError("freesolo returned an invalid project response")

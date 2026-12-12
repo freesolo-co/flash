@@ -15,10 +15,16 @@ from flash.cli.commands.env.ops.setup import cmd_env_setup
 from flash.cli.commands.env.testing.eval import cmd_env_eval
 from flash.cli.commands.ops.account import cmd_projects_create
 from flash.cli.commands.ops.deploy import cmd_deploy, cmd_export, cmd_undeploy
+from flash.cli.commands.ops.gym import (
+    cmd_gym_message,
+    cmd_gym_resume,
+    cmd_gym_start,
+    cmd_gym_stop,
+)
 from flash.cli.commands.ops.runs import cmd_cancel
 from flash.cli.commands.ops.traces import cmd_traces_export
 from flash.cli.commands.ops.train import cmd_train
-from flash.cli.parsing import account, env, models, traces, training
+from flash.cli.parsing import account, env, gym, models, traces, training
 from flash.cli.parsing.custom import add_custom_commands
 from flash.cli.parsing.errors import friendly_error
 from flash.cli.parsing.serve_parser import _add_serve_commands
@@ -77,6 +83,17 @@ _HELP_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("runs log", "print or follow a run's logs"),
             ("runs checkpoint", "list a run's deployable RL checkpoints"),
             ("runs cancel", "cancel a running job"),
+        ],
+    ),
+    (
+        "gym runs (agent training)",
+        [
+            ("gym start", "start a gym run in an Agent Training project"),
+            ("gym list", "list gym runs and their status"),
+            ("gym status", "show a gym run's status and result"),
+            ("gym stop", "stop a queued or running gym run"),
+            ("gym resume", "continue a stopped or failed gym run"),
+            ("gym message", "steer a running gym run"),
         ],
     ),
     (
@@ -193,6 +210,7 @@ def _build_parser() -> argparse.ArgumentParser:
     training._add_train_commands(sub)
     add_custom_commands(sub)
     training._add_runs_commands(sub)
+    gym._add_gym_commands(sub)
     models._add_deployment_commands(models_sub)
     _add_serve_commands(sub)
     # the control plane is operator-only and run as a separate one-off service via the
@@ -243,6 +261,11 @@ _ORG_BINDING_COMMANDS = frozenset(
         # warning has to fire before the run either way: by the time a wrong-org target is reported
         # inaccessible, every paid request has already been spent against the other organization.
         cmd_env_eval,
+        # each starts or changes a billed gym run in the key's organization.
+        cmd_gym_start,
+        cmd_gym_stop,
+        cmd_gym_resume,
+        cmd_gym_message,
     }
 )
 
