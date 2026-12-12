@@ -258,6 +258,7 @@ def submit_attempt(
         deadline_at=deadline_at,
         log=log,
         cost_of=_offer_cost(spec),
+        wait_for_low_price=spec.gpu.wait_for_low_price,
     )
     gpu = offer.gpu
     if gpu != allocated:

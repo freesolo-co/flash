@@ -26,6 +26,11 @@ from uuid import UUID
 
 from flash._internal.diagnostics import SECRET_ENV_KEYS_ENV
 from flash.core.catalog import DEFAULT_MODEL, normalize_algorithm
+from flash.core.policy_loss import (
+    normalize_loss_agg_mode,
+    normalize_policy_loss,
+    validate_policy_loss_pair,
+)
 from flash.core.spec_persistence import (
     opt_float,
     opt_int,
@@ -388,6 +393,12 @@ class TrainSpec:
     # policy. operators set it to force one scheduler, e.g. for an A/B.
     rollout_mode: str | None = None
     kl_penalty_coef: float | None = field(default=None, metadata={"introduced_in": "0.2.0"})
+    # grpo: the policy-gradient loss (flash/core/policy_loss.py). None -> "ppo", the PPO-clip loss
+    # every run used before the key existed.
+    policy_loss: str | None = field(default=None, metadata={"introduced_in": "1.5.48"})
+    # grpo: how per-token losses reduce to the step loss. None -> the loss's own default
+    # (Dr. GRPO's "seq-mean-token-sum-norm" for most, "seq-mean-token-mean" for gspo/sapo).
+    loss_agg_mode: str | None = field(default=None, metadata={"introduced_in": "1.5.48"})
     # grpo: fail the run after this many optimizer steps with a zero actor gradient and no positive
     # one yet (every group's rewards identical, usually a reward function that always fails).
     # None -> the worker default; 0 disables the early stop, leaving only the publish refusal.
@@ -413,6 +424,9 @@ class TrainSpec:
                 f"train.rollout_mode must be one of {sorted(ROLLOUT_MODES)} or null, "
                 f"got {self.rollout_mode!r}"
             )
+        object.__setattr__(self, "policy_loss", normalize_policy_loss(self.policy_loss))
+        object.__setattr__(self, "loss_agg_mode", normalize_loss_agg_mode(self.loss_agg_mode))
+        validate_policy_loss_pair(self.policy_loss, self.loss_agg_mode)
         if self.zero_signal_abort_steps is not None:
             if isinstance(self.zero_signal_abort_steps, bool) or not isinstance(
                 self.zero_signal_abort_steps, int
@@ -459,6 +473,9 @@ class GpuSpec:
     # optional authored card ceiling (1..8); 0 = none, Flash auto-sizes the card count. A job that
     # cannot fit within the ceiling is rejected at submit, and allocation never rents wider.
     max_count: int = 0
+    # Spot only: wait for a price near the market low even when the run is quoted under
+    # market.NO_WAIT_BELOW_USD (such runs otherwise take the cheapest fitting live offer at once).
+    wait_for_low_price: bool = False
 
     def __post_init__(self) -> None:
         # coerce/validate here so every path (from_dict and direct construction) is guarded.
@@ -494,6 +511,10 @@ class GpuSpec:
         object.__setattr__(self, "count", _gpu_count(self.count))
         if type(self.max_count) is not int or not 0 <= self.max_count <= 8:
             raise ValueError("gpu.max_count must be an integer from 1 to 8")
+        if type(self.wait_for_low_price) is not bool:
+            raise TypeError("gpu.wait_for_low_price must be a boolean")
+        if self.wait_for_low_price and not self.spot:
+            raise ValueError('gpu.wait_for_low_price applies only to Spot (provider = "spot")')
 
     @property
     def acceptable_types(self) -> tuple[str, ...]:
@@ -759,6 +780,9 @@ class JobSpec:
             data["train"].pop("zero_signal_abort_steps")
         if data["train"]["rollout_mode"] is None:
             data["train"].pop("rollout_mode")
+        for key in ("policy_loss", "loss_agg_mode"):
+            if data["train"][key] is None:
+                data["train"].pop(key)
         # missing and unset are the same internal state. omitting the empty value preserves that state
         # without serializing it into an explicit empty preference, which every parser rejects.
         if not data["gpu"].get("providers"):
@@ -769,6 +793,9 @@ class JobSpec:
         # an unset card ceiling is omitted for the same reason.
         if not data["gpu"].get("max_count"):
             data["gpu"].pop("max_count", None)
+        # the default (cheap Spot runs skip the price wait) is omitted for the same reason.
+        if not data["gpu"].get("wait_for_low_price"):
+            data["gpu"].pop("wait_for_low_price", None)
         # omit an unstaged package so historical worker payloads and preparation digests stay stable.
         if not data["environment"].get("package"):
             data["environment"].pop("package", None)
@@ -880,6 +907,8 @@ class JobSpec:
                 mask_truncated_completions=train.get("mask_truncated_completions"),
                 rollout_mode=train.get("rollout_mode"),
                 kl_penalty_coef=opt_float(train.get("kl_penalty_coef")),
+                policy_loss=train.get("policy_loss"),
+                loss_agg_mode=train.get("loss_agg_mode"),
                 zero_signal_abort_steps=opt_int(train.get("zero_signal_abort_steps")),
                 thinking_length_penalty_coef=opt_float(train.get("thinking_length_penalty_coef")),
                 stop_sequences=str_tuple(train.get("stop_sequences")),
@@ -902,6 +931,7 @@ class JobSpec:
                 count=gpu.get("count", 1),
                 type_fallbacks=gpu_type_fallbacks,
                 max_count=gpu.get("max_count", 0),
+                wait_for_low_price=gpu.get("wait_for_low_price", False),
             ),
             run_id=data.get("run_id", "local"),
             thinking=coerce_bool(data.get("thinking", False)),

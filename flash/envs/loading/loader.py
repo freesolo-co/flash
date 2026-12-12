@@ -624,19 +624,50 @@ def _import_freesolo_environment_tools():
             "load_task_examples": load_task_examples,
             "task_example_from_record": task_example_from_record,
         }
-    except ImportError as exc:
-        # report what actually failed and where. a fixed "install freesolo" message is wrong
-        # whenever the SDK IS installed and something underneath it raised -- a missing
-        # transitive dep, a version conflict, a partially removed package after a tool upgrade.
-        # the interpreter matters too: `flash` runs from its own uv-tool environment, so the
-        # freesolo the user sees on their PATH is not necessarily the one that failed here.
+    except ModuleNotFoundError as exc:
+        if exc.name != "freesolo":
+            raise _sdk_import_error(exc) from exc
         raise ImportError(
-            f"could not import the Freesolo environment tools: {exc.__class__.__name__}: {exc}. "
-            f"The interpreter that failed is {sys.executable}. "
-            "If the 'freesolo' package is genuinely missing, install it (for example "
-            "`uv pip install freesolo`) or use a worker image that includes the Freesolo SDK; "
-            "if it is already installed, the error above is the real failure."
+            "the Freesolo SDK (`freesolo`) is not installed in the interpreter running flash "
+            f"({sys.executable}); environments import it. Install it there with: "
+            f"{sdk_install_command()}"
         ) from exc
+    except ImportError as exc:
+        raise _sdk_import_error(exc) from exc
+
+
+def sdk_install_command(executable: str | None = None) -> str:
+    """The command that installs the `freesolo` SDK into the interpreter running flash.
+
+    A `uv tool` or `pipx` install has its own venv, so `pip install freesolo` in the user's shell
+    lands somewhere else; name the tool's own command, else target ``executable`` explicitly.
+    """
+    from flash._internal.channel import DIST_NAME, _quote_interpreter
+
+    exe = executable or sys.executable or "python3"
+    normalized = exe.replace("\\", "/")
+    if "/uv/tools/" in normalized:
+        return f"uv tool install '{DIST_NAME}[env]' --force"
+    if "/pipx/venvs/" in normalized:
+        return f"pipx install --force '{DIST_NAME}[env]'"
+    quoted = _quote_interpreter(exe)
+    return f"uv pip install --python {quoted} freesolo (or {quoted} -m pip install freesolo)"
+
+
+def _sdk_import_error(exc: ImportError) -> ImportError:
+    """The SDK itself imported but something under it failed: report that, not "install it".
+
+    A fixed "install freesolo" message is wrong whenever the SDK IS installed and something
+    underneath it raised -- a missing transitive dep, a version conflict, a partially removed
+    package after a tool upgrade. The interpreter matters too: `flash` may run from its own
+    uv-tool environment, so the freesolo on the user's PATH is not necessarily the one that failed.
+    """
+    return ImportError(
+        f"could not import the Freesolo environment tools: {exc.__class__.__name__}: {exc}. "
+        f"The interpreter that failed is {sys.executable}. "
+        "The 'freesolo' package itself was found, so the error above is the real failure "
+        f"(to reinstall the SDK there: {sdk_install_command()})."
+    )
 
 
 def _load_resolved_freesolo_environment(

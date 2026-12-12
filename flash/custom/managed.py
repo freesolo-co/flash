@@ -9,6 +9,8 @@ import os
 from dataclasses import replace
 from pathlib import Path
 
+from flash.custom.optimizers import DEFAULT_OPTIMIZER
+
 
 def _attempt_secret(label, run_id, attempt):
     secret = os.environ.get("FREESOLO_INTERNAL_KEY", "")
@@ -170,6 +172,12 @@ def resolve_resume(spec, *, owner_org_id, owner_key_id):
         spec.train.lora_alpha,
     ):
         raise ValueError("custom resume requires the source LoRA rank and alpha")
+    source_optimizer = source.custom.get("optimizer", DEFAULT_OPTIMIZER)
+    if source_optimizer != spec.custom.get("optimizer", DEFAULT_OPTIMIZER):
+        raise ValueError(
+            f"custom resume requires the source run's optimizer; set [custom] optimizer = "
+            f'"{source_optimizer}"'
+        )
     resolved = _custom_checkpoint(source, step)
     if spec.train.max_steps <= step:
         raise ValueError("train.max_steps must exceed the resumed optimizer step")
