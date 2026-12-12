@@ -43,6 +43,7 @@ def projects_table(rows: list[dict]) -> str:
         [
             (str(row.get("name") or ""), _GRAY),
             (str(row.get("id") or ""), _ACCENT2),
+            (str(row.get("train_mode") or "-"), _GRAY),
         ]
         for row in rows
     ]
@@ -52,7 +53,7 @@ def projects_table(rows: list[dict]) -> str:
             f"{_dim(f'  no projects yet; create one with `{CLI_NAME} projects create NAME`')}"
         )
     return _stdout_encodable_text(
-        f"{header('projects list', 'Freesolo projects')}\n{_format_table(['NAME', 'PROJECT ID'], body)}"
+        f"{header('projects list', 'Freesolo projects')}\n{_format_table(['NAME', 'PROJECT ID', 'MODE'], body)}"
     )
 
 

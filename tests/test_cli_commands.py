@@ -270,7 +270,7 @@ def test_projects_list_prints_ids_and_names(monkeypatch, capsys) -> None:
     )
 
     assert _run(["projects", "list"]) == 0
-    assert capsys.readouterr().out == ("11111111-1111-4111-8111-111111111111\tTest project\n")
+    assert capsys.readouterr().out == ("11111111-1111-4111-8111-111111111111\tTest project\t-\n")
 
 
 def test_projects_create_uses_plural_group(monkeypatch, capsys) -> None:
