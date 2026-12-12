@@ -459,6 +459,9 @@ class GpuSpec:
     # optional authored card ceiling (1..8); 0 = none, Flash auto-sizes the card count. A job that
     # cannot fit within the ceiling is rejected at submit, and allocation never rents wider.
     max_count: int = 0
+    # Spot only: wait for a price near the market low even when the run is quoted under
+    # market.NO_WAIT_BELOW_USD (such runs otherwise take the cheapest fitting live offer at once).
+    wait_for_low_price: bool = False
 
     def __post_init__(self) -> None:
         # coerce/validate here so every path (from_dict and direct construction) is guarded.
@@ -494,6 +497,10 @@ class GpuSpec:
         object.__setattr__(self, "count", _gpu_count(self.count))
         if type(self.max_count) is not int or not 0 <= self.max_count <= 8:
             raise ValueError("gpu.max_count must be an integer from 1 to 8")
+        if type(self.wait_for_low_price) is not bool:
+            raise TypeError("gpu.wait_for_low_price must be a boolean")
+        if self.wait_for_low_price and not self.spot:
+            raise ValueError('gpu.wait_for_low_price applies only to Spot (provider = "spot")')
 
     @property
     def acceptable_types(self) -> tuple[str, ...]:
@@ -769,6 +776,9 @@ class JobSpec:
         # an unset card ceiling is omitted for the same reason.
         if not data["gpu"].get("max_count"):
             data["gpu"].pop("max_count", None)
+        # the default (cheap Spot runs skip the price wait) is omitted for the same reason.
+        if not data["gpu"].get("wait_for_low_price"):
+            data["gpu"].pop("wait_for_low_price", None)
         # omit an unstaged package so historical worker payloads and preparation digests stay stable.
         if not data["environment"].get("package"):
             data["environment"].pop("package", None)
@@ -902,6 +912,7 @@ class JobSpec:
                 count=gpu.get("count", 1),
                 type_fallbacks=gpu_type_fallbacks,
                 max_count=gpu.get("max_count", 0),
+                wait_for_low_price=gpu.get("wait_for_low_price", False),
             ),
             run_id=data.get("run_id", "local"),
             thinking=coerce_bool(data.get("thinking", False)),

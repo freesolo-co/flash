@@ -119,7 +119,10 @@ There is no price cap to configure: when a queued run starts, the VM's bid, and 
 per-class customer rate all follow Nebius's public Spot price history
 (`flash/providers/nebius/market.py`). A run waiting on price shows the queue reason
 `waiting for a lower Spot price`; that wait is lifted after 90 minutes, except that no
-run starts while a pool's price is far above its usual weekly range. Customer rates are
+run starts while a pool's price is far above its usual weekly range. A run whose quoted
+expected cost is under $1.00 (`market.NO_WAIT_BELOW_USD`) skips the wait and takes the
+cheapest fitting live offer under its pool cap at once, unless its config sets
+`[gpu] wait_for_low_price = true`; either way it is charged its quoted rate. Customer rates are
 reset every 3 days and recorded on each run at submission. Jobs recheck every 60 seconds without creating VMs or consuming
 training retries; waiting respects cancellation and the run deadline.
 

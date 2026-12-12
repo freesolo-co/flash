@@ -350,3 +350,96 @@ def test_tariff_median_is_exact_so_no_stray_cent_is_added(monkeypatch):
     points = [(start + h * HOUR, 0.4 if h < 36 else 0.8) for h in range(72)]
     _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): points})
     assert market.tariff_usd("H200", now=100 * period) == Decimal("1.02")
+
+
+def _status(monkeypatch, **quote):
+    from flash.runner.lifecycle import status
+
+    record = SimpleNamespace(state="queued", error=None, **quote)
+    monkeypatch.setattr(status, "get_status", lambda run: record)
+
+
+@pytest.mark.parametrize(
+    ("quote", "opt_in", "skips"),
+    [
+        ({"expected_cost_usd": 0.07, "estimated_cost_usd": 0.20}, False, True),
+        ({"expected_cost_usd": 0.99, "estimated_cost_usd": 3.00}, False, True),
+        ({"expected_cost_usd": 1.00, "estimated_cost_usd": 1.00}, False, False),
+        ({"expected_cost_usd": 4.50, "estimated_cost_usd": 6.00}, False, False),
+        # no typical quote (custom runs, older records): the estimate, never below it, decides
+        ({"expected_cost_usd": None, "estimated_cost_usd": 0.40}, False, True),
+        ({"expected_cost_usd": None, "estimated_cost_usd": 2.00}, False, False),
+        ({"expected_cost_usd": None, "estimated_cost_usd": None}, False, False),
+        # the opt-in keeps a cheap run waiting
+        ({"expected_cost_usd": 0.07, "estimated_cost_usd": 0.20}, True, False),
+    ],
+)
+def test_a_run_quoted_under_a_dollar_skips_the_price_wait(monkeypatch, quote, opt_in, skips):
+    assert market.NO_WAIT_BELOW_USD == 1.00
+    _status(monkeypatch, **quote)
+    assert queue.skips_price_wait("run", opt_in) is skips
+
+
+def test_an_unreadable_status_waits(monkeypatch):
+    from flash.runner.lifecycle import status
+
+    def broken(run):
+        raise OSError("disk")
+
+    monkeypatch.setattr(status, "get_status", broken)
+    assert queue.skips_price_wait("run") is False
+
+
+def test_skipping_the_wait_keeps_the_pool_cap(monkeypatch, one_region):
+    # low (P25) $0.80, pool cap (P90) $2.00
+    usual = _flat(0.8, hours=60) + [(NOW - (60 + h) * HOUR, 2.0) for h in range(12)]
+    _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): usual})
+    dear = [Offer("H200", 1, 1.6, "eu-north1")]
+    assert queue._entry_check(dear, ("H200",), 1, None, 0)[0] == []  # a run that waits
+    assert queue._entry_check(dear, ("H200",), 1, None, 0, wait=False) == (dear, None)
+    spike = [Offer("H200", 1, 2.4, "eu-north1")]
+    kept, why = queue._entry_check(spike, ("H200",), 1, None, 0, wait=False)
+    assert kept == []
+    assert "above its pool's usual high" in why
+
+
+def _price_queue(monkeypatch, offers):
+    from flash.providers.nebius import queue_board
+    from flash.runner.lifecycle import startup, status
+
+    lines = []
+    monkeypatch.setattr(queue, "affordable_offers", lambda **kw: offers)
+    monkeypatch.setattr(queue, "slot_available", lambda region, **kw: True)
+    monkeypatch.setattr(status, "_update", lambda run, state: None)
+    monkeypatch.setattr(startup, "record_startup_stage", lambda *a, **kw: None)
+    monkeypatch.setattr(queue_board, "view", lambda run: None)
+    monkeypatch.setattr(queue_board, "join", lambda run, gpus: None)
+    monkeypatch.setattr(queue_board, "queue_line", lambda view, gpus, reason, detail: detail)
+    monkeypatch.setattr(queue_board, "status_extra", lambda view, reason: {})
+    monkeypatch.setattr(queue.time, "sleep", lambda s: lines.append("slept"))
+    monkeypatch.setattr(queue, "_account_rank", lambda region: 0)
+    return lines
+
+
+@pytest.mark.parametrize(("expected", "starts"), [(0.07, True), (0.99, True), (1.0, False)])
+def test_the_queue_starts_a_cheap_run_at_once_and_holds_a_dearer_one(
+    monkeypatch, one_region, expected, starts
+):
+    """Both sides of ``NO_WAIT_BELOW_USD`` through ``wait_for_price``: same market, same offer."""
+    import io
+
+    usual = _flat(0.8, hours=60) + [(NOW - (60 + h) * HOUR, 2.0) for h in range(12)]
+    _serve(monkeypatch, {("gpu-h200-sxm", "eu-north1"): usual})
+    offer = Offer("H200", 1, 1.6, "eu-north1")  # 100% above the 3-day low, under the pool cap
+    _price_queue(monkeypatch, [offer])
+    _status(monkeypatch, expected_cost_usd=expected, estimated_cost_usd=expected * 2)
+    clock = iter([NOW + i for i in range(10_000)])
+    monkeypatch.setattr(queue.time, "time", lambda: next(clock))
+    log = io.StringIO()
+    if starts:
+        assert queue.wait_for_price("H200", "run", deadline_at=NOW + 30, log=log) == offer
+        assert log.getvalue() == ""
+    else:
+        with pytest.raises(TimeoutError):
+            queue.wait_for_price("H200", "run", deadline_at=NOW + 30, log=log)
+        assert "above its 3-day low; waiting for a lower price" in log.getvalue()
