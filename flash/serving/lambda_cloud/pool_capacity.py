@@ -5,7 +5,12 @@ import logging
 import math
 import time
 
-from flash.serving.app.inference_provider import lambda_models, minimum_for, policy_for
+from flash.serving.app.inference_provider import (
+    lambda_models,
+    minimum_for,
+    modal_floor,
+    policy_for,
+)
 from flash.serving.src.engine.model_config import engine_overrides_for
 
 from .config import NoCapacityError
@@ -25,6 +30,8 @@ DEMAND_WINDOW_SECONDS = 120
 # one only for demand that lasts: a streak of at least this long, or more concurrent work than one
 # engine holds. Sporadic requests stay on the Modal fallback, which scales down within a minute.
 SUSTAINED_DEMAND_SECONDS = 180
+# Pool-state key holding the end of a model's post-deploy warm window (ModelPolicy).
+DEPLOY_WARM_KEY = "deploy_warm_until:"
 
 
 def sequence_capacity(model):
@@ -160,17 +167,36 @@ class SharedCapacity:
                 policy.max_capacity + HANDOFF_SURGE - allocated,
             ),
         )
+        # Ready Lambda workers take over: drain Modal at once. Otherwise apply the model's
+        # fallback knobs (all off by default): an idle window, a warm floor, and one warm engine
+        # for a while after a checkpoint deploy (see ModelPolicy).
+        handed_off = bool(ready) and ready >= desired
+        ceiling = max(1, remaining)
+        floor = 0
+        if not handed_off:
+            warm_until = await self.state.get(DEPLOY_WARM_KEY + model)
+            floor = modal_floor(
+                model, self.fleet.environment, deploy_warm_until=warm_until, now=now
+            )
         await fallback.update_autoscaler.aio(
-            min_containers=0,
-            max_containers=max(1, remaining),
+            min_containers=min(floor, ceiling),
+            max_containers=ceiling,
             buffer_containers=0,
-            scaledown_window=2 if ready >= desired and ready else 60,
+            scaledown_window=2 if handed_off else policy.modal_idle_seconds,
         )
         await self.state.put(model, {"modal_slots": remaining})
         await primary.update_autoscaler.aio(
             min_containers=desired, max_containers=policy.max_capacity, buffer_containers=0
         )
         return ready, old_allocated, fallback_stats, desired
+
+    async def note_deploy(self, model):
+        """Start the model's post-deploy warm window (no-op unless its policy sets one)."""
+        seconds = policy_for(model).deploy_warm_seconds
+        if not seconds:
+            return False
+        await self.state.put(DEPLOY_WARM_KEY + model, self.clock() + seconds)
+        return True
 
     async def before_launch(self, model, revision, allocated):
         release = await self.serving_release()

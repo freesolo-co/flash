@@ -531,3 +531,54 @@ def test_host_shutdown_keeps_leases_for_readoption():
     asyncio.run(stop())
     assert released == []
     assert "keep" not in pool.replicas
+
+
+def test_modal_registration_starts_the_deploy_warm_window_first(tmp_path, monkeypatch):
+    from flash.serving.app import inference_provider
+
+    monkeypatch.setitem(
+        inference_provider.MODEL_POLICIES,
+        MODEL,
+        inference_provider.ModelPolicy(max_capacity=4, deploy_warm_seconds=600),
+    )
+
+    async def go():
+        pool, engine = make_pool(tmp_path)
+        order = []
+        original = pool.capacity.note_deploy
+
+        async def note_deploy(model):
+            order.append(("note", engine.calls[:]))
+            return await original(model)
+
+        refreshed = []
+
+        async def refresh(model):
+            refreshed.append(model)
+
+        pool.capacity.note_deploy = note_deploy
+        pool.capacity.refresh = refresh
+        pool.active = True
+        await pool.register(MODEL, SimpleNamespace(deployment_generation="g1"))
+        assert order == [("note", [])]  # the window opened before the engine was dispatched
+        assert [c[0] for c in engine.calls] == ["register"]
+        assert refreshed == [MODEL]
+        assert await pool.capacity.state.get("deploy_warm_until:" + MODEL) is not None
+        await pool.aclose()
+
+    run(go())
+
+
+def test_registration_survives_a_failed_deploy_window_write(tmp_path):
+    async def go():
+        pool, engine = make_pool(tmp_path)
+
+        async def broken(model):
+            raise RuntimeError("ledger unavailable")
+
+        pool.capacity.note_deploy = broken
+        await pool.register(MODEL, SimpleNamespace(deployment_generation="g1"))
+        assert [c[0] for c in engine.calls] == ["register"]
+        await pool.aclose()
+
+    run(go())

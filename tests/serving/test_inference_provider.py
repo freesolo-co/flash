@@ -222,7 +222,17 @@ def test_modal_gpu_selection_uses_actual_device_and_rejects_wrong_shapes():
     assert selected_gpu(options, "NVIDIA L40S", 48 * 2**30, 1) == "L40S"
     assert selected_gpu(options, "NVIDIA A100-SXM4-80GB", 80 * 2**30, 1) == "A100-80GB"
     assert selected_gpu(options, "NVIDIA A10", 24 * 2**30, 1) == "A10G"
-    for name, gib, count in [("NVIDIA L40", 48, 1), ("NVIDIA A100", 40, 1), ("NVIDIA L40S", 48, 2)]:
+    # Modal's A10G pool also hands out cards named "NVIDIA A10G" (22.1 GiB usable); rejecting them
+    # crash-looped 0.8B/4B container starts on 2026-12-07..12 (9 failed starts before one request).
+    assert selected_gpu(options, "NVIDIA A10G", 23_028 * 2**20, 1) == "A10G"
+    for name, gib, count in [
+        ("NVIDIA L40", 48, 1),
+        ("NVIDIA A100", 40, 1),
+        ("NVIDIA L40S", 48, 2),
+        ("NVIDIA A100-SXM4-40GB", 40, 1),
+        ("NVIDIA A10G", 16, 1),
+        ("NVIDIA A10GX", 24, 1),
+    ]:
         with pytest.raises(RuntimeError, match="unapproved GPU"):
             selected_gpu(options, name, gib * 2**30, count)
 
@@ -235,6 +245,7 @@ async def test_modal_load_selects_actual_profile_and_isolates_compiled_cache(mon
     from flash.serving.app.modal_engine import HostedModalEngine, _LoraEngineImpl
 
     monkeypatch.setenv("VLLM_CACHE_ROOT", "/cache/vllm")
+    monkeypatch.setenv("TRITON_CACHE_DIR", "/cache/triton")
     torch = SimpleNamespace(
         cuda=SimpleNamespace(
             get_device_name=lambda _: "NVIDIA L40S",
@@ -252,6 +263,8 @@ async def test_modal_load_selects_actual_profile_and_isolates_compiled_cache(mon
     assert engine.pinned_gpu == "L40S"
     assert engine.engine_overrides["serve_model_id"] == "Freesolo-Co/Qwen3.5-9B-FP8"
     assert os.environ["VLLM_CACHE_ROOT"] == "/cache/vllm/L40S"
+    # Triton JIT binaries + autotune winners persist on the volume, split per card like vLLM's.
+    assert os.environ["TRITON_CACHE_DIR"] == "/cache/triton/L40S"
     load.assert_awaited_once()
 
 
@@ -266,11 +279,42 @@ async def test_modal_load_selects_actual_profile_and_isolates_compiled_cache(mon
         {"max_capacity": 1.5},
         {"dev_max_capacity": 0},
         {"lambda_gpus": ("T4",)},
+        {"modal_idle_seconds": 1},
+        {"modal_idle_seconds": 60.0},
+        {"modal_warm_floor": -1},
+        {"modal_warm_floor": 3, "max_capacity": 2},
+        {"deploy_warm_seconds": -5},
+        {"deploy_warm_seconds": True},
     ],
 )
 def test_invalid_capacity_fails_before_deployment(kwargs):
     with pytest.raises(ValueError, match=r"capacity|lambda_gpus"):
         policy.ModelPolicy(**kwargs)
+
+
+def test_modal_cold_start_knobs_default_to_the_shipped_scale_to_zero_behaviour():
+    for model, config in policy.MODEL_POLICIES.items():
+        assert (config.modal_idle_seconds, config.modal_warm_floor) == (60, 0), model
+        assert config.deploy_warm_seconds == 0, model
+        assert policy.modal_floor(model, "main", deploy_warm_until=None, now=0) == 0
+
+
+def test_modal_floor_combines_warm_floor_and_deploy_window_in_main_only(monkeypatch):
+    model = "Qwen/Qwen3.5-0.8B"
+    monkeypatch.setitem(
+        policy.MODEL_POLICIES, model, policy.ModelPolicy(max_capacity=4, deploy_warm_seconds=600)
+    )
+    assert policy.modal_floor(model, "main", deploy_warm_until=1600, now=1000) == 1
+    assert policy.modal_floor(model, "main", deploy_warm_until=1600, now=1600) == 0
+    assert policy.modal_floor(model, "dev", deploy_warm_until=1600, now=1000) == 0
+    monkeypatch.setitem(
+        policy.MODEL_POLICIES, model, policy.ModelPolicy(max_capacity=4, modal_warm_floor=2)
+    )
+    assert policy.modal_floor(model, "main", deploy_warm_until=1600, now=1000) == 2
+    assert policy.modal_floor(model, "main") == 2
+    assert policy.modal_floor(model, "dev") == 0
+    with pytest.raises(ValueError, match="main or dev"):
+        policy.modal_floor(model, "staging")
 
 
 def test_shipping_policy_covers_catalog_and_requested_placement():
