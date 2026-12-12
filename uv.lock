@@ -1310,7 +1310,7 @@ wheels = [
 
 [[package]]
 name = "freesolo-flash"
-version = "1.5.48"
+version = "1.5.49"
 source = { editable = "." }
 
 [package.optional-dependencies]
@@ -1342,6 +1342,9 @@ dev = [
     { name = "tokenizers" },
     { name = "transformers" },
     { name = "uvicorn" },
+]
+env = [
+    { name = "freesolo" },
 ]
 gpu = [
     { name = "accelerate" },
@@ -1452,6 +1455,7 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.136,<1" },
     { name = "fastapi", marker = "extra == 'serving'", specifier = ">=0.136,<1" },
     { name = "freesolo", marker = "extra == 'dev'", specifier = ">=0.4.2" },
+    { name = "freesolo", marker = "extra == 'env'", specifier = ">=0.4.2" },
     { name = "freesolo", marker = "extra == 'gpu'", specifier = ">=0.4.2" },
     { name = "freesolo", marker = "extra == 'server'", specifier = ">=0.4.2" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27" },
@@ -1514,7 +1518,7 @@ requires-dist = [
     { name = "vllm", marker = "extra == 'gpu'", specifier = "==0.19.1" },
     { name = "vllm", marker = "extra == 'serve-runtime'", specifier = "==0.23.0" },
 ]
-provides-extras = ["custom", "gpu", "server", "serving", "serve-runtime", "dev"]
+provides-extras = ["custom", "env", "gpu", "server", "serving", "serve-runtime", "dev"]
 
 [package.metadata.requires-dev]
 dev = [
