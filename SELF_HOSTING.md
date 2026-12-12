@@ -192,6 +192,15 @@ instance's public address, session token and certificate from
 `main(client)` again; continue from `client.step` and `client.restored_state`. Custom
 billing still accumulates session time across attempts.
 
+`[custom] optimizer` fixes a session's optimizer: `"adamw"` (default; one AdamW, weight decay 0,
+over every trainable parameter) or `"muon"` (`torch.optim.Muon` with momentum 0.95, Nesterov,
+weight decay 0 and the `match_rms_adamw` learning-rate scale on the 2-D `lora_A`/`lora_B`
+matrices; AdamW on every other trainable parameter). `optim_step`'s `learning_rate` applies to
+both groups on the AdamW scale and gradient clipping stays global. Checkpoints record the
+optimizer; restoring one into a session with a different optimizer fails instead of loading
+mismatched optimizer state (checkpoints without the field are AdamW). `client.optimizer` and the
+session status report the active one.
+
 To qualify a configured account with paid resources, prepare a disposable private
 Azure artifact repository and run:
 
