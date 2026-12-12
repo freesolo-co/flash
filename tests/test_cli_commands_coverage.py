@@ -665,6 +665,24 @@ def test_a_finished_retried_run_still_tags_its_unnamed_console(capsys) -> None:
     assert "[superseded attempt=unknown; run failed on attempt=2]" in capsys.readouterr().out
 
 
+def test_a_newer_attempts_artifacts_outrank_a_stale_final_heartbeat(capsys) -> None:
+    """A replacement attempt can end before its first heartbeat is persisted, so the run's last
+    heartbeat still names the previous attempt. Its uploaded artifacts name the newer attempt:
+    that one is final and the older attempt's heartbeats are the superseded ones."""
+    run = {"state": "failed", "remote": None, "last_heartbeat": {"attempt": 0}}
+    commands._print_worker_output(
+        {
+            "console_rl_attempt0.txt": 'HEARTBEAT {"stage":"rl_step","step":9,"attempt":0}\n',
+            "error_sft_attempt1.txt": "boom\n",
+        },
+        current_attempt=commands.live_attempt_of(run),
+    )
+    out = capsys.readouterr().out
+    assert "[superseded attempt=0; run failed on attempt=1]" in out
+    assert "error_sft_attempt1.txt (attempt=1, final attempt; run failed)" in out
+    assert "attempt=0, previous attempt" in out
+
+
 def test_snapshot_distinguishes_teardown_from_an_unknown_attempt() -> None:
     """``remote: null`` means torn down; a failed lookup means unknown. They are not the same."""
     from flash.cli.commands.ops.worker_output import _NO_LIVE_WORKER, _snapshot_live_attempt

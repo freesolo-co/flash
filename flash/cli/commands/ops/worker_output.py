@@ -88,10 +88,13 @@ def _ended_section_name(name: str, attempt: int | None, ended: EndedRun) -> str:
 
 
 def _resolve_ended(sections: Mapping[str, str], ended: EndedRun) -> EndedRun:
-    """Fill an unknown final attempt from the highest attempt the uploaded artifacts name."""
-    if ended.final_attempt is not None:
-        return ended
+    """The run's final attempt: the later of the last heartbeat's attempt and the highest attempt
+    an uploaded artifact names. A replacement attempt can end before its first heartbeat is
+    persisted, leaving the heartbeat on the previous attempt (see ``costs._attempt_meters``); its
+    artifacts still name the newer attempt, so they win."""
     named = [a for a in (_artifact_attempt(name) for name in sections) if a is not None]
+    if ended.final_attempt is not None:
+        named.append(ended.final_attempt)
     return EndedRun(ended.state, max(named)) if named else ended
 
 
