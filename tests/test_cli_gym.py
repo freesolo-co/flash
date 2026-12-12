@@ -849,3 +849,17 @@ def test_deploy_wait_never_outlasts_its_budget(backend, monkeypatch, capsys):
     assert reads == [2.0]
     assert clock["now"] == 7.0
     assert "not ready yet" in capsys.readouterr().err
+
+
+def test_start_follow_json_is_json_lines(backend, monkeypatch, capsys) -> None:
+    _, replies = backend
+    monkeypatch.setenv("FLASH_STYLE", "1")
+    monkeypatch.setattr(gym_commands, "FOLLOW_INTERVAL_SECONDS", 0)
+    message = {"id": "m1", "author": "agent", "createdAt": "t", "content": "on it"}
+    replies[("POST", "/api/training/jobs")] = {"ok": True, "job": _job()}
+    replies[("GET", f"/api/training/jobs/{JOB}")] = {"ok": True, "job": _job(status="succeeded")}
+    replies[("GET", f"/api/training/jobs/{JOB}/messages")] = {"ok": True, "messages": [message]}
+
+    assert _run(["gym", "start", "--project", PROJECT, "--prompt", PROMPT, "-f", "--json"]) == 0
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert lines == [_job(), message]

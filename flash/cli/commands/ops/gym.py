@@ -213,9 +213,15 @@ def cmd_gym_start(args) -> int:
         request["datasetUploads"] = uploads
     job = start_gym_run(request, api_key)
     if getattr(args, "follow", False):
-        # the id first, so a caller holding stdout still learns it, then the thread.
-        print(job["jobId"], flush=True)
-        return _follow(job["jobId"], api_key, _read_messages, _print_message, follow=True)
+        if getattr(args, "json", False):
+            # JSON lines throughout: the queued job, then each full message object.
+            print(json.dumps(job), flush=True)
+            show = _print_json_line
+        else:
+            # the id first, so a caller holding stdout still learns it, then the thread.
+            print(job["jobId"], flush=True)
+            show = _print_message
+        return _follow(job["jobId"], api_key, _read_messages, show, follow=True)
     if getattr(args, "json", False):
         print(json.dumps(job, indent=2))
     elif render.styled():
@@ -320,6 +326,10 @@ def _print_message(message: dict[str, Any]) -> None:
         print(json.dumps({"author": author, "createdAt": when, "content": content}))
 
 
+def _print_json_line(row: dict[str, Any]) -> None:
+    print(json.dumps(row))
+
+
 def _read_messages(job: dict[str, Any], api_key: str) -> list[dict[str, Any]]:
     return list_gym_messages(job, api_key)
 
@@ -355,7 +365,7 @@ def cmd_gym_messages(args) -> int:
         print(json.dumps(list_gym_messages(get_gym_run(args.job_id, api_key), api_key), indent=2))
         return 0
     # --json --follow: each full message object as one JSON line, styled terminal or not.
-    show = (lambda row: print(json.dumps(row))) if as_json else _print_message
+    show = _print_json_line if as_json else _print_message
     return _follow(args.job_id, api_key, _read_messages, show, follow=follow)
 
 
