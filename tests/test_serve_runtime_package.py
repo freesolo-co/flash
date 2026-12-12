@@ -93,7 +93,8 @@ def test_serve_runtime_extra_is_independent_and_pinned() -> None:
     # to pyproject without re-locking leaves provides-extras stale, and the image build dies at that
     # step even though every assertion above still passes.
     assert (
-        'provides-extras = ["custom", "gpu", "server", "serving", "serve-runtime", "dev"]' in lock
+        'provides-extras = ["custom", "env", "gpu", "server", "serving", "serve-runtime", "dev"]'
+        in lock
     )
     # both vllm builds are recorded side by side; that is what the gpu/serve-runtime conflict buys.
     assert (
