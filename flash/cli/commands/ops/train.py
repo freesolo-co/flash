@@ -440,6 +440,38 @@ def _warn_if_wandb_requested_without_key(
     print(render.warn(message) if render.styled() else f"warning: {message}", file=sys.stderr)
 
 
+def _background_summary_lines(status: dict) -> list[str]:
+    """What a `--background` submit needs to say: the run, its state and quote, what to run next."""
+    run_id = str(status.get("run_id") or "")
+    lines = [f"submitted {run_id} (state: {status.get('state') or 'unknown'})"]
+    total = status.get("estimated_cost_usd")
+    if isinstance(total, (int, float)) and not isinstance(total, bool):
+        expected = _server_quote_expected(status, float(total))
+        if expected is not None:
+            lines.append(
+                f"cost: ~{format_usd(expected)} expected, {format_usd(float(total))} estimate "
+                "(billed on metered training time)"
+            )
+        else:
+            lines.append(f"cost: {format_usd(float(total))} estimate")
+    lines += [
+        f"status: {CLI_NAME} runs status {run_id}",
+        f"logs:   {CLI_NAME} runs log {run_id} --follow",
+        f"cancel: {CLI_NAME} runs cancel {run_id}",
+    ]
+    return lines
+
+
+def _print_background_summary(status: dict) -> None:
+    head, *rest = _background_summary_lines(status)
+    if render.styled():
+        print(render.ok(head))
+        for line in rest:
+            print(render.arrow(line))
+    else:
+        print("\n".join([head, *rest]))
+
+
 def cmd_train(args) -> int:
     if getattr(args, "cost", False):
         return _cmd_train_cost(args)
@@ -501,7 +533,7 @@ def cmd_train(args) -> int:
                 "rejected for insufficient balance when you submit it for real.",
                 file=sys.stderr,
             )
-        if render.styled():
+        if render.styled() and not getattr(args, "json", False):
             print(
                 render.object_panel(
                     "train", status, "dry run — validated by the server, not submitted"
@@ -533,10 +565,10 @@ def cmd_train(args) -> int:
         spec.gpu.type or "auto",
     )
     if args.background:
-        if render.styled():
-            print(render.object_panel("train", status, "submitted (running in background)"))
-        else:
+        if getattr(args, "json", False):
             print(json.dumps(status, indent=2))
+        else:
+            _print_background_summary(status)
         return 0
     if render.styled():
         print(render.submitted(run_id), file=sys.stderr)

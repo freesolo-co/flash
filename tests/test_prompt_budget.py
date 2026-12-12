@@ -69,6 +69,7 @@ def _train_args(config, *, dry_run: bool = False):
         extra_configs=[],
         dry_run=dry_run,
         background=not dry_run,
+        json=True,
     )
 
 
