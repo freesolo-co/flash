@@ -21,6 +21,21 @@ _IMAGE_TRAINING_MODELS = frozenset(
         "Qwen/Qwen3.6-35B-A3B",
     }
 )
+# Checkpoints whose architecture carries a vision tower (Qwen3_5[Moe]ForConditionalGeneration), so
+# the vllm rollout engine loads and profiles it whether or not the run trains on images. This is an
+# architecture fact, deliberately separate from the image-training product gate above: the 0.8B and
+# 4B are text-only for training but still pay the vision engine's runtime memory.
+_VISION_TOWER_MODELS = frozenset(
+    {
+        "Qwen/Qwen3.5-0.8B",
+        "Qwen/Qwen3.5-0.8B-Base",
+        "Qwen/Qwen3.5-4B",
+        "Qwen/Qwen3.5-9B",
+        "Qwen/Qwen3.5-9B-Base",
+        "Qwen/Qwen3.8-27B",
+        "Qwen/Qwen3.6-35B-A3B",
+    }
+)
 
 
 # Native templates qualified against the shared Qwen3 coder grammar and replay contract.
@@ -42,6 +57,12 @@ def supports_image_training(model: str | ModelInfo | None) -> bool:
     """Return whether a curated model supports image-bearing SFT and GRPO."""
     model_id = model.id if isinstance(model, ModelInfo) else model
     return bool(model_id and model_id in _IMAGE_TRAINING_MODELS)
+
+
+def loads_vision_tower(model: str | ModelInfo | None) -> bool:
+    """Return whether a curated model's vllm engine loads a vision tower (any training mode)."""
+    model_id = model.id if isinstance(model, ModelInfo) else model
+    return bool(model_id and model_id in _VISION_TOWER_MODELS)
 
 
 def samples_on_policy(algorithm: str) -> bool:

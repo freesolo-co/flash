@@ -44,8 +44,8 @@ def _vlm_util(total_gb, *, tp=1, sleep=True, reserve=None):
 def test_reserve_applies_to_vision_models_only():
     assert supports_image_training(VLM)
     assert vision_engine_reserve_gb(VLM) == _VLM_ENGINE_RESERVE_GB
-    text_only = next(m for m in MODELS if not supports_image_training(m))
-    assert vision_engine_reserve_gb(text_only) == 0.0
+    # an uncataloged checkpoint has no known vision tower, so it keeps the text-only budget.
+    assert vision_engine_reserve_gb("example-org/text-only-model") == 0.0
 
 
 def test_h100_vlm_engine_has_a_kv_pool_beyond_the_failed_budget():
