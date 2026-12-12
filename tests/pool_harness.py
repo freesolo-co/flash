@@ -96,7 +96,7 @@ def build_scheduler(tmp_path, *, gpu_bytes=1 << 30, cpu_bytes=1 << 30, model=Non
         max_tokens=128,
         max_batch=16,
         max_lora_rank=16,
-        pack_tokens=512,
+        pack_tokens=4096,
     )
     pager = Pager(
         device="cpu", gpu_bytes=gpu_bytes, cpu_bytes=cpu_bytes, directory=tmp_path / "paged"

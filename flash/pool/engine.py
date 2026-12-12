@@ -17,6 +17,18 @@ from pathlib import Path
 from flash.pool.lora import Route
 
 LOGIT_CHUNK = 1024
+WIDTH_BUCKET = 256
+
+
+def bucket_width(length):
+    """Pad a pass's width up to a multiple of ``WIDTH_BUCKET`` tokens.
+
+    Qwen3.5's Gated DeltaNet kernels (fla Triton/TileLang) compile per sequence length: a new
+    width cost ~90 s on an H100 the first time it was seen, which in a shared pool stalls every
+    tenant. Bucketing bounds the distinct widths to max_tokens / 256; right padding is exact
+    because the model is causal and padded positions are never scored.
+    """
+    return -(-length // WIDTH_BUCKET) * WIDTH_BUCKET
 
 
 @dataclass
@@ -99,7 +111,7 @@ class PoolEngine:
         packs, current, longest = [], [], 0
         for work in works:
             for row in work.rows:
-                length = len(row.tokens) - 1
+                length = bucket_width(len(row.tokens) - 1)
                 widest = max(longest, length)
                 if current and (widest * (len(current) + 1) > self.pack_tokens):
                     packs.append(current)
@@ -114,7 +126,7 @@ class PoolEngine:
         """One packed forward (and backward when ``grad``); returns per-entry results."""
         import torch
 
-        width = max(len(row.tokens) - 1 for _, row in pack)
+        width = bucket_width(max(len(row.tokens) - 1 for _, row in pack))
         ids = torch.full((len(pack), width), self._pad_id(), dtype=torch.long)
         for index, (_, row) in enumerate(pack):
             ids[index, : len(row.tokens) - 1] = torch.tensor(row.tokens[:-1])
