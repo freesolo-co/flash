@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11, <3.13"
 resolution-markers = [
     "python_full_version >= '3.12' and sys_platform == 'darwin' and extra != 'extra-14-freesolo-flash-custom' and extra != 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime'",
@@ -329,7 +329,7 @@ wheels = [
 
 [[package]]
 name = "azure-identity"
-version = "1.27.0"
+version = "1.27.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "azure-core" },
@@ -338,9 +338,9 @@ dependencies = [
     { name = "msal-extensions" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/cf/33/0b881d0093d64c965bb20fcf71b806c7097881b544a2a55d519cdcf3bab9/azure_identity-1.27.0.tar.gz", hash = "sha256:6a4c50e25e8e9a47b324a95ad024897e56cb3c6241e0094e93b126a2bf71edc5", size = 331360, upload-time = "2026-10-26T21:17:39.095Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d9/39/c0fe0bf8ebcae3dfbd2490718a0a427b5c625f6b81dadad022c38a2f0cc7/azure_identity-1.27.1.tar.gz", hash = "sha256:27f2bab0b12b159128ea9d8c3b4afeb4b15254f042d8935f031f953b27454e23", size = 335193, upload-time = "2026-12-01T18:06:44.605Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/29/1e/6a2fe486576f41884a120ef7b2c3774f334f9143402fb73650c67db94ddd/azure_identity-1.27.0-py3-none-any.whl", hash = "sha256:92fd2a93c0d2f777dac6c04e5fd7d5734f6643582b983544ef66b4575844e46d", size = 203474, upload-time = "2026-10-26T21:17:40.92Z" },
+    { url = "https://files.pythonhosted.org/packages/63/d9/30dc4648e8655a1c8bc8961f03e26bb486970a87feb48e8fff0e63630deb/azure_identity-1.27.1-py3-none-any.whl", hash = "sha256:a6b87817ee08c59e79bc082698b247ab26ee9db368322437acb623fb29b21b13", size = 204086, upload-time = "2026-12-01T18:06:46.773Z" },
 ]
 
 [[package]]
@@ -440,7 +440,7 @@ name = "cffi"
 version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "implementation_name != 'PyPy' or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "pycparser", marker = "implementation_name != 'PyPy'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/eb/56/b1ba7935a17738ae8453301356628e8147c79dbb825bcbc73dc7401f9846/cffi-2.0.0.tar.gz", hash = "sha256:44d1b5909021139fe36001ae048dbdde8214afa20200eda0f64c068cac5d5529", size = 523588, upload-time = "2025-09-08T23:24:04.541Z" }
 wheels = [
@@ -517,7 +517,7 @@ name = "click"
 version = "8.4.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "colorama", marker = "sys_platform == 'win32'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/76/d4/81420972a676e8ffea40450d8c8c92943e7218a78fe9b64359836cc9876b/click-8.4.2.tar.gz", hash = "sha256:9a6cea6e60b17ebe0a44c5cc636d94f09bd66142c1cd7d8b4cd731c4917a15f6", size = 338000, upload-time = "2026-06-24T17:45:15.148Z" }
 wheels = [
@@ -595,7 +595,7 @@ name = "cryptography"
 version = "50.0.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cffi", marker = "platform_python_implementation != 'PyPy' or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "cffi", marker = "platform_python_implementation != 'PyPy'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9d/af/182eb91b0df3fe75c4d9f26fe70684569566745f6ba7e5c9c73a862c5252/cryptography-50.0.2.tar.gz", hash = "sha256:7b46165bb56eb4704e2eaaf86f3c940d19154535d9b0ca7d6d590b04060e00d5", size = 880623, upload-time = "2026-09-30T15:30:04.884Z" }
 wheels = [
@@ -661,7 +661,7 @@ resolution-markers = [
     "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-gpu' and extra != 'extra-14-freesolo-flash-serve-runtime'",
 ]
 dependencies = [
-    { name = "cuda-pathfinder", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-custom') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-custom') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "cuda-pathfinder", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-custom') or (sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-custom') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a9/2b/ebcbb60aa6dba830474cd360c42e10282f7a343c0a1f58d24fbd3b7c2d77/cuda_bindings-12.9.4-cp311-cp311-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a6a429dc6c13148ff1e27c44f40a3dd23203823e637b87fd0854205195988306", size = 11840604, upload-time = "2025-10-21T14:51:34.565Z" },
@@ -685,7 +685,7 @@ resolution-markers = [
     "python_full_version < '3.12' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "cuda-pathfinder", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "cuda-pathfinder", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/51/6b/457ca12dad3ee9bfcc9a545cfd6b64b359ba49de40f776f6e028e678f262/cuda_bindings-13.3.1-cp311-cp311-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:c5879712accf6e14bb01aa5e67440eb84998b8d104b509cc7a6dc0b8f656a474", size = 6053539, upload-time = "2026-05-29T23:11:43.19Z" },
@@ -701,8 +701,8 @@ name = "cuda-core"
 version = "1.0.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cuda-pathfinder", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "numpy", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "cuda-pathfinder", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "numpy", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/41/4b/4ac1d0639241da756c634add606f93a7f3a39bef12f70e1fb4b40cc53c21/cuda_core-1.0.1-cp311-cp311-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:3effd11283bc46fd06348c2fd18a0941ba7718a6f447343858c944c1a93a6dab", size = 4784340, upload-time = "2026-05-12T20:11:23.961Z" },
@@ -734,7 +734,7 @@ resolution-markers = [
     "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-gpu' and extra != 'extra-14-freesolo-flash-serve-runtime'",
 ]
 dependencies = [
-    { name = "cuda-bindings", version = "12.9.4", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra != 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "cuda-bindings", version = "12.9.4", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/af/f3/6b032a554019cfb3447e671798c1bd3e79b5f1af20d10253f56cea269ef2/cuda_python-12.9.4-py3-none-any.whl", hash = "sha256:d2cacea882a69863f1e7d27ee71d75f0684f4c76910aff839067e4f89c902279", size = 7594, upload-time = "2025-10-21T14:55:12.846Z" },
@@ -753,9 +753,9 @@ resolution-markers = [
     "python_full_version < '3.12' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "cuda-bindings", version = "13.3.1", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "cuda-core", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "cuda-pathfinder", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "cuda-bindings", version = "13.3.1", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "cuda-core", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "cuda-pathfinder", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/38/31/7ff3f7768eded7535c621abc2fecb9d181a34ea4cae3afe682feb796f242/cuda_python-13.3.1-py3-none-any.whl", hash = "sha256:280b014139ab447b6dd70a377db1596f310d6e887d9d342e6651b919ec145fb3", size = 8295, upload-time = "2026-05-29T23:28:47.012Z" },
@@ -1465,13 +1465,13 @@ requires-dist = [
     { name = "jinja2", marker = "extra == 'server'", specifier = ">=3.1.0" },
     { name = "jsonschema", marker = "extra == 'dev'", specifier = ">=4.23" },
     { name = "jsonschema", marker = "extra == 'server'", specifier = ">=4.23" },
-    { name = "modal", marker = "extra == 'dev'", specifier = "==1.6.4" },
-    { name = "modal", marker = "extra == 'server'", specifier = "==1.6.4" },
-    { name = "modal", marker = "extra == 'serving'", specifier = "==1.6.4" },
+    { name = "modal", marker = "extra == 'dev'", specifier = "==1.7.0" },
+    { name = "modal", marker = "extra == 'server'", specifier = "==1.7.0" },
+    { name = "modal", marker = "extra == 'serving'", specifier = "==1.7.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.13.0" },
-    { name = "opentelemetry-api", marker = "extra == 'dev'", specifier = ">=1.44,<1.46" },
-    { name = "opentelemetry-api", marker = "extra == 'server'", specifier = ">=1.44,<1.46" },
-    { name = "opentelemetry-api", marker = "extra == 'serving'", specifier = ">=1.44,<1.46" },
+    { name = "opentelemetry-api", marker = "extra == 'dev'", specifier = ">=1.44,<1.47" },
+    { name = "opentelemetry-api", marker = "extra == 'server'", specifier = ">=1.44,<1.47" },
+    { name = "opentelemetry-api", marker = "extra == 'serving'", specifier = ">=1.44,<1.47" },
     { name = "orjson", marker = "extra == 'dev'", specifier = ">=3.10" },
     { name = "orjson", marker = "extra == 'server'", specifier = ">=3.10" },
     { name = "orjson", marker = "extra == 'serving'", specifier = ">=3.10.0" },
@@ -1769,7 +1769,7 @@ dependencies = [
     { name = "click" },
     { name = "filelock" },
     { name = "fsspec" },
-    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'" },
     { name = "httpx" },
     { name = "packaging" },
     { name = "pyyaml" },
@@ -2286,7 +2286,7 @@ wheels = [
 
 [[package]]
 name = "modal"
-version = "1.6.4"
+version = "1.7.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -2303,9 +2303,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "watchfiles" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9d/e3/d2204428fcbce9e017cb9a3daac5eb55f3bed9253adadd802ffe27f4d45c/modal-1.6.4.tar.gz", hash = "sha256:3c94bbe27444dbb1ce3631f7be5b16ef6e21a7b126a485a6feb3fcd62343abe6", size = 1057595, upload-time = "2026-11-12T04:15:34.357Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fe/73/093f135f29c9e217c4abaefca8330d08302e4e26936d8e3f864f623b6ddb/modal-1.7.0.tar.gz", hash = "sha256:32f9ebb3b55ff10fca694dc10c5ebebbc83c2cac85248f6042f3987997762e66", size = 1044266, upload-time = "2026-12-01T04:40:38.092Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e2/83/4ba3719b4367ecd2bd295e993767f9db45722e35a08f6fc7350c9bcc4d2b/modal-1.6.4-py3-none-any.whl", hash = "sha256:1bb631edeb7c4eae86be330430924784bf54b646cd16dc996a229c1ef81f6c9d", size = 1190877, upload-time = "2026-11-12T04:15:31.029Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/1e/7f6b8a36058e57a1d831cf9557e55532509fe2187017c0cfae4ec913c4a1/modal-1.7.0-py3-none-any.whl", hash = "sha256:bdabc75f7946dbf0666f5f466cdda1c86878747856e4b807ac91abd44f1bd859", size = 1177777, upload-time = "2026-12-01T04:40:35.969Z" },
 ]
 
 [[package]]
@@ -2459,7 +2459,7 @@ version = "2.4.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ast-serialize" },
-    { name = "librt", marker = "platform_python_implementation != 'PyPy' or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "librt", marker = "platform_python_implementation != 'PyPy'" },
     { name = "mypy-extensions" },
     { name = "pathspec" },
     { name = "typing-extensions" },
@@ -2819,7 +2819,7 @@ name = "nvidia-cudnn-cu12"
 version = "9.10.2.21"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas-cu12", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-custom') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-cublas-cu12", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-custom') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/fa/41/e79269ce215c857c935fd86bcfe91a451a584dfc27f1e068f568b9ad1ab7/nvidia_cudnn_cu12-9.10.2.21-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:c9132cc3f8958447b4910a1720036d9eff5928cc3179b0a51fb6d167c6cc87d8", size = 705026878, upload-time = "2025-06-06T21:52:51.348Z" },
@@ -2832,7 +2832,7 @@ name = "nvidia-cudnn-cu13"
 version = "9.19.0.56"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-cublas", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f1/84/26025437c1e6b61a707442184fa0c03d083b661adf3a3eecfd6d21677740/nvidia_cudnn_cu13-9.19.0.56-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:6ed29ffaee1176c612daf442e4dd6cfeb6a0caa43ddcbeb59da94953030b1be4", size = 433781201, upload-time = "2026-02-03T20:40:53.805Z" },
@@ -2889,7 +2889,7 @@ name = "nvidia-cufft"
 version = "12.0.0.61"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-nvjitlink", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-nvjitlink", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/8b/ae/f417a75c0259e85c1d2f83ca4e960289a5f814ed0cea74d18c353d3e989d/nvidia_cufft-12.0.0.61-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:2708c852ef8cd89d1d2068bdbece0aa188813a0c934db3779b9b1faa8442e5f5", size = 214053554, upload-time = "2025-09-04T08:31:38.196Z" },
@@ -2902,7 +2902,7 @@ name = "nvidia-cufft-cu12"
 version = "11.3.3.83"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-nvjitlink-cu12", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-custom') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-nvjitlink-cu12", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-custom') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/bc/7771846d3a0272026c416fbb7e5f4c1f146d6d80704534d0b187dd6f4800/nvidia_cufft_cu12-11.3.3.83-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:848ef7224d6305cdb2a4df928759dca7b1201874787083b6e7550dd6765ce69a", size = 193109211, upload-time = "2025-03-07T01:44:56.873Z" },
@@ -2953,9 +2953,9 @@ name = "nvidia-cusolver"
 version = "12.0.4.66"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-cusparse", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-nvjitlink", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-cublas", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-cusparse", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-nvjitlink", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c8/c3/b30c9e935fc01e3da443ec0116ed1b2a009bb867f5324d3f2d7e533e776b/nvidia_cusolver-12.0.4.66-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:02c2457eaa9e39de20f880f4bd8820e6a1cfb9f9a34f820eb12a155aa5bc92d2", size = 223467760, upload-time = "2025-09-04T08:33:04.222Z" },
@@ -2968,9 +2968,9 @@ name = "nvidia-cusolver-cu12"
 version = "11.7.3.90"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas-cu12", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-custom') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-cusparse-cu12", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-custom') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-nvjitlink-cu12", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-custom') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-cublas-cu12", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-custom') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-cusparse-cu12", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-custom') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-nvjitlink-cu12", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-custom') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c8/32/f7cd6ce8a7690544d084ea21c26e910a97e077c9b7f07bf5de623ee19981/nvidia_cusolver_cu12-11.7.3.90-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:db9ed69dbef9715071232caa9b69c52ac7de3a95773c2db65bdba85916e4e5c0", size = 267229841, upload-time = "2025-03-07T01:46:54.356Z" },
@@ -2983,7 +2983,7 @@ name = "nvidia-cusparse"
 version = "12.6.3.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-nvjitlink", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-nvjitlink", marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f8/94/5c26f33738ae35276672f12615a64bd008ed5be6d1ebcb23579285d960a9/nvidia_cusparse-12.6.3.3-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:80bcc4662f23f1054ee334a15c72b8940402975e0eab63178fc7e670aa59472c", size = 162155568, upload-time = "2025-09-04T08:33:42.864Z" },
@@ -2996,7 +2996,7 @@ name = "nvidia-cusparse-cu12"
 version = "12.5.8.93"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-nvjitlink-cu12", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-custom') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-nvjitlink-cu12", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-custom') or (sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/bc/f7/cd777c4109681367721b00a106f491e0d0d15cfa1fd59672ce580ce42a97/nvidia_cusparse_cu12-12.5.8.93-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:9b6c161cb130be1a07a27ea6923df8141f3c295852f4b260c65f18f3e0a091dc", size = 288117129, upload-time = "2025-03-07T01:47:40.407Z" },
@@ -3045,8 +3045,8 @@ name = "nvidia-cutlass-dsl-libs-base"
 version = "4.5.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cuda-python", version = "12.9.4", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra != 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "cuda-python", version = "13.3.1", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "cuda-python", version = "12.9.4", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'darwin' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "cuda-python", version = "13.3.1", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'emscripten' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-gpu') or (sys_platform == 'win32' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
     { name = "numpy" },
     { name = "typing-extensions" },
 ]
@@ -3254,26 +3254,26 @@ wheels = [
 
 [[package]]
 name = "opentelemetry-api"
-version = "1.45.2"
+version = "1.46.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/19/14/cf3a6b6448849656e1e5f4e2101f3988dc6789724050096aba1bc5ccf592/opentelemetry_api-1.45.2.tar.gz", hash = "sha256:d7b0008e21e5fd61cbe7a7f34ca3b6905a78ab677d9bc395e299359c75cda6b4", size = 73277, upload-time = "2026-10-29T17:29:37.888Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7d/b0/99de1d44362c8cafb4ea383f28274fd5af2c06ca538983c912e1f9a6ec67/opentelemetry_api-1.46.1.tar.gz", hash = "sha256:070965952c8c5c5fe4784b19c1a413aaa9d4f9e0651bc3cbac4aa8a74888acd9", size = 85301, upload-time = "2026-12-04T21:26:03.53Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a9/2d/610db864d7513158cebb8f36cc88e67e73bd6c7aa1905ef18d89e1281c81/opentelemetry_api-1.45.2-py3-none-any.whl", hash = "sha256:2cbd737377e710ee740d261c94e93fa0f08e6d037c18f17513cc0a2d94479a34", size = 60335, upload-time = "2026-10-29T17:29:06.955Z" },
+    { url = "https://files.pythonhosted.org/packages/f1/f0/20152aa78eaed1f3546b5ab5694084370244c562f930f74c4ad8a31170dd/opentelemetry_api-1.46.1-py3-none-any.whl", hash = "sha256:d1250d198381c8e55dc42239e073a9c413cd4149281419971ab766f9e8e2e4b5", size = 65371, upload-time = "2026-12-04T21:25:41.64Z" },
 ]
 
 [[package]]
 name = "opentelemetry-exporter-http-transport"
-version = "0.66b1"
+version = "0.67b1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "opentelemetry-api" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/62/0c/e3ebdb4b507f66afcc905e6885a4946969bd75b45988492643356fbbdc63/opentelemetry_exporter_http_transport-0.66b1.tar.gz", hash = "sha256:443080203bf52586ce0b2ad901e8951c61833eab1aa539ae6f1f16fe9e8e7952", size = 11693, upload-time = "2026-10-06T17:32:59.65Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6d/5c/e30fb963046b21ae262c50f7260798ed96c4b038d82911c3615f127a4840/opentelemetry_exporter_http_transport-0.67b1.tar.gz", hash = "sha256:2e55ea4688b72b235959863f049d086028cf07adbcae7b7f92921bba19080645", size = 15456, upload-time = "2026-12-04T21:26:04.822Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/04/69/6af86ff66492b481c6a4c05dcfd68beb47ed8ba046440a26a2aac76b95c7/opentelemetry_exporter_http_transport-0.66b1-py3-none-any.whl", hash = "sha256:2f95404bdee7f9d2d529c7de56c7bd86d014d774d8fbf137810e0167f8a492bf", size = 12155, upload-time = "2026-10-06T17:32:35.454Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/a2/76d6fe417e3aab5ebdc899aea3d25d4c4f9ffa65f1dbb3eb055229ef8b19/opentelemetry_exporter_http_transport-0.67b1-py3-none-any.whl", hash = "sha256:6033e0c5e4bbd071027c35d0672e007212442d4000581161bb68ebc1c92c58a6", size = 14538, upload-time = "2026-12-04T21:25:43.431Z" },
 ]
 
 [package.optional-dependencies]
@@ -3283,44 +3283,44 @@ requests = [
 
 [[package]]
 name = "opentelemetry-exporter-otlp"
-version = "1.45.1"
+version = "1.46.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "opentelemetry-exporter-otlp-proto-grpc" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e3/6f/5a561048ea372894f22f58f70e8478e4cd97d9a4e2d6f014559584a29bc5/opentelemetry_exporter_otlp-1.45.1.tar.gz", hash = "sha256:d0ac35592e77663a9fabf2740b4818c57196b1b764e0c8449d0d7bb2c7b2bc67", size = 6094, upload-time = "2026-10-06T17:33:00.966Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4f/c2/ab06e0b3ef376c865af78d2be6ee6b6cab7f99944a24c1cb6d3a9bf95ed9/opentelemetry_exporter_otlp-1.46.1.tar.gz", hash = "sha256:d05ed8e6872239c3d08d1dd9ba304b11aa78b367888fa304f97fdc8574deda85", size = 6100, upload-time = "2026-12-04T21:26:05.847Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/36/e1/68c28d7da4482ce882a640b2c61405a78284c0a3a17a4db125647189b0b7/opentelemetry_exporter_otlp-1.45.1-py3-none-any.whl", hash = "sha256:ef3910d32b36ccbaf62390189759bd43a8109885e2d50b738ed9c9b255bf5cb5", size = 6730, upload-time = "2026-10-06T17:32:37.236Z" },
+    { url = "https://files.pythonhosted.org/packages/86/00/468396a5288ae0aacbf11040c44498f517ec933b96fc2cfb92f5c3dbf2eb/opentelemetry_exporter_otlp-1.46.1-py3-none-any.whl", hash = "sha256:a1b994008be8f604b6cc77d7597104bb639477121e6214cf283e84ea5faf2097", size = 6736, upload-time = "2026-12-04T21:25:45.024Z" },
 ]
 
 [[package]]
 name = "opentelemetry-exporter-otlp-common"
-version = "0.66b1"
+version = "0.67b1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "opentelemetry-sdk" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/cb/19/41de712173f43057e4532d42ece7d0c6d4210d353e5752433cb14987643f/opentelemetry_exporter_otlp_common-0.66b1.tar.gz", hash = "sha256:6b1403487a2185ac1feb45fd5546fdf8630ce71c36bcefaadf51e2130e9e23f9", size = 14325, upload-time = "2026-10-06T17:33:01.725Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cb/e6/ce2dccabd4ae43a1ad70b8b16d7fb2545caad25eb139e145d31505d435a0/opentelemetry_exporter_otlp_common-0.67b1.tar.gz", hash = "sha256:86e3687eccce3a4c6adc4c499050c51c8f88c8b8bb4708373500ed7a8df947fb", size = 14528, upload-time = "2026-12-04T21:26:06.358Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fc/39/8c23d67665c762aa51840fa06f86e902e8f6f1693bc8d7e3d98cd6e2f753/opentelemetry_exporter_otlp_common-0.66b1-py3-none-any.whl", hash = "sha256:00ff8592c3a7cb729ff3fdc7ffa12372c243bdf2163e80c180994d0c7bd83ee9", size = 12385, upload-time = "2026-10-06T17:32:38.177Z" },
+    { url = "https://files.pythonhosted.org/packages/fa/72/83e7c71bfdb1912922b35d53f06171bd31ddb8e812d63b173f3df9083cf4/opentelemetry_exporter_otlp_common-0.67b1-py3-none-any.whl", hash = "sha256:44c546c30665de895347b37aab81dc7ae73d477bf740aae9ef28431b522d4015", size = 12509, upload-time = "2026-12-04T21:25:45.915Z" },
 ]
 
 [[package]]
 name = "opentelemetry-exporter-otlp-proto-common"
-version = "1.45.1"
+version = "1.46.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "opentelemetry-proto" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c1/8e/65e85e5137991a3c493b11682151d198638a5bc1dd4b4c5f67e013c57d7c/opentelemetry_exporter_otlp_proto_common-1.45.1.tar.gz", hash = "sha256:2e4adcc3a67bcf57804fc49514f0ef64974ca7590aa3491da389852b4a0628f6", size = 18873, upload-time = "2026-10-06T17:33:04.471Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4b/cd/45da1ba26eb0e895d13c3289d6c1d629b785327d508207fa4032bdae65c7/opentelemetry_exporter_otlp_proto_common-1.46.1.tar.gz", hash = "sha256:5f41c35139e0979c1eb5268cebdb4beed84fbd53f957c966a886f77b28669d95", size = 20039, upload-time = "2026-12-04T21:26:08.628Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/84/aa/92f225d353904e7f70b8b3e3c1b02db0cf56f744c2e83c581dc372e78873/opentelemetry_exporter_otlp_proto_common-1.45.1-py3-none-any.whl", hash = "sha256:2f446183ae7047b036226f1d846c41a834b0e8755ad13b51a51dd38952eb466c", size = 15393, upload-time = "2026-10-06T17:32:41.911Z" },
+    { url = "https://files.pythonhosted.org/packages/66/00/d9411780634917e0303e458841c60ce667e68c843575c0b258027b699f22/opentelemetry_exporter_otlp_proto_common-1.46.1-py3-none-any.whl", hash = "sha256:5af8affe98740d4c20e413bff798f91331ded047a8d1e6ddafc75251a450e0bc", size = 15929, upload-time = "2026-12-04T21:25:49.343Z" },
 ]
 
 [[package]]
 name = "opentelemetry-exporter-otlp-proto-grpc"
-version = "1.45.1"
+version = "1.46.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "googleapis-common-protos" },
@@ -3332,14 +3332,14 @@ dependencies = [
     { name = "opentelemetry-sdk" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d6/00/a82af0be959dc58495740b169c6669a86e0811f6cd353a01eda34d255db3/opentelemetry_exporter_otlp_proto_grpc-1.45.1.tar.gz", hash = "sha256:3b3dcfbfdcb4e35149fcf309972282054b45228f5c10547d0095d6578510a9a0", size = 25997, upload-time = "2026-10-06T17:33:05.114Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ea/06/b5c68ba691c9df014bfc4d561b9f8c02350ba984c12907b1eceb0383ed3a/opentelemetry_exporter_otlp_proto_grpc-1.46.1.tar.gz", hash = "sha256:f63596ab0b0558261d32c1d6c0dd0aa79e0fb278f1a0946003e04958e1d1efc7", size = 28893, upload-time = "2026-12-04T21:26:09.163Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4d/46/2d1da202f1e17c81aae7efcf702898d524b46709e4d3e2bf1f7f8ca8fbc6/opentelemetry_exporter_otlp_proto_grpc-1.45.1-py3-none-any.whl", hash = "sha256:e42ecb789d2fc5d8145e3dadc3e2991c9f18cd166d7c7514e234702540274b76", size = 19492, upload-time = "2026-10-06T17:32:42.838Z" },
+    { url = "https://files.pythonhosted.org/packages/e7/46/618015bd8e321c2cf2a4ade4cf7f75a2c045ce53eeb18db663b6fb061faf/opentelemetry_exporter_otlp_proto_grpc-1.46.1-py3-none-any.whl", hash = "sha256:3a55e38bf05e1cb8dc90279e92ad4f38d16f5b2cfc664896cce3c330879c5385", size = 20643, upload-time = "2026-12-04T21:25:50.417Z" },
 ]
 
 [[package]]
 name = "opentelemetry-exporter-otlp-proto-http"
-version = "1.45.1"
+version = "1.46.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "googleapis-common-protos" },
@@ -3352,48 +3352,48 @@ dependencies = [
     { name = "requests" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/1b/17/26487707ea4caa97b17e6e4b5fa72133a53512ffa2f5cf7a49ef284b29cb/opentelemetry_exporter_otlp_proto_http-1.45.1.tar.gz", hash = "sha256:45c218405ce3fd879596924b1874bf9a8f6880206d61065c5a912c8e5c297fb7", size = 28839, upload-time = "2026-10-06T17:33:05.713Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/01/f0/bbd2763496c87d2be2929d6c638a956798be1bcb42dfc896a892069e0540/opentelemetry_exporter_otlp_proto_http-1.46.1.tar.gz", hash = "sha256:3f568c0942f0ed12f9b51a416722d0d562830b4a387102ed64fb2b216023f957", size = 29883, upload-time = "2026-12-04T21:26:09.766Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/aa/1f/517eaa0187ba106a9da97160ce2add3a371812681dc440930b267f714e42/opentelemetry_exporter_otlp_proto_http-1.45.1-py3-none-any.whl", hash = "sha256:24a97cf3753c7fb52fad44a696e452ff371686339e2acf3309e2eda3d0230700", size = 22180, upload-time = "2026-10-06T17:32:43.946Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/a1/1cc89b2eb2dc3f6e649e822f8dd290821626f8569ac10340b23c2cd449e2/opentelemetry_exporter_otlp_proto_http-1.46.1-py3-none-any.whl", hash = "sha256:590dd406c4f17d83f6e54108ce8ba5cddd4d9294c4dfb0cfb919e8566919d35e", size = 22869, upload-time = "2026-12-04T21:25:51.248Z" },
 ]
 
 [[package]]
 name = "opentelemetry-proto"
-version = "1.45.1"
+version = "1.46.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "protobuf" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4b/7f/15f014fb195da6c2dbb6c71399b8e76824878718e94de6454038488eed28/opentelemetry_proto-1.45.1.tar.gz", hash = "sha256:79e0fb95e4616691a469439238aa9224d75779b3e108e895d1aa125ab29ca77c", size = 46488, upload-time = "2026-10-06T17:33:11.49Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a4/5b/d928384858444ab124ad6da394a2f430832cd28071bbb917835095afae24/opentelemetry_proto-1.46.1.tar.gz", hash = "sha256:a7548cab4c5211b75ca87f8cc8a49dff19d2f70785fd7074833604401e5b4234", size = 46495, upload-time = "2026-12-04T21:26:15.38Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ab/9a/42ec8180a769516ae757e893b69736826efceac7332553915b4528a91c6d/opentelemetry_proto-1.45.1-py3-none-any.whl", hash = "sha256:f38e2a8413053c180cd3d2637fbb279673ec2f6a6e09c995aafa2f452c52b46e", size = 72488, upload-time = "2026-10-06T17:32:53.057Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/5f/01c1224ed1b5837b97b2ac3090bad33f192e66d2ccfb6c9b07dc31663a96/opentelemetry_proto-1.46.1-py3-none-any.whl", hash = "sha256:434cad6e36f5a009a35805abb0feb3fd7a061a9ab43fcf8b33312d2a550b9793", size = 72492, upload-time = "2026-12-04T21:25:58.771Z" },
 ]
 
 [[package]]
 name = "opentelemetry-sdk"
-version = "1.45.2"
+version = "1.46.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "opentelemetry-api" },
     { name = "opentelemetry-semantic-conventions" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7b/1a/74a21d4d6969fb8b432ac397e66112a8167a6deb267ea4559dbaf2fe91ef/opentelemetry_sdk-1.45.2.tar.gz", hash = "sha256:7eec4de13dd21ff3a1670dcb0e02079e692736f94d733dfdce5af461d884248d", size = 221705, upload-time = "2026-10-29T17:29:54.685Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e0/0a/0c5c8d473771f76c4a4926f27438a68a020a08197fea1170ffde9a418dde/opentelemetry_sdk-1.46.1.tar.gz", hash = "sha256:11de3f580ca275c8b7e57429c74edb5cea129f5d23222055380be67a683940ce", size = 237381, upload-time = "2026-12-04T21:26:16.579Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9f/a5/9a3b793ef48245f2336a16beb2324c2397dbb3f987cd68942f77cca06156/opentelemetry_sdk-1.45.2-py3-none-any.whl", hash = "sha256:ff974ea70ee4f1d51e2ec152db37c2b626c7bf82bb3f7d86114fd8704e7199c6", size = 141756, upload-time = "2026-10-29T17:29:33.722Z" },
+    { url = "https://files.pythonhosted.org/packages/13/2b/8d7b9f35dfa54e9c25949596468e03aa717dda2784ecd77cb15b4f9be1e4/opentelemetry_sdk-1.46.1-py3-none-any.whl", hash = "sha256:39a60b871ead2d8679c355e1e03c03ad95a4815c36b7f6d62c9d7bcc2a72a80b", size = 143548, upload-time = "2026-12-04T21:26:00.715Z" },
 ]
 
 [[package]]
 name = "opentelemetry-semantic-conventions"
-version = "0.66b2"
+version = "0.67b1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "opentelemetry-api" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/37/3f/50f95972b50e8e353f5b9342034c9cd17730f1956f009ce6a3fbbd89f9ce/opentelemetry_semantic_conventions-0.66b2.tar.gz", hash = "sha256:7da5f1a5dc4383eb66711d4d3d3e71824d9403ac1559fea021cc103c1a4c4976", size = 150246, upload-time = "2026-10-29T17:29:55.682Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5d/e3/0ca58e5de2e369d4291772ec05cb7e1693dc1348e0639a4244c0d0409b15/opentelemetry_semantic_conventions-0.67b1.tar.gz", hash = "sha256:5df8882bf844fb44d1a8e9be1ac71264fbb8a810e3a88bc677677f486c8e6208", size = 163101, upload-time = "2026-12-04T21:26:17.469Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/67/bd/6bf33ed31521c565931c037e9e81bac47c1acb000e850c6e24220e2a0c00/opentelemetry_semantic_conventions-0.66b2-py3-none-any.whl", hash = "sha256:4cbe61e5f9275d57ab31708446e7938ef4291ebbe6a7fca6f7a629c5acae87d8", size = 206280, upload-time = "2026-10-29T17:29:35.062Z" },
+    { url = "https://files.pythonhosted.org/packages/86/79/f9dd026aae9d361774fcf697c8494dd89f9817636bbccb23bc884ef92f02/opentelemetry_semantic_conventions-0.67b1-py3-none-any.whl", hash = "sha256:d791e8a68949c606b1e47c0eaadca2ea7e100923852e7cd0d2957f5c6b46b19c", size = 223065, upload-time = "2026-12-04T21:26:01.74Z" },
 ]
 
 [[package]]
@@ -3519,7 +3519,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "python-dateutil" },
-    { name = "tzdata", marker = "sys_platform == 'emscripten' or sys_platform == 'win32' or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "tzdata", marker = "sys_platform == 'emscripten' or sys_platform == 'win32'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/f8/87/4341c6252d1c47b08768c3d25ac487362bf403f0313ddae4a2a26c9b1b4c/pandas-3.0.3.tar.gz", hash = "sha256:696a4a00a2a2a35d4e5deb3fc946641b96c944f02230e4f76137fe35d806c4fc", size = 4651414, upload-time = "2026-05-11T18:54:29.21Z" }
 wheels = [
@@ -3929,7 +3929,7 @@ pycountry = [
 
 [[package]]
 name = "pydantic-settings"
-version = "2.16.3"
+version = "2.16.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
@@ -3937,9 +3937,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "typing-inspection" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/59/28/227c843eedd29bd78e132e5aafa420d83154b10465c312f9c21ff2eaf77d/pydantic_settings-2.16.3.tar.gz", hash = "sha256:10e36f616623ebb586c05ca3d3cd22927146869db413d4f14c20c514442a1337", size = 311716, upload-time = "2026-11-13T11:18:30.102Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5b/4f/bc9ffaa137ad0f0b0391632531e089cb0a6cfc879d7ef3185cfc00af60ab/pydantic_settings-2.16.4.tar.gz", hash = "sha256:673acf91cd87e608bdebb9fe45796ba643714357299f9484642d5601b145b508", size = 318325, upload-time = "2026-12-03T10:49:00.357Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4c/26/3e68379ca313b6aa58e11fbd8b28d5c6f1b9f4428d70222ba021a76797ec/pydantic_settings-2.16.3-py3-none-any.whl", hash = "sha256:d1db16a2d34006323a1b42c0640898da58adfbad7ec30baaa9e2b18aafc08999", size = 82679, upload-time = "2026-11-13T11:18:28.73Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/35/b4540541f66c9bd9508e44e1147af2032a43bed1f279a696c22dfa4e0e4e/pydantic_settings-2.16.4-py3-none-any.whl", hash = "sha256:4847e7bee4579e8cc3c74beb22e462807270811e6aaadb4d07271a481e9daa75", size = 85055, upload-time = "2026-12-03T10:48:59.138Z" },
 ]
 
 [[package]]
@@ -3979,7 +3979,7 @@ name = "pytest"
 version = "9.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "colorama", marker = "sys_platform == 'win32'" },
     { name = "iniconfig" },
     { name = "packaging" },
     { name = "pluggy" },
@@ -4152,43 +4152,43 @@ wheels = [
 
 [[package]]
 name = "regex"
-version = "2026.11.25"
+version = "2026.12.8"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/fa/b8/61d96601b737305a04161da340499cbb3299029d4ea0f9c717bc35977c2b/regex-2026.11.25.tar.gz", hash = "sha256:d3ea8d9698f13f3fd08c65f9bed0bb07bcfff80b61dfa14d86b8cc398f886588", size = 423456, upload-time = "2026-11-26T01:32:26.082Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/39/cf/07491202f8d68f879107319bf5cce7fff868b2fef58536644fc3701ff7e4/regex-2026.12.8.tar.gz", hash = "sha256:1fe00ea3db025f9e659ae54effd018fe88f24c4935794ed3a9444be7d7c45459", size = 428021, upload-time = "2026-12-08T20:03:39.43Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/45/a5/dce56e5c38640267c8b3f1a4390ca3d675417a9b1689e823437e2f8359f8/regex-2026.11.25-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:33c7e04ea304141e2eb631d1f6843c5fa8c7f929299fc8c135729f43d5f1bc5d", size = 499429, upload-time = "2026-11-26T01:29:51.041Z" },
-    { url = "https://files.pythonhosted.org/packages/4f/04/5de230d9ebd6d18d368d76844a05adb50400f0e66f5ede65bb5abc48f840/regex-2026.11.25-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:0fa194d796d1b566780d110fb9554e024951bc7e32bcfb828e824f43bd363525", size = 298439, upload-time = "2026-11-26T01:29:54.022Z" },
-    { url = "https://files.pythonhosted.org/packages/e2/58/40295db4d1657bbee3c1d451ba7cfc3538cd49809878eb65658725d8d9f4/regex-2026.11.25-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:f1594d917658492718c0653c6bd418134fb3a380de56a1df9c33e3cae0d25f10", size = 295894, upload-time = "2026-11-26T01:29:55.563Z" },
-    { url = "https://files.pythonhosted.org/packages/a6/eb/d60f24a2c60a2d284b221118ea1240c07214dd1657be3702e714046bf74b/regex-2026.11.25-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:28c3ef2d3f01573d6073b120117a2bc913384dd8191c76304148ba35416a0860", size = 810044, upload-time = "2026-11-26T01:29:56.839Z" },
-    { url = "https://files.pythonhosted.org/packages/26/2c/e211adfa3715d3ab1d431fbf576813447a1e2c1ddc48c654d295083c328c/regex-2026.11.25-cp311-cp311-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:9311589de48e9a664588afb43036db8963b475a4e70377139c1502720aa1a40a", size = 883899, upload-time = "2026-11-26T01:29:58.286Z" },
-    { url = "https://files.pythonhosted.org/packages/8f/73/ef3ebd9c86cbe3a032d86213375348bd6c179aa236d0b1f937ee07f1c811/regex-2026.11.25-cp311-cp311-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:3bcee2794059f4837d0fc4efb4f13fec7303c0c3f73ee1e3c80a3f1d6d02ad79", size = 926145, upload-time = "2026-11-26T01:29:59.879Z" },
-    { url = "https://files.pythonhosted.org/packages/4d/bc/a67b4ac4cde7cea10df22aafe93ff7ff17fcdd603961cc286703a4464416/regex-2026.11.25-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5ce17b6509a07141ef598e8ccbd321a48ab3705644bc4d1dfb94202d75104cd9", size = 812974, upload-time = "2026-11-26T01:30:01.389Z" },
-    { url = "https://files.pythonhosted.org/packages/89/4e/9cf3a52827c8e2dde59af6d56dc5ce89ff42131e7c9f65a94fa26525fa18/regex-2026.11.25-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:78ac899483690c7b5981afd519f0806e5b4303e9e3055f8d40b02dbd5b94cb43", size = 818889, upload-time = "2026-11-26T01:30:02.848Z" },
-    { url = "https://files.pythonhosted.org/packages/9f/37/4594feb4290a547250878ce49257415732bccf5d2c57da67ce43fe926109/regex-2026.11.25-cp311-cp311-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:8c93bf0e876ca19d6d26a81db5a62a416388dc4d92f1ee1d3295476042d05324", size = 791958, upload-time = "2026-11-26T01:30:04.808Z" },
-    { url = "https://files.pythonhosted.org/packages/be/28/1a547adde3084ba1f57ad6b88ee8ecc58cfcdcef0cb2bb3d80a4ea4509ec/regex-2026.11.25-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:1b2558bd9b7e859b12dc1a9ea42f2a7e7689e44b02bf8cf20cbda099e9b91d22", size = 799466, upload-time = "2026-11-26T01:30:06.501Z" },
-    { url = "https://files.pythonhosted.org/packages/83/c2/f3a16462c08b68b7fcb0f69159f76ef2f8c22077a3dce7310259f78e556e/regex-2026.11.25-cp311-cp311-musllinux_1_2_ppc64le.whl", hash = "sha256:28cc5ed191729f90c9c34a80f10881205f4face5f85bfdabbbb64376fe84bbb4", size = 876086, upload-time = "2026-11-26T01:30:08.294Z" },
-    { url = "https://files.pythonhosted.org/packages/29/2f/f378caa695579613b81c52b36eb77cf30d69051902e92b74204fc498e086/regex-2026.11.25-cp311-cp311-musllinux_1_2_riscv64.whl", hash = "sha256:9c4daf771f8fe945144cd479c999559c3c0d4c8cb7ade9025ce44562a6b82b69", size = 778530, upload-time = "2026-11-26T01:30:09.566Z" },
-    { url = "https://files.pythonhosted.org/packages/39/93/69b124e145061d3050f2309ab6a7c74c485a10b0c0535d065ff5f3d56caf/regex-2026.11.25-cp311-cp311-musllinux_1_2_s390x.whl", hash = "sha256:4dd9412f1f4110a86985d637c4b8188c05bf4c60ce9f3c76f1026d3b4800506f", size = 867729, upload-time = "2026-11-26T01:30:10.765Z" },
-    { url = "https://files.pythonhosted.org/packages/0b/63/b266196cd99e04ae727cce6c8343be9a04e22b693a82e014c5c3c6479c72/regex-2026.11.25-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:dbbc36073967d6134bc95ffd75add09fcda784b0d8c1f4d38907091e7fcbf336", size = 799782, upload-time = "2026-11-26T01:30:12.171Z" },
-    { url = "https://files.pythonhosted.org/packages/59/4e/3aa083c83bedda06d13e4a48703da3b62016ad868b4061e80d778d77b51e/regex-2026.11.25-cp311-cp311-win32.whl", hash = "sha256:3e3a064fadee3ca0658258f3b94cb3cd39b7d81c2573117f2d467b9e58e8bb27", size = 270868, upload-time = "2026-11-26T01:30:13.474Z" },
-    { url = "https://files.pythonhosted.org/packages/6d/9b/7b8e6f625bf156455d6198b90ff67b9e40031d3429a9cc46ca83e68e6255/regex-2026.11.25-cp311-cp311-win_amd64.whl", hash = "sha256:78c3f95a9ef90205d25a65519c282a8b2d23546dc91c257d96a6a620c7c9d1fc", size = 282504, upload-time = "2026-11-26T01:30:14.74Z" },
-    { url = "https://files.pythonhosted.org/packages/6d/1b/545edc3798c6917915c909b0354745c722b186a85b3a08ded25ee9e96800/regex-2026.11.25-cp311-cp311-win_arm64.whl", hash = "sha256:0638ad7ea6af26a17292f052a6eb0c883705e6dce257c3acc7a6b2bf035b7262", size = 282381, upload-time = "2026-11-26T01:30:15.773Z" },
-    { url = "https://files.pythonhosted.org/packages/50/5d/8d67292bbb872cc70487fc6b49bb556197fc482cac2ae9bee43a80d747ee/regex-2026.11.25-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:f5f083a0d66c129ecbab9ec677ceee7254672f08a7cebda49f172dbb5b96acf4", size = 502237, upload-time = "2026-11-26T01:30:17.215Z" },
-    { url = "https://files.pythonhosted.org/packages/84/da/8e19706a7d3f682640d47c9b49d9cd1fae1d14074aa0bdfada62a61ac945/regex-2026.11.25-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:ac0ce45ad2deb12c125762bdad5e489d42e83e29f8fd45eca2f08e3a55c60bcc", size = 300096, upload-time = "2026-11-26T01:30:18.688Z" },
-    { url = "https://files.pythonhosted.org/packages/41/81/b47cbd606647371eeb6c05bf7eb4e39badcf29450bea9deb6ca2b17807fb/regex-2026.11.25-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:544c87eb49bdef2069561c678ad7ed81998a4f026f9349db9e1cd09dfbb2968f", size = 297320, upload-time = "2026-11-26T01:30:19.934Z" },
-    { url = "https://files.pythonhosted.org/packages/7c/af/0233718c6ab7ad6d8790dc2a00f263c46d1e960d1a5a54c963ac5814b5a7/regex-2026.11.25-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:036ae3dd8d501bd3b4daa47b17a2c1e4450b9707bf8e44b0a9b57d25ddd4c1b0", size = 815488, upload-time = "2026-11-26T01:30:21.482Z" },
-    { url = "https://files.pythonhosted.org/packages/12/3b/ef3a3615aa8a25cb3fc363df9920bff8acf8090fe51a9c64e238c5b32ed8/regex-2026.11.25-cp312-cp312-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:a623979964d4623c23f488079e38ceb166faba6892c12c8715435b8c378b727f", size = 887854, upload-time = "2026-11-26T01:30:22.781Z" },
-    { url = "https://files.pythonhosted.org/packages/20/56/1d70decc9558c056374c609eba89b99b04fce54b8babb1fa96c6e1906cd1/regex-2026.11.25-cp312-cp312-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:cc985135d666fb73d0c6d5847d98953e10f78d770882ac48ccac29777abd9cf7", size = 926991, upload-time = "2026-11-26T01:30:24.038Z" },
-    { url = "https://files.pythonhosted.org/packages/79/a3/8950bf3b900d347cd205ec3f634d6571b6eb3128ad3f37ea6319f75f68ad/regex-2026.11.25-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:d3c40add70ae031f1b4922f30c4ecdc32db3adaa80f4c1ea1129fe1f43e881df", size = 820537, upload-time = "2026-11-26T01:30:25.414Z" },
-    { url = "https://files.pythonhosted.org/packages/d9/87/ab9aabb0e1955c223e166eb9727c212a99df9831ebd9c45996b134544f24/regex-2026.11.25-cp312-cp312-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:0df60c883951880070720095b047d276818209c7e2c429a87d147478e7ed7e10", size = 791844, upload-time = "2026-11-26T01:30:26.877Z" },
-    { url = "https://files.pythonhosted.org/packages/d4/77/3ca85babd0e816ce918b05c8089fd59317adb9b6f434ba6975487089e0cd/regex-2026.11.25-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:f134964219841ef2f6a0cc262a8afd7ee97539df3d3d54de6859d45b1b47f4bc", size = 805341, upload-time = "2026-11-26T01:30:28.365Z" },
-    { url = "https://files.pythonhosted.org/packages/85/a2/ecb428c9d93d7ec5b3f527bca4368144ecb2daf4c60f2b12c8c254a1d350/regex-2026.11.25-cp312-cp312-musllinux_1_2_ppc64le.whl", hash = "sha256:c38aa91921224ef128e43764983655543d8c6cd11dc1d2c7912b9f5cdbb6e1a6", size = 875250, upload-time = "2026-11-26T01:30:29.603Z" },
-    { url = "https://files.pythonhosted.org/packages/20/28/af10a88c8dddfdd9b5da0ca66a0789c52c80eb88031ac4415f6cc1e9cb3f/regex-2026.11.25-cp312-cp312-musllinux_1_2_riscv64.whl", hash = "sha256:0cbe655d0760f0c35b3bc96b735958482299e38628c34c7f984e37ee646c0f3b", size = 779896, upload-time = "2026-11-26T01:30:30.835Z" },
-    { url = "https://files.pythonhosted.org/packages/35/e8/158e6adf07acad926802d2f0e555cb2d02cec16a293949a33bd0f82e03a3/regex-2026.11.25-cp312-cp312-musllinux_1_2_s390x.whl", hash = "sha256:4a1741e7c48ce011ab9902c56dfe3d22bfe4d157c1ff70809f2191db2330144f", size = 867646, upload-time = "2026-11-26T01:30:32.412Z" },
-    { url = "https://files.pythonhosted.org/packages/0b/d9/0152a2e72e12200331be7d75f719e1fce93684934ab176a0cedd58405df5/regex-2026.11.25-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:ea59e34dafc84af1747280ea7fd0e8d6ecb6be5cbfd85009cdeead2ae4faa8ee", size = 807636, upload-time = "2026-11-26T01:30:33.574Z" },
-    { url = "https://files.pythonhosted.org/packages/a8/68/00356ffee767825152c8962df5e37718f7983cd1c98896b8d0a6d1298155/regex-2026.11.25-cp312-cp312-win32.whl", hash = "sha256:62e262fa38e97bfaab449ff0386988e1b316110ab421345331bcd64df2c5aa4c", size = 271276, upload-time = "2026-11-26T01:30:34.756Z" },
-    { url = "https://files.pythonhosted.org/packages/8c/91/2252ad1447a25bececd919d4c58437f485013c3e9fb1a0357a59a8055c6f/regex-2026.11.25-cp312-cp312-win_amd64.whl", hash = "sha256:d9c71646bbdea21925a31a710ea0b0c52d5fe92d18870f59561619e3b118b13c", size = 282134, upload-time = "2026-11-26T01:30:35.884Z" },
-    { url = "https://files.pythonhosted.org/packages/d7/9e/bc71006d345461b21fc0f9ca068e32eea3cdb77782510c8e1683083ac03d/regex-2026.11.25-cp312-cp312-win_arm64.whl", hash = "sha256:63657f12028add3eb6424ac46060b67e80e84ee23ff03ff1a169d6bd4be1e0d1", size = 282511, upload-time = "2026-11-26T01:30:36.995Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/8a/040671bef6d4585966b445d38566da73b194061df5494e0fd9f7fb202562/regex-2026.12.8-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:e6a969ace6f8594686d9f5d8d92a34bc53a3887327f221216a98f2ca13b6322c", size = 501860, upload-time = "2026-12-08T20:01:18.356Z" },
+    { url = "https://files.pythonhosted.org/packages/78/ea/31381acaf313dd0462a4e2d2fd68048d85e652874bcc70e233d0e048e653/regex-2026.12.8-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:0b3ce7882b73ef47bba70535f42fc9c6b8f7f9f34b51358eee2c88ef55a6a4e6", size = 300860, upload-time = "2026-12-08T20:01:22.521Z" },
+    { url = "https://files.pythonhosted.org/packages/af/21/6a1b36ac15a468d74e8c1a1cd038d67557390a81ef1338e3f515db6ea842/regex-2026.12.8-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:9a94440d9d09821dfd2b3c7c1f003144d41cc56da5dea83c8ec25efc8e10a49a", size = 298348, upload-time = "2026-12-08T20:01:23.595Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/7d/f68ba68892a3548c5a01d2a5f726a0a61a856943cf0e83b37aefd844381b/regex-2026.12.8-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:01dbaa3c489fd0b131f869b661ff47c210d5814f70876dd1b7b2ac8acac463f1", size = 811813, upload-time = "2026-12-08T20:01:24.958Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/a5/e8e3d156ece0221713c257182424f9e71eb834d7b5b8e32251deee904a9b/regex-2026.12.8-cp311-cp311-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:33294bfa4b8f73f5fe57aa80f01c7858d77319dc128bc30af0d7c6b6ed3ec436", size = 887950, upload-time = "2026-12-08T20:01:26.251Z" },
+    { url = "https://files.pythonhosted.org/packages/48/40/2729d20a51fc511bbff41ea8ef51e255b97d65bf54c0f42f76d5b35b712c/regex-2026.12.8-cp311-cp311-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:1ff0fc40989aaa9a0215796f0f613a0f024c639258d1d824643dacec918e08e0", size = 929655, upload-time = "2026-12-08T20:01:27.599Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/24/60aa75979c7c52a3b9abfd45d5f9097776d6e8c162cb25272682212f68de/regex-2026.12.8-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:2724986cb3ed6657bf13a26ff60714c87d8ed0faa43429fcec9900a98abb0fd3", size = 815212, upload-time = "2026-12-08T20:01:29.029Z" },
+    { url = "https://files.pythonhosted.org/packages/e1/d0/57ce048cfcdcf2efc8b9b351ea35486c1d94ac4df5838ba4cdfa1f90c001/regex-2026.12.8-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:2a5f495cc23a2a5ddf33bdfb5bfda135c52f3caf1f76e0e36dbcc803d0f2d4de", size = 822033, upload-time = "2026-12-08T20:01:30.224Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/c1/c034a02c801f3f49f2e9a42a14ec26a36fc828dbd9d9f35586d6308d2e0c/regex-2026.12.8-cp311-cp311-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:40badb844312a7403317e17f57ad90d01707a1ab37a47c05abc1f90aee052754", size = 794107, upload-time = "2026-12-08T20:01:31.556Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/df/48da43e44edb582ef5d07b5260846e403075915a43aa8e00c1faafe33952/regex-2026.12.8-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:cd3231a4119b2c92d9d1180a13b9f40f6dcfd3cbecc91e7ee2649b3c994b3445", size = 802968, upload-time = "2026-12-08T20:01:32.625Z" },
+    { url = "https://files.pythonhosted.org/packages/d9/24/0fe42856b835545f25536bd3c77d2bd5aa2fe5b62301f6139058ced281aa/regex-2026.12.8-cp311-cp311-musllinux_1_2_ppc64le.whl", hash = "sha256:0aa7c2d5b7e38f914b46cce9efee55af93b4cb5b25fc142a9d6c4aaf3db7de60", size = 877532, upload-time = "2026-12-08T20:01:33.992Z" },
+    { url = "https://files.pythonhosted.org/packages/82/c0/9601059c5d9291caa6408dfd782aed3efc3080139755a06a90a4e91dd1b8/regex-2026.12.8-cp311-cp311-musllinux_1_2_riscv64.whl", hash = "sha256:62b0bb3206a4dfbb7eec08401fa8ea89980aa1a7fe06f1d4df9070ae167702f7", size = 781550, upload-time = "2026-12-08T20:01:35.052Z" },
+    { url = "https://files.pythonhosted.org/packages/f5/10/75c8837150eb99b2ec35678d63fa06a207886866019e6a1a0bc13bd0cb13/regex-2026.12.8-cp311-cp311-musllinux_1_2_s390x.whl", hash = "sha256:f0dd93a643cd17a26b6d1265ca2aa826d8785bcc63972507f974d51c70ddba5e", size = 870595, upload-time = "2026-12-08T20:01:36.148Z" },
+    { url = "https://files.pythonhosted.org/packages/62/ff/9ea722fa59394f4fd5a65109e67972e52326425431d8fc14fab1d9ef1f68/regex-2026.12.8-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:1a1e5c44b85ef595e701b3743d8f60b2f0b6d3e564840cb2a9b93f34d04df337", size = 804241, upload-time = "2026-12-08T20:01:37.18Z" },
+    { url = "https://files.pythonhosted.org/packages/31/b2/567da84a70aaebda6bdd02d4bce1dcf0df90b6a0203408ad7abb19892be8/regex-2026.12.8-cp311-cp311-win32.whl", hash = "sha256:7178083074911fd8a6154f4d154467acbfdfe6feef88c6383fe5a9c2d11c9c6f", size = 273342, upload-time = "2026-12-08T20:01:38.463Z" },
+    { url = "https://files.pythonhosted.org/packages/a7/4f/1071ff7127cc389cbfaf4c8e6b59d1d90032e00dc45f71fe3b7135ff9532/regex-2026.12.8-cp311-cp311-win_amd64.whl", hash = "sha256:23f08a8502949b1d86de90d7160c15274d8afabea0e2c83f43922a3a0d4d4bbd", size = 284948, upload-time = "2026-12-08T20:01:39.448Z" },
+    { url = "https://files.pythonhosted.org/packages/91/e6/b30ee463c6dafe0dadaa10bf7f4b0279afaed72464b39591eb011e1b4697/regex-2026.12.8-cp311-cp311-win_arm64.whl", hash = "sha256:0daf5903df8b8d3a6d5e998f7a53efc9dcc00c7805fcf65e91a401aec42f2200", size = 284825, upload-time = "2026-12-08T20:01:40.48Z" },
+    { url = "https://files.pythonhosted.org/packages/08/4d/cf4b2f5e45bc2b24f13b5e943f84c6878a17002bcd66c814f436e2ab7040/regex-2026.12.8-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:c98d9d0b6ba37d0bdcd07ddf2f146fc957bc5715e1dc0ccc5cb2e25fc2b9026f", size = 504691, upload-time = "2026-12-08T20:01:41.581Z" },
+    { url = "https://files.pythonhosted.org/packages/64/c0/2c8658ddbe0836f72c495abcc9c7df355c9d72aa440a2e70620967299091/regex-2026.12.8-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:19b2d268baf655348ea2ddd98001cbd2218ca6f382c55d3455b6b2f40de16dcc", size = 302549, upload-time = "2026-12-08T20:01:42.922Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/d2/803562728d77bc8efd3ede9a7c782c0ae9a567182973faa2c57dc0d886dc/regex-2026.12.8-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:3a0c7deae9ff047885d72e099c38f1431733c492869e524d13a89cdfbd0be149", size = 299731, upload-time = "2026-12-08T20:01:44.065Z" },
+    { url = "https://files.pythonhosted.org/packages/33/e0/fa96d811b7388e74e70ad398cf1d5f65b8abbf406bf618e644d7ae0886f0/regex-2026.12.8-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:d43dd7154909c15cc0e2d95e6724ced71c8ad3fb78ffd2304a3c0e14a30620c5", size = 818768, upload-time = "2026-12-08T20:01:45.594Z" },
+    { url = "https://files.pythonhosted.org/packages/27/5c/15b7af1a1d81917e8f3ae83c94989a02af1dd5fced35d347a8c5c7b8f9de/regex-2026.12.8-cp312-cp312-manylinux2014_ppc64le.manylinux_2_17_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:f06a087549ae6e2b11713b075e860989090aa5ead7f297ae32572d35d0957c38", size = 890612, upload-time = "2026-12-08T20:01:46.98Z" },
+    { url = "https://files.pythonhosted.org/packages/63/af/b85b399c36aa8e876e466433984910b1aeb13af6c640ce1766224362cb1a/regex-2026.12.8-cp312-cp312-manylinux2014_s390x.manylinux_2_17_s390x.manylinux_2_28_s390x.whl", hash = "sha256:75f6382724d4c7abe9fc63852b1498d9d08e53ae4978964c2c4f064b32c619bc", size = 929044, upload-time = "2026-12-08T20:01:48.595Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/91/1810bdc15644c6e6aa3da884c84f4ccc88c20ff5d06978d4263391479e73/regex-2026.12.8-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:4077043aec66d3144495c851b77447e9ea519883c5d745f7cfd2a75632458c6a", size = 823701, upload-time = "2026-12-08T20:01:49.746Z" },
+    { url = "https://files.pythonhosted.org/packages/65/25/0c6c7672fadb1bc05c193fbd76d523362d03affe03ed11333424eceea01b/regex-2026.12.8-cp312-cp312-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:be794432e67caf5b164b5ab0318d26429f3f87ff394bab930f4a485acc8874ef", size = 795726, upload-time = "2026-12-08T20:01:51.003Z" },
+    { url = "https://files.pythonhosted.org/packages/62/70/3d6280feaaa9e96228b993133369f46073ee0a236158e277f5e94d587256/regex-2026.12.8-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:4b965c1e8ea0aee8598745b120fa65f1782397a0ab8fd3ea220e821e6d22663c", size = 808298, upload-time = "2026-12-08T20:01:52.49Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/08/ebbf67f4057381d399010a1c5e3632678d2916368871dc688ae3b472e689/regex-2026.12.8-cp312-cp312-musllinux_1_2_ppc64le.whl", hash = "sha256:5eb2b5ec70e31b56ec609bf3cd99f5966b575e301ac8d57f254932d09402f070", size = 878801, upload-time = "2026-12-08T20:01:53.659Z" },
+    { url = "https://files.pythonhosted.org/packages/51/92/0d2ca965e97407274bf6f60246e039ee8cdfd66312a4dc49c7ecf51834b9/regex-2026.12.8-cp312-cp312-musllinux_1_2_riscv64.whl", hash = "sha256:1b8b0ad06daf30a503f4df9d2751a0004dcaa041e2fa88f0b097cb52d69dd983", size = 782035, upload-time = "2026-12-08T20:01:54.783Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/12/9293fe557110bd377aff3aecbb70e651d8f7c66a69bc44933fa9245bfc1e/regex-2026.12.8-cp312-cp312-musllinux_1_2_s390x.whl", hash = "sha256:823aac6df7263949e0dd26fb087acd8d27440b5cb7b67e66eefe0621eca452cc", size = 870880, upload-time = "2026-12-08T20:01:55.946Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/1e/e1f244a8b289bdb5f561916a4d47c371fd47fee3d5cbe9f0d70e60811cb7/regex-2026.12.8-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:1c7cfc5d0d7154812b8afd6030a2b53f489a7ccb96e085b61d34fb12075af07b", size = 811366, upload-time = "2026-12-08T20:01:57.044Z" },
+    { url = "https://files.pythonhosted.org/packages/11/6e/de3e185be77fc7630be9800553145e6dae0e44329828358eb26e32b11cdc/regex-2026.12.8-cp312-cp312-win32.whl", hash = "sha256:1958c10ff5bf7fdab6f284f9bca0885b153785ff8deeb2418e72bca8a8596629", size = 273746, upload-time = "2026-12-08T20:01:57.981Z" },
+    { url = "https://files.pythonhosted.org/packages/df/86/70d8c9e1d92715554db05ec0173269f3c6b846af48e1cc0c12a7052c441a/regex-2026.12.8-cp312-cp312-win_amd64.whl", hash = "sha256:67ac08a58af0c986cd8807fbf408344e2c174aaee75e54343948a71c03995345", size = 284602, upload-time = "2026-12-08T20:01:59.001Z" },
+    { url = "https://files.pythonhosted.org/packages/f1/90/19593166ab5c11aebc20fe2af9e0ebfae8ee2188f7d2a24e1c4a0291d9cc/regex-2026.12.8-cp312-cp312-win_arm64.whl", hash = "sha256:a027f750507540c9109d70b4c618fc000597609318fa37d7b49792cf9c9ac11b", size = 284967, upload-time = "2026-12-08T20:02:00.218Z" },
 ]
 
 [[package]]
@@ -4678,29 +4678,29 @@ resolution-markers = [
     "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "cuda-bindings", version = "12.9.4", source = { registry = "https://pypi.org/simple" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "cuda-bindings", version = "12.9.4", source = { registry = "https://pypi.org/simple" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
     { name = "filelock", marker = "extra == 'extra-14-freesolo-flash-custom' or extra == 'extra-14-freesolo-flash-gpu'" },
     { name = "fsspec", marker = "extra == 'extra-14-freesolo-flash-custom' or extra == 'extra-14-freesolo-flash-gpu'" },
     { name = "jinja2", marker = "extra == 'extra-14-freesolo-flash-custom' or extra == 'extra-14-freesolo-flash-gpu'" },
     { name = "networkx", marker = "extra == 'extra-14-freesolo-flash-custom' or extra == 'extra-14-freesolo-flash-gpu'" },
-    { name = "nvidia-cublas-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-cuda-cupti-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-cuda-nvrtc-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-cuda-runtime-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-cudnn-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-cufft-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-cufile-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-curand-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-cusolver-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-cusparse-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-cusparselt-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-nccl-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-nvjitlink-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-nvshmem-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
-    { name = "nvidia-nvtx-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-cublas-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-cuda-cupti-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-cuda-nvrtc-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-cuda-runtime-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-cudnn-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-cufft-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-cufile-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-curand-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-cusolver-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-cusparse-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-cusparselt-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-nccl-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-nvjitlink-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-nvshmem-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "nvidia-nvtx-cu12", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
     { name = "setuptools", marker = "(python_full_version >= '3.12' and extra == 'extra-14-freesolo-flash-custom') or (python_full_version >= '3.12' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
     { name = "sympy", marker = "extra == 'extra-14-freesolo-flash-custom' or extra == 'extra-14-freesolo-flash-gpu'" },
-    { name = "triton", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (platform_machine != 'x86_64' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (sys_platform != 'linux' and extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "triton", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-custom') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-14-freesolo-flash-gpu') or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
     { name = "typing-extensions", marker = "extra == 'extra-14-freesolo-flash-custom' or extra == 'extra-14-freesolo-flash-gpu'" },
 ]
 wheels = [
@@ -4893,7 +4893,7 @@ name = "tqdm"
 version = "4.68.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-14-freesolo-flash-custom' and extra == 'extra-14-freesolo-flash-serve-runtime') or (extra == 'extra-14-freesolo-flash-gpu' and extra == 'extra-14-freesolo-flash-serve-runtime')" },
+    { name = "colorama", marker = "sys_platform == 'win32'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/85/05/0d5260f1f1ca784f4a4a0def9cbe6affe587f5b4025328d446c3d67765f4/tqdm-4.68.2.tar.gz", hash = "sha256:89c230e8dbc67c7615c142487111222f878c77427ea09549960f62389e258add", size = 171923, upload-time = "2026-06-09T13:26:42.539Z" }
 wheels = [
@@ -5005,41 +5005,41 @@ wheels = [
 
 [[package]]
 name = "uv"
-version = "0.13.10"
+version = "0.13.13"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/e2/21/32b8c2f5b9198d8b4db5ea395430b8c9b4839bc34403353a2e7cd5dcd58f/uv-0.13.10.tar.gz", hash = "sha256:30e75714a9cff3aa56281c7bf533a4e93cb5bdfcc0325d3aae54b9106460bd63", size = 7643915, upload-time = "2026-11-24T21:01:10.652Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d3/d3/495d1f84c27ccde40c4a18b05189488782a3796bbbf4f3e8a6567ccb6b49/uv-0.13.13.tar.gz", hash = "sha256:27e52e46bbb9d6e50c7ddc04e8a836348d122fdd3a7b0a6b96c53ee75ea3d1d4", size = 7670409, upload-time = "2026-12-04T15:13:57.174Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e0/c6/831bc1bc38714524af978435d074a039e83b8e3f73b27b463fd41a214574/uv-0.13.10-py3-none-linux_armv6l.whl", hash = "sha256:c85a2ecb62d09d61904f5405b525fcc51f971d081f8508a881fa2f9bae7543a7", size = 18744912, upload-time = "2026-11-24T21:00:27.755Z" },
-    { url = "https://files.pythonhosted.org/packages/77/0d/178749e47a7ea76ad7c4a0c736b11615f2b4a1af94a9983c987b724e20c1/uv-0.13.10-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:19a76fd50a6a2bba38ee088d8336566856569be08196865f98132a08806581fc", size = 17658690, upload-time = "2026-11-24T21:00:30.279Z" },
-    { url = "https://files.pythonhosted.org/packages/5b/d6/78204b698ed27b425b9660105af4b388a379b0435ea2e77e783feca3f180/uv-0.13.10-py3-none-macosx_11_0_arm64.whl", hash = "sha256:2a9ff188b442419c7aadebc445fcc1f287b25f99af50fa6d563b90cc0047b7cf", size = 14807398, upload-time = "2026-11-24T21:00:33.295Z" },
-    { url = "https://files.pythonhosted.org/packages/97/4b/12a9e73be39829da3ece358385c3c019ecdea91a5fc704381d584ad9a387/uv-0.13.10-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64.whl", hash = "sha256:e89dd26ea831dde70639ba0a798fa04a4c7c0226fd2b241da86218bfa370e495", size = 18137926, upload-time = "2026-11-24T21:00:35.473Z" },
-    { url = "https://files.pythonhosted.org/packages/7c/0d/449c4c2ef493deb456e436cd66ca84992b7e7dfdb4deeccf1cdcab1cc9f7/uv-0.13.10-py3-none-manylinux_2_17_armv7l.manylinux2014_armv7l.musllinux_1_1_armv7l.whl", hash = "sha256:5bcf77c50760146ff7b41022ab7aeb1954d42dd47b89fad36b43a1a8a43da994", size = 18144747, upload-time = "2026-11-24T21:00:37.578Z" },
-    { url = "https://files.pythonhosted.org/packages/6e/1f/6b060fcb143ed2d2df89ffd363005c22592e664c694cc223f436466d6c63/uv-0.13.10-py3-none-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:bf7174b00c88879d4a1019b51256bbdb2dd61c55c7dc896031e16d090e380ce6", size = 18168108, upload-time = "2026-11-24T21:00:39.99Z" },
-    { url = "https://files.pythonhosted.org/packages/d6/24/0d49d21fed81aaee1da4af39bb54e72e4034d5414c9ca6f2ce84aa78b7a5/uv-0.13.10-py3-none-manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:7fa025c4b0f33b9a5357252e1be058d94157e13bfb8ae45d7e27cfce3759c65d", size = 18974456, upload-time = "2026-11-24T21:00:42.132Z" },
-    { url = "https://files.pythonhosted.org/packages/6b/ef/17f5c64dcfba9f87d66dd5b2fad8e9c5ade6fd628790e5a7688fbc894f01/uv-0.13.10-py3-none-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:50bee2a59ea9422b493aabc0cde9288f58fbcf6e8d688c30c4ecd8309459cac1", size = 20313850, upload-time = "2026-11-24T21:00:44.299Z" },
-    { url = "https://files.pythonhosted.org/packages/b6/ae/5f3e517667c0335d34113317c4b8fdf2eccff4498021fca7987d60d10337/uv-0.13.10-py3-none-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:e52a1af7f97b717572f9e2bd69e54eb253b2c88a705500e35811c21106c439d4", size = 20164644, upload-time = "2026-11-24T21:00:46.795Z" },
-    { url = "https://files.pythonhosted.org/packages/8b/99/fad906311e48fce22e4db71ee4c3df29bdb17b29eb36878f52b8dcd79237/uv-0.13.10-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:7cc9c41b43d583e34c781fd3446405b06e9c5fa2db468ce2a534d353db6429e5", size = 17653768, upload-time = "2026-11-24T21:00:48.965Z" },
-    { url = "https://files.pythonhosted.org/packages/0d/d1/1e65e39e182ee7053bd9c7fdb3661660a28c77e2672073e63334a5ef608e/uv-0.13.10-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:ee3bca6523ed93c3ae0d1a90c2733be307f5f7cc5287c746214e93a3bae0da13", size = 17024640, upload-time = "2026-11-24T21:00:50.988Z" },
-    { url = "https://files.pythonhosted.org/packages/76/4c/ca6e23bd2e4223712d54af7e08ec7da871995817fa9efe96b52cff389e92/uv-0.13.10-py3-none-manylinux_2_31_riscv64.musllinux_1_1_riscv64.whl", hash = "sha256:a52ee170c00d4de1d42026c4dbb00c5d7f327edcf2b2bddeecd0cfb169868ac7", size = 18467143, upload-time = "2026-11-24T21:00:53.368Z" },
-    { url = "https://files.pythonhosted.org/packages/09/b5/b902c34d8c5627540c9821951f3cd24a24da2dc8c011802c697e3f047903/uv-0.13.10-py3-none-manylinux_2_31_riscv64.whl", hash = "sha256:a9636b4430a9b8a37ecc4d85111d1fd2560ef616edf5301b84f474073bf89e2f", size = 18520693, upload-time = "2026-11-24T21:00:55.594Z" },
-    { url = "https://files.pythonhosted.org/packages/ae/14/174bacb5175164226b3b1649323980881f93bc9043cee19a4dcbe1da27f7/uv-0.13.10-py3-none-musllinux_1_1_i686.whl", hash = "sha256:771a749b34477501092c9fe6d5e52f45cef944d875b0f2e2c989047a2ee647ab", size = 18412113, upload-time = "2026-11-24T21:00:57.619Z" },
-    { url = "https://files.pythonhosted.org/packages/84/23/e5cef4e193cc203afaa4e034a6537cc1d63c3a4fdceb17986da0704aabb7/uv-0.13.10-py3-none-musllinux_1_1_x86_64.whl", hash = "sha256:ee403b6bbcfda1bc7db269be5c40c1624df27b3b838d3f8a416648e00e2de5d4", size = 19533635, upload-time = "2026-11-24T21:01:00.944Z" },
-    { url = "https://files.pythonhosted.org/packages/31/07/ee90f33e833ce4df2cdad20da4f42a7b522b7647a86ed9a23c6cd5c14fe2/uv-0.13.10-py3-none-win32.whl", hash = "sha256:3bf1c1b13cac2533a342ca16b1c5f41347cd399404c9477a04ff79c5f7cb4dea", size = 16479299, upload-time = "2026-11-24T21:01:03.074Z" },
-    { url = "https://files.pythonhosted.org/packages/cf/e4/d0704c116ada58e8450890e2defaaf2f07e8d264cf94669210e0823fbcb2/uv-0.13.10-py3-none-win_amd64.whl", hash = "sha256:d87b9cf8165f2b3cc596e856b5bf794da9cfad6d1b110ca9d87eed42a15b3684", size = 15736046, upload-time = "2026-11-24T21:01:05.972Z" },
-    { url = "https://files.pythonhosted.org/packages/8c/d7/59a108985cfc5f1cb0afea1108ff5a0bc4994b405af0825fb3085f068de8/uv-0.13.10-py3-none-win_arm64.whl", hash = "sha256:8b0a15613aae9a3e1c134bb5ee706583af0addced7eb1add992f8b1b3e3a92a0", size = 15936033, upload-time = "2026-11-24T21:01:08.286Z" },
+    { url = "https://files.pythonhosted.org/packages/09/b1/1fcd0f27b73ee28bb2320a8ab19bd8dce2fcf08d23029f3fe97b72bddef7/uv-0.13.13-py3-none-linux_armv6l.whl", hash = "sha256:1940dbe7edbfe40bbd997353386d3f1c3027b4cb422db4314b70eeea2ce5b06b", size = 18854515, upload-time = "2026-12-04T15:13:15.003Z" },
+    { url = "https://files.pythonhosted.org/packages/78/83/c6b88cc34991debf977ef01787a00545eb7c3fc0cdbc173488e544aef401/uv-0.13.13-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:ee224b944845c4ce7cb87e89e46fd6df93f18535809166150ebf605a03ed1a1c", size = 17860752, upload-time = "2026-12-04T15:13:17.285Z" },
+    { url = "https://files.pythonhosted.org/packages/03/31/eaf2a50ef5d8a1f82ba4f3563735f38f080ff3fdf34760e27a1df5d8a409/uv-0.13.13-py3-none-macosx_11_0_arm64.whl", hash = "sha256:c2fb77e3002ee32e993f964a0f5edb2df289bf4e20ca0cc4f0b82e0668910c02", size = 14883579, upload-time = "2026-12-04T15:13:19.956Z" },
+    { url = "https://files.pythonhosted.org/packages/17/0a/db9a78edac5ae72c12efb58c087d11897cbd18c36d1bf06093b92019cbf4/uv-0.13.13-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.musllinux_1_1_aarch64.whl", hash = "sha256:7b692e532e5246ff64ebe32dbe02fa5e06f80ef4a24dae7a96b8da6abecf837d", size = 18226725, upload-time = "2026-12-04T15:13:22.082Z" },
+    { url = "https://files.pythonhosted.org/packages/bd/4c/6d20a46b700ad9e2518ddbebe90e708f2a87c179874aebaba577f39861db/uv-0.13.13-py3-none-manylinux2014_armv7l.manylinux_2_17_armv7l.musllinux_1_1_armv7l.whl", hash = "sha256:aa6ea0be619c7513a4dfd2d8d85df9f66e00d7cc262d29e6523249b226f218e6", size = 18380135, upload-time = "2026-12-04T15:13:24.269Z" },
+    { url = "https://files.pythonhosted.org/packages/1a/92/b7caa6ed85c0a3193ac9247d841b3adeb30dd0b1dd7a0346b99899950a85/uv-0.13.13-py3-none-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:e6d16ba6143f566dcbc854393844962db22c713a8fe6281d396d3c11089a5165", size = 18393456, upload-time = "2026-12-04T15:13:27.305Z" },
+    { url = "https://files.pythonhosted.org/packages/ee/f9/6706490687593f23e6ce8dbc46512e62d989e9fab1128858f524e27d86b5/uv-0.13.13-py3-none-manylinux2014_i686.manylinux_2_17_i686.whl", hash = "sha256:f277dce8e056d98dc9733acac201456456aaf048b439489ecaeb3d5d995adb36", size = 19075016, upload-time = "2026-12-04T15:13:30.004Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/0f/e51cb45c1642add1184915d5db39f742bd00697178452e53421065bf7b41/uv-0.13.13-py3-none-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:625f07269f939662530f975d22d2f4c15eafbcdc6dc6ad048d919b8b0e0a7922", size = 20538341, upload-time = "2026-12-04T15:13:32.66Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/50/64558dadd5e88af7a0e68b6a7d90c8ccaa358fddf33674c0bcaff7b1749c/uv-0.13.13-py3-none-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:490f19f0d5ba33f72a1681d316c427c54ae30ce0ad3f45a41c456bc010c53fa4", size = 20277425, upload-time = "2026-12-04T15:13:35.046Z" },
+    { url = "https://files.pythonhosted.org/packages/98/42/8826fee580a06e9f8dff54ea832cd742f802f1d0e8e8472b3326b2b487ef/uv-0.13.13-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:282acd989aab172885143c209d8ecf3b5cce1d38a8756f243567853039f26dde", size = 17864788, upload-time = "2026-12-04T15:13:37.44Z" },
+    { url = "https://files.pythonhosted.org/packages/c7/72/a2eb9945611e5ef0d04b6e61d7b5c54895998f7c0e3e4e120007720c1c8c/uv-0.13.13-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:ce3efdfd8ad9db1fc1f4a091695b9c8ad39451d75e4e780dc41e9ef066a932f4", size = 17016116, upload-time = "2026-12-04T15:13:40.015Z" },
+    { url = "https://files.pythonhosted.org/packages/15/f1/176a7b9413d2c7b0070fee5159997ea404a0432983a6375322cc23e08a96/uv-0.13.13-py3-none-manylinux_2_31_riscv64.musllinux_1_1_riscv64.whl", hash = "sha256:2e06e6c9c8e6bce94553379ef952214591acc88a9ecd126e9ebfea96da5aa746", size = 18438203, upload-time = "2026-12-04T15:13:42.088Z" },
+    { url = "https://files.pythonhosted.org/packages/db/66/7ab04b98a92e3955ccbc0e65eb1545e64b472ba71d5bc39e78d52d6f568e/uv-0.13.13-py3-none-manylinux_2_31_riscv64.whl", hash = "sha256:e0d6787ffa47f808d33644de5649c7b93d701eca1a0a43a5bf487c1ba2f4a03a", size = 18478744, upload-time = "2026-12-04T15:13:44.138Z" },
+    { url = "https://files.pythonhosted.org/packages/28/fc/f04f7d5c6c7dc22c08d56c352ebb647c2bf74ad985a48939ccdab69e500f/uv-0.13.13-py3-none-musllinux_1_1_i686.whl", hash = "sha256:54d185565596e2334fb500ce27e427a3cac267ea43c3a68be35690fbcf1ff641", size = 18396791, upload-time = "2026-12-04T15:13:46.111Z" },
+    { url = "https://files.pythonhosted.org/packages/10/ef/bdf6f42568ac54c4861287e51bc7fcc44f47c069622842c638f266d00d23/uv-0.13.13-py3-none-musllinux_1_1_x86_64.whl", hash = "sha256:28571f3f3eba49401cf23bdcfd7ce5d35dd163ab091e0806b76dd4abf792cf9a", size = 19638005, upload-time = "2026-12-04T15:13:48.222Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/dd/0b81b9a3515bd2634e497b848a9f1c77d646e4ef84a0ed38a2f1f917a41e/uv-0.13.13-py3-none-win32.whl", hash = "sha256:d6dea2396ce6549b333199aa46560ebb4aab1bc6dc8b557a810162fa5bfd2e67", size = 16567337, upload-time = "2026-12-04T15:13:50.662Z" },
+    { url = "https://files.pythonhosted.org/packages/59/e9/646732e4df8bf1bae092fc6ec6ba7342e761765e21be7abc9407d55d7212/uv-0.13.13-py3-none-win_amd64.whl", hash = "sha256:1ea07f3b99c765389a9373b132d221da89fe592571a10c561a7f0571c5a2292f", size = 15827532, upload-time = "2026-12-04T15:13:53.123Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/c1/6c34f305d24ad902bf4307b00d1002205dbd08f59fc04dbe82ddd705b229/uv-0.13.13-py3-none-win_arm64.whl", hash = "sha256:126fb0b32079248bd3973834a04600d1c36e9c4dc7b8f8234922f604bb602caa", size = 16000942, upload-time = "2026-12-04T15:13:55.333Z" },
 ]
 
 [[package]]
 name = "uvicorn"
-version = "0.55.0"
+version = "0.56.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
     { name = "h11" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/60/32/ed1b49f4eca183639f1048bc48494c8e24386c865dce1357cd108d5871ea/uvicorn-0.55.0.tar.gz", hash = "sha256:b65ae5f0f30cdcbc26a104b93d7d19723aa5f46fec3915a6c247d5795449331c", size = 114540, upload-time = "2026-11-28T13:03:51.048Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b5/ed/e5edf642fd8ce51f4695d71ce6ac8a3396bf04ddc0c58fa1e88979096117/uvicorn-0.56.0.tar.gz", hash = "sha256:060a22a20146effda0dc29a84b500504a5645f357b796f2e53c075b39c3ca440", size = 116944, upload-time = "2026-12-07T13:56:52.882Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d2/05/3f8e143f2180eb21ed5e28b3c319143960c797c68852744c4d9116480928/uvicorn-0.55.0-py3-none-any.whl", hash = "sha256:bee604c5af6e15fb0584913c632b222c09db1048c26fc05053203207c4b9e37d", size = 87457, upload-time = "2026-11-28T13:03:49.635Z" },
+    { url = "https://files.pythonhosted.org/packages/89/03/e02c59c64b5e225d7a277e10586ac3e60ddb3c9ee839ce201313520d914a/uvicorn-0.56.0-py3-none-any.whl", hash = "sha256:978b4f27e7959078085df9213cc290aa1e3eb03de47dbee9dc3522dbd861827d", size = 88595, upload-time = "2026-12-07T13:56:51.747Z" },
 ]
 
 [package.optional-dependencies]
