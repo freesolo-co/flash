@@ -39,10 +39,13 @@ def models_table(rows: list[dict]) -> str:
 
 def projects_table(rows: list[dict]) -> str:
     """Freesolo projects with copyable canonical ids."""
+    # the mode column ("agent" projects take gym runs) only from a backend that reports it.
+    modes = any("train_mode" in row for row in rows)
     body = [
         [
             (str(row.get("name") or ""), _GRAY),
             (str(row.get("id") or ""), _ACCENT2),
+            *([(str(row.get("train_mode") or "-"), _GRAY)] if modes else []),
         ]
         for row in rows
     ]
@@ -52,7 +55,7 @@ def projects_table(rows: list[dict]) -> str:
             f"{_dim(f'  no projects yet; create one with `{CLI_NAME} projects create NAME`')}"
         )
     return _stdout_encodable_text(
-        f"{header('projects list', 'Freesolo projects')}\n{_format_table(['NAME', 'PROJECT ID'], body)}"
+        f"{header('projects list', 'Freesolo projects')}\n{_format_table(['NAME', 'PROJECT ID', *(['MODE'] if modes else [])], body)}"
     )
 
 

@@ -263,5 +263,7 @@ def cmd_projects_list(args) -> int:
     for project in projects:
         project_id = str(project.get("id") or "").strip()
         name = str(project.get("name") or "").strip()
-        print(f"{project_id}\t{name}")
+        # a third column only from a backend that reports modes: "agent" takes gym runs.
+        mode = f"\t{project.get('train_mode') or '-'}" if "train_mode" in project else ""
+        print(f"{project_id}\t{name}{mode}")
     return 0

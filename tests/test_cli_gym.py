@@ -445,3 +445,147 @@ def test_start_does_not_offer_a_researcher_choice(backend, capsys) -> None:
 
     assert exc_info.value.code == 2
     assert seen == []
+
+
+def test_start_uploads_files_then_queues_the_run_with_them(
+    backend, monkeypatch, tmp_path, capsys
+) -> None:
+    seen, replies = backend
+    data = tmp_path / "train.jsonl"
+    data.write_bytes(b'{"input": "hi"}\n')
+    puts: list[tuple[str, bytes, str]] = []
+    object_path = f"org/{PROJECT}/u-train.jsonl"
+    replies[("POST", "/api/training/datasets/upload-url")] = {
+        "name": "train.jsonl",
+        "size": data.stat().st_size,
+        "path": object_path,
+        "uploadUrl": "https://storage.test/sign/train.jsonl?token=t",
+    }
+    replies[("POST", "/api/training/jobs")] = {"ok": True, "job": _job()}
+    fake = __import__("urllib.request").request.urlopen
+
+    def urlopen(req, timeout=None):
+        if req.full_url.startswith("https://storage.test/"):
+            body = req.data.read()
+            puts.append((req.get_method(), body, req.get_header("Content-type")))
+            return _Response({})
+        return fake(req, timeout)
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+
+    assert (
+        _run(["gym", "start", "--project", PROJECT, "--prompt", PROMPT, "--file", str(data)]) == 0
+    )
+
+    assert seen[0]["body"] == {
+        "projectId": PROJECT,
+        "fileName": "train.jsonl",
+        "size": data.stat().st_size,
+    }
+    assert puts == [("PUT", b'{"input": "hi"}\n', "application/octet-stream")]
+    assert seen[-1]["body"]["datasetUploads"] == [
+        {"name": "train.jsonl", "path": object_path, "size": data.stat().st_size}
+    ]
+    assert capsys.readouterr().out == f"{JOB}\n"
+
+
+def test_start_with_a_missing_file_queues_nothing(backend, capsys) -> None:
+    seen, _replies = backend
+
+    code = _run(
+        ["gym", "start", "--project", PROJECT, "--prompt", PROMPT, "--file", "/no/such.jsonl"]
+    )
+
+    assert code == 1
+    assert "no such file" in capsys.readouterr().err
+    assert seen == []
+
+
+def test_start_follow_prints_the_id_then_the_thread(backend, monkeypatch, capsys) -> None:
+    del backend
+    monkeypatch.setattr(gym_commands, "FOLLOW_INTERVAL_SECONDS", 0)
+    statuses = iter(["running", "succeeded"])
+
+    def urlopen(req, timeout=None):
+        path = req.full_url.removeprefix(BASE).split("?", 1)[0]
+        if req.get_method() == "POST":
+            return _Response({"ok": True, "job": _job()})
+        if path.endswith("/messages"):
+            return _Response(
+                {"ok": True, "messages": [{"id": "m-1", "author": "agent", "content": "hi"}]}
+            )
+        return _Response({"ok": True, "job": _job(status=next(statuses))})
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+
+    assert _run(["gym", "start", "--project", PROJECT, "--prompt", PROMPT, "-f"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == JOB
+    assert [json.loads(line)["content"] for line in lines[1:]] == ["hi"]
+
+
+def test_logs_follow_prints_each_new_row_once(backend, monkeypatch, capsys) -> None:
+    del backend
+    monkeypatch.setattr(gym_commands, "FOLLOW_INTERVAL_SECONDS", 0)
+    statuses = iter(["running", "failed"])
+    pages = iter(
+        [
+            [{"id": "a", "created_at": "t1", "content": "one"}],
+            [
+                {"id": "b", "created_at": "t2", "content": "two"},
+                {"id": "a", "created_at": "t1", "content": "one"},
+            ],
+        ]
+    )
+
+    def urlopen(req, timeout=None):
+        if "/page" in req.full_url:
+            return _Response({"ok": True, "job": _job(), "activity": next(pages)})
+        return _Response({"ok": True, "job": _job(status=next(statuses))})
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+
+    assert _run(["gym", "logs", JOB, "-f"]) == 0
+    assert capsys.readouterr().out == "t1 one\nt2 two\n"
+
+
+def test_start_offers_only_trainable_base_models(backend, capsys) -> None:
+    seen, _replies = backend
+
+    with pytest.raises(SystemExit) as exc_info:
+        _run(["gym", "start", "--project", PROJECT, "--prompt", PROMPT, "--base-model", "gpt-4"])
+
+    assert exc_info.value.code == 2
+    assert seen == []
+
+
+def test_projects_list_shows_which_projects_take_gym_runs(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(
+        account_commands, "load_credentials", lambda: ("https://flash.freesolo.co", "fslo-key")
+    )
+    monkeypatch.setattr(
+        "flash.client.list_projects",
+        lambda api_key: [
+            {"id": PROJECT, "name": "Gym", "train_mode": "agent"},
+            {"id": TASK, "name": "Bare", "train_mode": None},
+        ],
+    )
+
+    assert _run(["projects", "list"]) == 0
+    assert capsys.readouterr().out == f"{PROJECT}\tGym\tagent\n{TASK}\tBare\t-\n"
+
+
+def test_a_billing_refusal_reads_as_a_sentence(backend, monkeypatch, capsys) -> None:
+    import io
+    import urllib.error
+
+    detail = {"error": "This custom model costs $75. Add credits.", "code": "insufficient_balance"}
+
+    def refuse(req, timeout=None):
+        body = json.dumps({"detail": detail}).encode()
+        raise urllib.error.HTTPError(req.full_url, 402, "Payment Required", {}, io.BytesIO(body))
+
+    monkeypatch.setattr("urllib.request.urlopen", refuse)
+
+    assert _run(["gym", "start", "--project", PROJECT, "--prompt", PROMPT]) == 1
+    assert capsys.readouterr().err == "error: This custom model costs $75. Add credits.\n"

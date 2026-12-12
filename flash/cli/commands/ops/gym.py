@@ -24,6 +24,7 @@ from flash.cli.ui.render import _format_key_value_pairs, _format_table, header
 from flash.client import ClientError
 from flash.client.config import load_credentials
 from flash.client.gym import (
+    MAX_UPLOAD_FILES,
     get_gym_run,
     gym_activity,
     list_gym_messages,
@@ -33,6 +34,7 @@ from flash.client.gym import (
     set_project_secrets,
     start_gym_run,
     stop_gym_run,
+    upload_gym_file,
 )
 from flash.client.http import has_freesolo_backend
 from flash.core.spec import require_project_id
@@ -41,6 +43,18 @@ from flash.core.spec import require_project_id
 # a round trip, with the backend still the authority.
 PROMPT_MIN_LENGTH = 20
 PROMPT_MAX_LENGTH = 8_000
+
+# the models a gym run can post-train (the backend's TRAINABLE_BASE_MODELS); the backend
+# picks Qwen/Qwen3.5-9B when none is named, and stays the authority on the list.
+GYM_BASE_MODELS = (
+    "Qwen/Qwen3.5-9B",
+    "Qwen/Qwen3.5-9B-Base",
+    "Qwen/Qwen3.5-4B",
+    "Qwen/Qwen3.5-0.8B",
+    "Qwen/Qwen3.5-0.8B-Base",
+    "Qwen/Qwen3.8-27B",
+    "Qwen/Qwen3.6-35B-A3B",
+)
 
 
 def _api_key() -> str:
@@ -122,6 +136,20 @@ def build_start_request(args) -> dict[str, Any]:
     return request
 
 
+def _upload_files(project_id: str, files: list[str] | None, api_key: str) -> list[dict]:
+    """Upload every --file before the run is queued, so a bad file never leaves a paid run
+    without its data."""
+    files = files or []
+    if len(files) > MAX_UPLOAD_FILES:
+        raise ClientError(f"at most {MAX_UPLOAD_FILES} --file uploads per run")
+    uploads = []
+    for file_path in files:
+        if render.styled():
+            print(render.note(f"uploading {file_path}"), file=sys.stderr)
+        uploads.append(upload_gym_file(project_id, file_path, api_key))
+    return uploads
+
+
 def _price(job: dict[str, Any]) -> str | None:
     if job.get("freeRun"):
         return "free run"
@@ -161,7 +189,15 @@ def _print_job(cmd: str, job: dict[str, Any], args, desc: str | None = None) -> 
 
 def cmd_gym_start(args) -> int:
     request = build_start_request(args)
-    job = start_gym_run(request, _api_key())
+    api_key = _api_key()
+    uploads = _upload_files(request["projectId"], getattr(args, "file", None), api_key)
+    if uploads:
+        request["datasetUploads"] = uploads
+    job = start_gym_run(request, api_key)
+    if getattr(args, "follow", False):
+        # the id first, so a caller holding stdout still learns it, then the thread.
+        print(job["jobId"], flush=True)
+        return _follow(job["jobId"], api_key, _read_messages, _print_message, follow=True)
     if getattr(args, "json", False):
         print(json.dumps(job, indent=2))
     elif render.styled():
@@ -266,40 +302,55 @@ def _print_message(message: dict[str, Any]) -> None:
         print(json.dumps({"author": author, "createdAt": when, "content": content}))
 
 
+def _read_messages(job: dict[str, Any], api_key: str) -> list[dict[str, Any]]:
+    return list_gym_messages(job, api_key)
+
+
+def _print_activity(row: dict[str, Any]) -> None:
+    when = str(row.get("created_at") or "")
+    prefix = render._dim(when) if render.styled() else when
+    print(f"{prefix} {row.get('content') or ''}")
+
+
+def _follow(job_id: str, api_key: str, read, show, *, follow: bool) -> int:
+    """Print each row ``read`` returns once; with ``follow``, keep polling until the run ends."""
+    seen: set[str] = set()
+    while True:
+        job = get_gym_run(job_id, api_key)
+        for row in read(job, api_key):
+            key = str(row.get("id") or json.dumps(row, sort_keys=True))
+            if key not in seen:
+                seen.add(key)
+                show(row)
+        sys.stdout.flush()
+        if not follow or job.get("status") not in _LIVE_STATUSES:
+            return 0
+        time.sleep(FOLLOW_INTERVAL_SECONDS)
+
+
 def cmd_gym_messages(args) -> int:
     """The run's chat thread: the agent's replies and questions, and what was sent to it."""
     api_key = _api_key()
-    job = get_gym_run(args.job_id, api_key)
-    messages = list_gym_messages(job, api_key)
-    if getattr(args, "json", False) and not getattr(args, "follow", False):
-        print(json.dumps(messages, indent=2))
+    follow = bool(getattr(args, "follow", False))
+    if getattr(args, "json", False) and not follow:
+        print(json.dumps(list_gym_messages(get_gym_run(args.job_id, api_key), api_key), indent=2))
         return 0
-    seen: set[str] = set()
-    while True:
-        for message in messages:
-            if str(message.get("id")) not in seen:
-                seen.add(str(message.get("id")))
-                _print_message(message)
-        sys.stdout.flush()
-        if not getattr(args, "follow", False) or job.get("status") not in _LIVE_STATUSES:
-            return 0
-        time.sleep(FOLLOW_INTERVAL_SECONDS)
-        job = get_gym_run(args.job_id, api_key)
-        messages = list_gym_messages(job, api_key)
+    return _follow(args.job_id, api_key, _read_messages, _print_message, follow=follow)
 
 
 def cmd_gym_logs(args) -> int:
     """The run's newest activity: what the agent ran, read and decided."""
     api_key = _api_key()
-    rows = gym_activity(get_gym_run(args.job_id, api_key), api_key, limit=args.limit)
-    if getattr(args, "json", False):
-        print(json.dumps(rows, indent=2))
+    follow = bool(getattr(args, "follow", False))
+
+    def read(job: dict[str, Any], key: str) -> list[dict[str, Any]]:
+        return gym_activity(job, key, limit=args.limit)
+
+    if getattr(args, "json", False) and not follow:
+        print(json.dumps(read(get_gym_run(args.job_id, api_key), api_key), indent=2))
         return 0
-    for row in rows:
-        when = str(row.get("created_at") or "")
-        prefix = render._dim(when) if render.styled() else when
-        print(f"{prefix} {row.get('content') or ''}")
-    return 0
+    show = (lambda row: print(json.dumps(row))) if getattr(args, "json", False) else _print_activity
+    return _follow(args.job_id, api_key, read, show, follow=follow)
 
 
 def cmd_gym_secrets_set(args) -> int:

@@ -6,6 +6,7 @@ import argparse
 
 from flash._internal.channel import CLI_NAME
 from flash.cli.commands.ops.gym import (
+    GYM_BASE_MODELS,
     cmd_gym_list,
     cmd_gym_logs,
     cmd_gym_message,
@@ -62,7 +63,17 @@ def _add_gym_commands(sub: argparse._SubParsersAction) -> None:
     )
     start.add_argument("--repo", help="a GitHub repository URL the agent starts from")
     start.add_argument(
-        "--base-model", dest="base_model", help="the model to post-train (default: the platform's)"
+        "--base-model",
+        dest="base_model",
+        choices=GYM_BASE_MODELS,
+        metavar="MODEL",
+        help=f"the model to post-train: {', '.join(GYM_BASE_MODELS)} (default: Qwen/Qwen3.5-9B)",
+    )
+    start.add_argument(
+        "--file",
+        action="append",
+        metavar="PATH",
+        help="a data file for the agent (up to 500 MB each, 20 per run); repeatable",
     )
     start.add_argument(
         "--thinking", action="store_true", help="train and serve the model reasoning first"
@@ -83,6 +94,12 @@ def _add_gym_commands(sub: argparse._SubParsersAction) -> None:
             "simulated user needs; repeatable. A bare KEY copies it from this shell, which keeps "
             "secrets out of process listings. Project secrets (`gym secrets set`) apply to every run"
         ),
+    )
+    start.add_argument(
+        "-f",
+        "--follow",
+        action="store_true",
+        help="after starting, print the run id and then its chat until the run ends",
     )
     _json_flag(start)
     start.set_defaults(func=cmd_gym_start)
@@ -134,6 +151,9 @@ def _add_gym_commands(sub: argparse._SubParsersAction) -> None:
     logs = gym_sub.add_parser("logs", help="print a gym run's activity log")
     _job_id(logs)
     logs.add_argument("--limit", type=int, default=200, help="newest rows to show (max 200)")
+    logs.add_argument(
+        "-f", "--follow", action="store_true", help="keep printing new activity until the run ends"
+    )
     _json_flag(logs)
     logs.set_defaults(func=cmd_gym_logs)
 
