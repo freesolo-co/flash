@@ -589,3 +589,197 @@ def test_a_billing_refusal_reads_as_a_sentence(backend, monkeypatch, capsys) -> 
 
     assert _run(["gym", "start", "--project", PROJECT, "--prompt", PROMPT]) == 1
     assert capsys.readouterr().err == "error: This custom model costs $75. Add credits.\n"
+
+
+QUOTE = {
+    "ok": True,
+    "dryRun": True,
+    "trainingTaskId": TASK,
+    "environment": None,
+    "quote": {
+        "priceCents": 7_500,
+        "listPriceCents": 7_500,
+        "freeRun": False,
+        "affordable": True,
+        "credits": {
+            "balanceCents": 20_000,
+            "hasCard": False,
+            "autoTopupEnabled": False,
+            "autoTopupAmountCents": 0,
+        },
+    },
+}
+
+
+def test_dry_run_prices_the_run_and_uploads_nothing(backend, tmp_path, capsys) -> None:
+    seen, replies = backend
+    replies[("POST", "/api/training/jobs")] = QUOTE
+    data = tmp_path / "train.jsonl"
+    data.write_text('{"x": 1}\n')
+
+    argv = ["gym", "start", "--project", PROJECT, "--prompt", PROMPT, "--dry-run"]
+    assert _run([*argv, "--file", str(data)]) == 0
+
+    # one request: the dry run itself, with no upload url minted and no datasetUploads sent.
+    assert [(r["method"], r["path"]) for r in seen] == [("POST", "/api/training/jobs")]
+    assert seen[0]["body"]["dryRun"] is True
+    assert "datasetUploads" not in seen[0]["body"]
+    assert capsys.readouterr().out == (
+        "would_start=yes\nprice_cents=7500\nfree_run=no\nbalance_cents=20000\n"
+    )
+
+
+def test_dry_run_exits_1_when_the_run_would_be_refused(backend, capsys) -> None:
+    _, replies = backend
+    refused = json.loads(json.dumps(QUOTE))
+    refused["quote"]["affordable"] = False
+    replies[("POST", "/api/training/jobs")] = refused
+
+    assert _run(["gym", "start", "--project", PROJECT, "--prompt", PROMPT, "--dry-run"]) == 1
+    out = capsys.readouterr()
+    assert "would_start=no" in out.out
+    assert "the run would be refused" in out.err
+
+
+def test_dry_run_checks_files_locally(backend, tmp_path, capsys) -> None:
+    seen, _ = backend
+    argv = ["gym", "start", "--project", PROJECT, "--prompt", PROMPT, "--dry-run"]
+
+    assert _run([*argv, "--file", str(tmp_path / "missing.jsonl")]) == 1
+    assert seen == []
+    assert "no such file" in capsys.readouterr().err
+
+
+def test_dry_run_refuses_anything_but_a_quote(backend, capsys) -> None:
+    # never mistake a queued job for a quote: a dry run must not report a started run as priced.
+    _, replies = backend
+    replies[("POST", "/api/training/jobs")] = {"ok": True, "job": _job()}
+
+    assert _run(["gym", "start", "--project", PROJECT, "--prompt", PROMPT, "--dry-run"]) == 1
+    assert "did not return a price quote" in capsys.readouterr().err
+
+
+def test_dry_run_on_an_older_backend_says_so(backend, monkeypatch, capsys) -> None:
+    import io
+    import urllib.error
+
+    detail = [{"loc": ["body", "dryRun"], "msg": "Extra inputs are not permitted"}]
+
+    def refuse(req, timeout=None):
+        body = json.dumps({"detail": detail}).encode()
+        raise urllib.error.HTTPError(req.full_url, 422, "Unprocessable", {}, io.BytesIO(body))
+
+    monkeypatch.setattr("urllib.request.urlopen", refuse)
+
+    assert _run(["gym", "start", "--project", PROJECT, "--prompt", PROMPT, "--dry-run"]) == 1
+    assert "cannot price a run without starting it yet" in capsys.readouterr().err
+
+
+CREDITS = {
+    "ok": True,
+    "balanceCents": 1_000,
+    "hasCard": True,
+    "autoTopupEnabled": True,
+    "autoTopupAmountCents": 5_000,
+    "freeRunAvailable": True,
+    "jobPriceCents": {"Qwen/Qwen3.5-9B": 7_500, "Qwen/Qwen3.8-27B": 10_000},
+}
+
+
+def test_credits_prints_balance_free_run_and_prices(backend, capsys) -> None:
+    seen, replies = backend
+    replies[("GET", "/api/training/credits")] = CREDITS
+
+    assert _run(["gym", "credits"]) == 0
+
+    assert seen[0]["auth"] == "Bearer fslo-key"
+    assert capsys.readouterr().out == (
+        "balance_cents=1000\ncard=yes\nauto_topup=yes\nauto_topup_cents=5000\nfree_run=yes\n"
+        "price_cents\tQwen/Qwen3.5-9B\t7500\nprice_cents\tQwen/Qwen3.8-27B\t10000\n"
+    )
+
+
+def test_credits_json(backend, capsys) -> None:
+    _, replies = backend
+    replies[("GET", "/api/training/credits")] = CREDITS
+
+    assert _run(["gym", "credits", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == CREDITS
+
+
+CHECKPOINT = "flash-1796511551-f361625d/step-66"
+
+
+def test_status_prints_the_delivered_checkpoint(backend, capsys) -> None:
+    _, replies = backend
+    done = _job(status="succeeded", message="done", result={"checkpoint_id": CHECKPOINT})
+    replies[("GET", f"/api/training/jobs/{JOB}")] = {"ok": True, "job": done}
+
+    assert _run(["gym", "status", JOB]) == 0
+    assert capsys.readouterr().out == f"{JOB}\tsucceeded\tdone\t{CHECKPOINT}\n"
+
+
+def test_deploy_goes_through_the_backend_for_the_runs_checkpoint(backend, capsys) -> None:
+    seen, replies = backend
+    replies[("POST", f"/api/training/jobs/{JOB}/deploy")] = {
+        "ok": True,
+        "jobId": JOB,
+        "checkpointId": CHECKPOINT,
+        "deployment": {"state": "dry_run", "checkpoint_id": CHECKPOINT},
+    }
+
+    assert _run(["gym", "deploy", JOB, "--dry-run"]) == 0
+
+    assert [(r["method"], r["path"], r["body"]) for r in seen] == [
+        ("POST", f"/api/training/jobs/{JOB}/deploy", {"dryRun": True})
+    ]
+    assert capsys.readouterr().out == f"{CHECKPOINT}\tdry_run\t\n"
+
+
+def test_deploy_wait_polls_until_ready(backend, monkeypatch, capsys) -> None:
+    from flash.cli.commands.ops import gym_billing
+
+    seen, replies = backend
+    monkeypatch.setattr(gym_billing, "DEPLOY_POLL_SECONDS", 0)
+    replies[("POST", f"/api/training/jobs/{JOB}/deploy")] = {
+        "jobId": JOB,
+        "checkpointId": CHECKPOINT,
+        "deployment": {"state": "deploying"},
+    }
+    replies[("GET", f"/api/training/jobs/{JOB}/deploy")] = {
+        "jobId": JOB,
+        "checkpointId": CHECKPOINT,
+        "deployment": {"state": "ready", "openai_base_url": "https://serve.test/v1"},
+    }
+
+    assert _run(["gym", "deploy", JOB, "--wait", "30"]) == 0
+
+    assert [r["method"] for r in seen] == ["POST", "GET"]
+    assert seen[0]["body"] == {}
+    assert capsys.readouterr().out == f"{CHECKPOINT}\tready\thttps://serve.test/v1\n"
+
+
+def test_deploy_failure_exits_1(backend, capsys) -> None:
+    _, replies = backend
+    replies[("POST", f"/api/training/jobs/{JOB}/deploy")] = {
+        "jobId": JOB,
+        "checkpointId": CHECKPOINT,
+        "deployment": {"state": "failed"},
+    }
+
+    assert _run(["gym", "deploy", JOB]) == 1
+    assert "failed" in capsys.readouterr().err
+
+
+def test_deploy_before_a_checkpoint_reads_the_backends_refusal(backend, monkeypatch, capsys):
+    import io
+    import urllib.error
+
+    def refuse(req, timeout=None):
+        body = json.dumps({"detail": "This job has not delivered a checkpoint yet."}).encode()
+        raise urllib.error.HTTPError(req.full_url, 409, "Conflict", {}, io.BytesIO(body))
+
+    monkeypatch.setattr("urllib.request.urlopen", refuse)
+
+    assert _run(["gym", "deploy", JOB]) == 1
+    assert capsys.readouterr().err == "error: This job has not delivered a checkpoint yet.\n"

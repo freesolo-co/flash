@@ -12,6 +12,7 @@ rather than asking the caller for it.
 
 from __future__ import annotations
 
+import json
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,6 +22,7 @@ from typing import Any
 
 from flash.client.freesolo_api import _freesolo_request
 from flash.client.http import (
+    FREESOLO_TRAINING_CREDITS_PATH,
     FREESOLO_TRAINING_JOBS_PATH,
     FREESOLO_TRAINING_SECRETS_PATH,
     FREESOLO_TRAINING_UPLOAD_URL_PATH,
@@ -86,6 +88,65 @@ def start_gym_run(
     body = {"action": "training", **request}
     payload = _request("POST", FREESOLO_TRAINING_JOBS_PATH, api_key, base_url, body=body)
     return _job_from(payload, "starting a gym run")
+
+
+def quote_gym_run(
+    request: dict[str, Any], api_key: str, base_url: str | None = None
+) -> dict[str, Any]:
+    """Run every check ``start_gym_run`` would and price the run, without queueing it.
+
+    Returns the backend's ``{trainingTaskId, environment, quote}``. A backend from before
+    ``dryRun`` refuses the unknown field (422) rather than queueing, and anything but a quote
+    back is refused here too, so a dry run can never start a paid run.
+    """
+    body = {"action": "training", **request, "dryRun": True}
+    try:
+        payload = _request("POST", FREESOLO_TRAINING_JOBS_PATH, api_key, base_url, body=body)
+    except ApiError as exc:
+        if exc.status == 422 and "dryRun" in json.dumps(exc.detail, default=str):
+            raise ClientError(
+                "this Freesolo backend cannot price a run without starting it yet (--dry-run)"
+            ) from exc
+        raise
+    if not isinstance(payload, dict) or payload.get("dryRun") is not True:
+        raise ClientError("freesolo did not return a price quote for --dry-run")
+    if not isinstance(payload.get("quote"), dict):
+        raise ClientError("freesolo returned an invalid price quote")
+    return payload
+
+
+def gym_credits(api_key: str, base_url: str | None = None) -> dict[str, Any]:
+    """The org's credits, whether the next gym run is the free one, and each model's price."""
+    payload = _request("GET", FREESOLO_TRAINING_CREDITS_PATH, api_key, base_url)
+    if not isinstance(payload, dict) or not isinstance(payload.get("balanceCents"), int):
+        raise ClientError("freesolo returned an invalid credits response")
+    return payload
+
+
+def deploy_gym_run(
+    job_id: str, api_key: str, *, dry_run: bool = False, base_url: str | None = None
+) -> dict[str, Any]:
+    """Deploy the checkpoint a gym run delivered; returns {checkpointId, deployment}.
+
+    Through the backend, not Flash directly: the agent's runs are the platform's on Flash, so a
+    user key cannot deploy them there (Flash answers "unknown run_id").
+    """
+    body = {"dryRun": True} if dry_run else {}
+    payload = _request("POST", _job_path(job_id, "/deploy"), api_key, base_url, body=body)
+    return _deployment_from(payload)
+
+
+def gym_deployment(job_id: str, api_key: str, base_url: str | None = None) -> dict[str, Any]:
+    """The deployment state of the checkpoint a gym run delivered."""
+    return _deployment_from(_request("GET", _job_path(job_id, "/deploy"), api_key, base_url))
+
+
+def _deployment_from(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("checkpointId"), str):
+        raise ClientError("freesolo returned an invalid deployment response")
+    if not isinstance(payload.get("deployment"), dict):
+        payload = {**payload, "deployment": {}}
+    return payload
 
 
 def list_gym_runs(
@@ -234,6 +295,17 @@ MAX_UPLOAD_BYTES = 500 * 1024 * 1024
 MAX_UPLOAD_FILES = 20
 
 
+def check_gym_file(file_path: str) -> tuple[Path, int]:
+    """A data file a run can take: it exists and is 1 byte to 500 MB. Returns (path, size)."""
+    path = Path(file_path)
+    if not path.is_file():
+        raise ClientError(f"--file {file_path}: no such file")
+    size = path.stat().st_size
+    if size <= 0 or size > MAX_UPLOAD_BYTES:
+        raise ClientError(f"--file {file_path}: files must be 1 byte to 500 MB (got {size})")
+    return path, size
+
+
 def upload_gym_file(
     project_id: str, file_path: str, api_key: str, base_url: str | None = None
 ) -> dict[str, Any]:
@@ -242,12 +314,7 @@ def upload_gym_file(
     The backend mints a signed url under the project; the bytes go straight to storage, streamed
     from disk, never through the backend.
     """
-    path = Path(file_path)
-    if not path.is_file():
-        raise ClientError(f"--file {file_path}: no such file")
-    size = path.stat().st_size
-    if size <= 0 or size > MAX_UPLOAD_BYTES:
-        raise ClientError(f"--file {file_path}: files must be 1 byte to 500 MB (got {size})")
+    path, size = check_gym_file(file_path)
     minted = _request(
         "POST",
         FREESOLO_TRAINING_UPLOAD_URL_PATH,

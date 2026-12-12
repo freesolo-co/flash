@@ -22,6 +22,7 @@ from flash.cli.commands.ops.gym import (
     cmd_gym_start,
     cmd_gym_stop,
 )
+from flash.cli.commands.ops.gym_billing import cmd_gym_deploy
 from flash.cli.commands.ops.runs import cmd_cancel
 from flash.cli.commands.ops.traces import cmd_traces_export
 from flash.cli.commands.ops.train import cmd_train
@@ -97,6 +98,8 @@ _HELP_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("gym message", "steer a running gym run"),
             ("gym messages", "read a gym run's chat: agent replies and questions"),
             ("gym logs", "print a gym run's activity log"),
+            ("gym credits", "show credits, the free run, and gym run prices"),
+            ("gym deploy", "deploy the checkpoint a gym run delivered"),
             ("gym secrets set", "store secrets for every gym run in a project"),
         ],
     ),
@@ -271,6 +274,8 @@ _ORG_BINDING_COMMANDS = frozenset(
         cmd_gym_resume,
         cmd_gym_message,
         cmd_gym_secrets_set,
+        # deploys the run's checkpoint in the key's organization, like `models deploy`.
+        cmd_gym_deploy,
     }
 )
 

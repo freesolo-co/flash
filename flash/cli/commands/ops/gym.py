@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from flash._internal.channel import CLI_NAME
+from flash.cli.commands.ops.gym_billing import delivered_checkpoint, deploy_hint, dry_run
 from flash.cli.ui import render
 from flash.cli.ui.render import _format_key_value_pairs, _format_table, header
 from flash.client import ClientError
@@ -173,7 +174,8 @@ def _job_card(cmd: str, job: dict[str, Any], desc: str | None = None) -> str:
         ("started", job.get("startedAt")),
         ("finished", job.get("finishedAt")),
         ("error", job.get("error")),
-        ("result", json.dumps(result) if result else None),
+        ("checkpoint", delivered_checkpoint(job)),
+        ("summary", result.get("summary") if isinstance(result, dict) else None),
     ]
     return f"{header(cmd, desc)}\n  {job.get('jobId')}\n{_format_key_value_pairs(pairs)}"
 
@@ -183,13 +185,22 @@ def _print_job(cmd: str, job: dict[str, Any], args, desc: str | None = None) -> 
         print(json.dumps(job, indent=2))
     elif render.styled():
         print(_job_card(cmd, job, desc))
+        hint = deploy_hint(job)
+        if hint:
+            print(render.arrow(hint))
     else:
-        print(f"{job.get('jobId')}\t{job.get('status')}\t{job.get('message') or ''}")
+        # the delivered checkpoint last, empty until the run delivers one.
+        print(
+            f"{job.get('jobId')}\t{job.get('status')}\t{job.get('message') or ''}\t"
+            f"{delivered_checkpoint(job) or ''}"
+        )
 
 
 def cmd_gym_start(args) -> int:
     request = build_start_request(args)
     api_key = _api_key()
+    if getattr(args, "dry_run", False):
+        return dry_run(request, getattr(args, "file", None), api_key, args)
     uploads = _upload_files(request["projectId"], getattr(args, "file", None), api_key)
     if uploads:
         request["datasetUploads"] = uploads
