@@ -65,6 +65,10 @@ class, or on more than 10% of days, at 2, 4 and 6 runs/hour alike; it has to cov
 (a price spike mid-period is only priced in at the next update). Without enough history the class
 falls back to its catalog rate (``pricing.SpotGpu.hourly_usd``).
 
+Short jobs skip the entry bar: a run whose quoted expected cost is under ``NO_WAIT_BELOW_USD``
+($1.00) takes the cheapest fitting live offer under its pool cap at once (it is charged its quoted
+rate either way), unless it sets ``[gpu] wait_for_low_price = true``.
+
 Missing history never blocks a run: without it the entry check admits any price and the bid falls
 back to ``FALLBACK_BID_TARIFF_MULTIPLE`` x the class rate (at least ``BID_LIVE_HEADROOM`` x live).
 """
@@ -86,6 +90,11 @@ ENTRY_QUANTILE = 0.25
 ENTRY_TOP_QUANTILE = 0.90
 ENTRY_TOP_WINDOW_S = 7 * 86400
 MAX_WAIT_S = 90 * 60
+# a run quoted under this (its submit-time expected cost, USD) skips the entry bar and takes the
+# cheapest fitting live offer at once: waiting could save it a few cents at most, while the wait
+# would be most of its turnaround. the pool cap still applies, and the run is still charged its
+# quoted rate. ``[gpu] wait_for_low_price = true`` opts a run back into the wait.
+NO_WAIT_BELOW_USD = 1.00
 # time scale of the logarithmic climb: ln(1 + waited / ENTRY_CURVE_S) / ln(1 + MAX_WAIT_S / ...)
 ENTRY_CURVE_S = 15 * 60
 # no pool starts above this quantile of its own hourly price over this window
