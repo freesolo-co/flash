@@ -997,7 +997,7 @@ def test_the_price_wait_survives_a_control_plane_restart(monkeypatch):
     monkeypatch.setattr(queue_board, "view", lambda run: SimpleNamespace(entered_at=entered))
     waited = []
 
-    def entry_check(offers, gpus, count, cost_of, waited_s):
+    def entry_check(offers, gpus, count, cost_of, waited_s, **_kw):
         waited.append(waited_s)
         return offers, None
 
