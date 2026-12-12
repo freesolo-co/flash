@@ -18,6 +18,7 @@ from flash.content.multimodal import messages_with_decoded_images
 from flash.content.structured_outputs import reasoning_parser_for
 from flash.content.thinking import messages_for_chat_template
 from flash.content.training_template import training_template_kwargs
+from flash.core.policy_loss import resolve_policy_loss
 from flash.engine.worker.runtime.state import WorkerContext
 from flash.engine.worker.train.entry.backend_common import (
     actor_fsdp_strategy_overrides,
@@ -190,6 +191,7 @@ def _algorithm_overrides(cfg: dict) -> list[str]:
         # scale_rewards=none + loss_type=dr_grpo.
         "algorithm.norm_adv_by_std_in_grpo=False",
         f"actor_rollout_ref.actor.loss_agg_mode={cfg['loss_agg_mode']}",
+        *_policy_loss_overrides(cfg),
         "algorithm.use_kl_in_reward=False",
         # truncated importance sampling (token-level, cap 2.0): corrects the vllm-rollout vs
         # fsdp-train policy mismatch (token_truncate, c_max=2.0). verl otherwise defaults to
@@ -202,6 +204,25 @@ def _algorithm_overrides(cfg: dict) -> list[str]:
         "actor_rollout_ref.rollout.calculate_log_probs=True",
         *_bypass_old_log_prob_overrides(cfg),
     ]
+
+
+def _policy_loss_overrides(cfg: dict) -> list[str]:
+    """select the authored [train] policy_loss on verl's actor.
+
+    the default "ppo" renders nothing, so a run that sets no loss keeps verl's vanilla dual-clip
+    PPO with its 0.2 clip -- byte-identical to the overrides every run rendered before the key.
+    the v1 trainer reads loss_mode in bypass mode too (only the legacy ray trainer forces its
+    bypass_mode loss), so every mode below also sees pi/pi_rollout as its ratio there.
+    """
+    _, entry, _ = resolve_policy_loss(cfg.get("policy_loss"), cfg.get("loss_agg_mode"))
+    if entry.verl_loss_mode == "vanilla":
+        return []
+    overrides = [f"actor_rollout_ref.actor.policy_loss.loss_mode={entry.verl_loss_mode}"]
+    if entry.clip_ratio_low is not None:
+        overrides.append(f"actor_rollout_ref.actor.clip_ratio_low={entry.clip_ratio_low}")
+    if entry.clip_ratio_high is not None:
+        overrides.append(f"actor_rollout_ref.actor.clip_ratio_high={entry.clip_ratio_high}")
+    return overrides
 
 
 def _bypass_old_log_prob_overrides(cfg: dict) -> list[str]:
@@ -729,6 +750,9 @@ def _build_verl_training_cfg(
     targeting = resolve_lora_targeting(
         inp["model_id"], algorithm="grpo", multimodal=bool(inp.get("multimodal"))
     )
+    policy_loss, _, loss_agg_mode = resolve_policy_loss(
+        inp.get("policy_loss"), inp.get("loss_agg_mode")
+    )
     return {
         "fused_ce_backend": ce_backend,
         "train_files": train_files,
@@ -766,7 +790,8 @@ def _build_verl_training_cfg(
         "stop_sequences": inp["stop_sequences"],
         "structured_outputs": inp["structured_outputs"],
         "thinking": thinking,
-        "loss_agg_mode": "seq-mean-token-sum-norm",
+        "policy_loss": policy_loss,
+        "loss_agg_mode": loss_agg_mode,
         "seed": inp["seed"],
         "ppo_epochs": inp["ppo_epochs"],
         "steps": int(inp["steps"]),
@@ -835,6 +860,9 @@ def _build_verl_train_notes(
     context: WorkerContext,
     ppo_max_token_len_per_gpu: int | None = None,
 ) -> dict:
+    policy_loss, _, loss_agg_mode = resolve_policy_loss(
+        inp.get("policy_loss"), inp.get("loss_agg_mode")
+    )
     return {
         "backend": "verl",
         "steps": steps_run,
@@ -909,7 +937,8 @@ def _build_verl_train_notes(
             "ppo_epochs": inp["ppo_epochs"],
             "verl_total_epochs": inp["verl_total_epochs"],
             "seed": inp["seed"],
-            "loss_agg_mode": "seq-mean-token-sum-norm",
+            "policy_loss": policy_loss,
+            "loss_agg_mode": loss_agg_mode,
             "norm_adv_by_std_in_grpo": False,
         },
     }
