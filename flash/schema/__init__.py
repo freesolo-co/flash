@@ -505,7 +505,17 @@ def _validate_gpu_section(
         if "max_count" in gpu_raw:
             raise ConfigError("gpu.max_count must be an integer from 1 to 8")
         max_count = 0
-    gpu_spec = GpuSpec(provider=provider, spot=spot, max_count=max_count)
+    wait_for_low_price = gpu_raw.get("wait_for_low_price", False)
+    if type(wait_for_low_price) is not bool:
+        raise ConfigError("gpu.wait_for_low_price must be a boolean")
+    if wait_for_low_price and not spot:
+        raise ConfigError(
+            'gpu.wait_for_low_price applies only to Spot; set provider = "spot" (or spot = true) '
+            "or delete the line"
+        )
+    gpu_spec = GpuSpec(
+        provider=provider, spot=spot, max_count=max_count, wait_for_low_price=wait_for_low_price
+    )
 
     # the card count is never authored: every run auto-sizes to the smallest fitting geometry-safe
     # shape, at most `max_count` cards when set. custom runs are bounded by their placement shapes
