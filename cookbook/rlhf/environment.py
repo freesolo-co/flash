@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import urllib.request
 from pathlib import Path
 
@@ -76,6 +77,18 @@ def rm_score(reward_model, question, response, serve_url, api_key):
     return values["Yes"] - values["No"]
 
 
+def is_correct(response, answer):
+    """Exact answer check: the last number for arithmetic, a whole-word match for capitals.
+
+    A substring test would credit "860" for 86, and the reply restates the operands, so for
+    numbers only the final one counts.
+    """
+    if answer.lstrip("-").isdigit():
+        numbers = re.findall(r"-?\d+", response.replace(",", ""))
+        return float(bool(numbers) and numbers[-1] == answer)
+    return float(re.search(rf"\b{re.escape(answer)}\b", response, re.IGNORECASE) is not None)
+
+
 class RLHFEnv(EnvironmentSingleTurn):
     # the RM endpoint is remote; keep concurrent scoring modest.
     max_score_concurrency = 16
@@ -93,7 +106,7 @@ class RLHFEnv(EnvironmentSingleTurn):
 
     def score_response(self, example: TaskExample, response_text: str) -> RewardResult:
         response = clean(response_text)
-        correct = float(example.metadata["answer"].lower() in response.lower())
+        correct = is_correct(response, example.metadata["answer"])
         if self.reward_model:
             score = rm_score(
                 self.reward_model, example.input, response, self.serve_url, self.api_key
