@@ -1,0 +1,21 @@
+# Two-player Nim self-play (custom: self_play.py plays both seats and drives the GPU).
+# Replace project and [environment] id with yours (flash env push prints the id).
+model = "Qwen/Qwen3.5-0.8B-Base"
+project = "65949263-d1c9-4ea3-b23e-3c421ec7cc95"
+algorithm = "custom"
+
+[environment]
+id = "testv10/test/cookbook-self-play"
+
+[custom]
+file = "../self_play.py"
+max_wall_seconds = 2400
+
+[train]
+max_steps = 6
+lora_rank = 16
+max_context_tokens = 512
+
+[gpu]
+spot = true
+max_count = 1

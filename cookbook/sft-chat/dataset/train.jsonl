@@ -1,0 +1,200 @@
+{"input": "Convert 19 kilometers to meters. Reply with the number only.", "output": "19000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: lantern, candle, harbor, orbit", "output": "candle, harbor, lantern, orbit"}
+{"input": "Spell the word 'glacier' backwards. Reply with the reversed word only.", "output": "reicalg"}
+{"input": "How many vowels (a, e, i, o, u) are in 'saddle'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Alan, 59 years old. Reply with the JSON only.", "output": "{\"name\": \"Alan\", \"age\": 59}"}
+{"input": "Convert 50 kilometers to meters. Reply with the number only.", "output": "50000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: lemon, orbit, glacier, apple", "output": "apple, glacier, lemon, orbit"}
+{"input": "Spell the word 'meadow' backwards. Reply with the reversed word only.", "output": "wodaem"}
+{"input": "How many vowels (a, e, i, o, u) are in 'copper'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Barbara, 66 years old. Reply with the JSON only.", "output": "{\"name\": \"Barbara\", \"age\": 66}"}
+{"input": "Convert 2 kilometers to meters. Reply with the number only.", "output": "2000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: saddle, harbor, violin, orbit", "output": "harbor, orbit, saddle, violin"}
+{"input": "Spell the word 'tundra' backwards. Reply with the reversed word only.", "output": "ardnut"}
+{"input": "How many vowels (a, e, i, o, u) are in 'apple'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Ada, 19 years old. Reply with the JSON only.", "output": "{\"name\": \"Ada\", \"age\": 19}"}
+{"input": "Convert 85 kilometers to meters. Reply with the number only.", "output": "85000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: beacon, apple, meadow, lemon", "output": "apple, beacon, lemon, meadow"}
+{"input": "Spell the word 'copper' backwards. Reply with the reversed word only.", "output": "reppoc"}
+{"input": "How many vowels (a, e, i, o, u) are in 'apple'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Barbara, 32 years old. Reply with the JSON only.", "output": "{\"name\": \"Barbara\", \"age\": 32}"}
+{"input": "Convert 58 kilometers to meters. Reply with the number only.", "output": "58000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: glacier, beacon, violin, falcon", "output": "beacon, falcon, glacier, violin"}
+{"input": "Spell the word 'violin' backwards. Reply with the reversed word only.", "output": "niloiv"}
+{"input": "How many vowels (a, e, i, o, u) are in 'violin'? Reply with the number only.", "output": "3"}
+{"input": "Write a JSON object with keys name and age for: Alan, 78 years old. Reply with the JSON only.", "output": "{\"name\": \"Alan\", \"age\": 78}"}
+{"input": "Convert 39 kilometers to meters. Reply with the number only.", "output": "39000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: apple, copper, beacon, orbit", "output": "apple, beacon, copper, orbit"}
+{"input": "Spell the word 'quartz' backwards. Reply with the reversed word only.", "output": "ztrauq"}
+{"input": "How many vowels (a, e, i, o, u) are in 'pixel'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Ada, 65 years old. Reply with the JSON only.", "output": "{\"name\": \"Ada\", \"age\": 65}"}
+{"input": "Convert 44 kilometers to meters. Reply with the number only.", "output": "44000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: walnut, copper, prism, lemon", "output": "copper, lemon, prism, walnut"}
+{"input": "Spell the word 'pixel' backwards. Reply with the reversed word only.", "output": "lexip"}
+{"input": "How many vowels (a, e, i, o, u) are in 'pixel'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Barbara, 80 years old. Reply with the JSON only.", "output": "{\"name\": \"Barbara\", \"age\": 80}"}
+{"input": "Convert 65 kilometers to meters. Reply with the number only.", "output": "65000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: walnut, meadow, river, glacier", "output": "glacier, meadow, river, walnut"}
+{"input": "Spell the word 'violin' backwards. Reply with the reversed word only.", "output": "niloiv"}
+{"input": "How many vowels (a, e, i, o, u) are in 'meadow'? Reply with the number only.", "output": "3"}
+{"input": "Write a JSON object with keys name and age for: Alan, 60 years old. Reply with the JSON only.", "output": "{\"name\": \"Alan\", \"age\": 60}"}
+{"input": "Convert 24 kilometers to meters. Reply with the number only.", "output": "24000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: falcon, beacon, prism, candle", "output": "beacon, candle, falcon, prism"}
+{"input": "Spell the word 'saddle' backwards. Reply with the reversed word only.", "output": "elddas"}
+{"input": "How many vowels (a, e, i, o, u) are in 'walnut'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Ada, 67 years old. Reply with the JSON only.", "output": "{\"name\": \"Ada\", \"age\": 67}"}
+{"input": "Convert 22 kilometers to meters. Reply with the number only.", "output": "22000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: walnut, meadow, falcon, glacier", "output": "falcon, glacier, meadow, walnut"}
+{"input": "Spell the word 'apple' backwards. Reply with the reversed word only.", "output": "elppa"}
+{"input": "How many vowels (a, e, i, o, u) are in 'glacier'? Reply with the number only.", "output": "3"}
+{"input": "Write a JSON object with keys name and age for: Ada, 37 years old. Reply with the JSON only.", "output": "{\"name\": \"Ada\", \"age\": 37}"}
+{"input": "Convert 80 kilometers to meters. Reply with the number only.", "output": "80000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: lantern, prism, meadow, quartz", "output": "lantern, meadow, prism, quartz"}
+{"input": "Spell the word 'quartz' backwards. Reply with the reversed word only.", "output": "ztrauq"}
+{"input": "How many vowels (a, e, i, o, u) are in 'walnut'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Linus, 80 years old. Reply with the JSON only.", "output": "{\"name\": \"Linus\", \"age\": 80}"}
+{"input": "Convert 3 kilometers to meters. Reply with the number only.", "output": "3000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: lemon, beacon, lantern, violin", "output": "beacon, lantern, lemon, violin"}
+{"input": "Spell the word 'meadow' backwards. Reply with the reversed word only.", "output": "wodaem"}
+{"input": "How many vowels (a, e, i, o, u) are in 'walnut'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Grace, 78 years old. Reply with the JSON only.", "output": "{\"name\": \"Grace\", \"age\": 78}"}
+{"input": "Convert 75 kilometers to meters. Reply with the number only.", "output": "75000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: falcon, saddle, harbor, apple", "output": "apple, falcon, harbor, saddle"}
+{"input": "Spell the word 'meadow' backwards. Reply with the reversed word only.", "output": "wodaem"}
+{"input": "How many vowels (a, e, i, o, u) are in 'walnut'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Linus, 51 years old. Reply with the JSON only.", "output": "{\"name\": \"Linus\", \"age\": 51}"}
+{"input": "Convert 73 kilometers to meters. Reply with the number only.", "output": "73000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: lemon, copper, river, glacier", "output": "copper, glacier, lemon, river"}
+{"input": "Spell the word 'falcon' backwards. Reply with the reversed word only.", "output": "noclaf"}
+{"input": "How many vowels (a, e, i, o, u) are in 'lantern'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Barbara, 30 years old. Reply with the JSON only.", "output": "{\"name\": \"Barbara\", \"age\": 30}"}
+{"input": "Convert 66 kilometers to meters. Reply with the number only.", "output": "66000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: copper, glacier, falcon, prism", "output": "copper, falcon, glacier, prism"}
+{"input": "Spell the word 'falcon' backwards. Reply with the reversed word only.", "output": "noclaf"}
+{"input": "How many vowels (a, e, i, o, u) are in 'apple'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Barbara, 52 years old. Reply with the JSON only.", "output": "{\"name\": \"Barbara\", \"age\": 52}"}
+{"input": "Convert 81 kilometers to meters. Reply with the number only.", "output": "81000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: prism, tundra, saddle, apple", "output": "apple, prism, saddle, tundra"}
+{"input": "Spell the word 'violin' backwards. Reply with the reversed word only.", "output": "niloiv"}
+{"input": "How many vowels (a, e, i, o, u) are in 'quartz'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Barbara, 55 years old. Reply with the JSON only.", "output": "{\"name\": \"Barbara\", \"age\": 55}"}
+{"input": "Convert 25 kilometers to meters. Reply with the number only.", "output": "25000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: candle, beacon, harbor, river", "output": "beacon, candle, harbor, river"}
+{"input": "Spell the word 'candle' backwards. Reply with the reversed word only.", "output": "eldnac"}
+{"input": "How many vowels (a, e, i, o, u) are in 'candle'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Ada, 46 years old. Reply with the JSON only.", "output": "{\"name\": \"Ada\", \"age\": 46}"}
+{"input": "Convert 3 kilometers to meters. Reply with the number only.", "output": "3000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: harbor, violin, prism, orbit", "output": "harbor, orbit, prism, violin"}
+{"input": "Spell the word 'prism' backwards. Reply with the reversed word only.", "output": "msirp"}
+{"input": "How many vowels (a, e, i, o, u) are in 'quartz'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Grace, 36 years old. Reply with the JSON only.", "output": "{\"name\": \"Grace\", \"age\": 36}"}
+{"input": "Convert 10 kilometers to meters. Reply with the number only.", "output": "10000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: quartz, prism, harbor, walnut", "output": "harbor, prism, quartz, walnut"}
+{"input": "Spell the word 'quartz' backwards. Reply with the reversed word only.", "output": "ztrauq"}
+{"input": "How many vowels (a, e, i, o, u) are in 'harbor'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Ken, 63 years old. Reply with the JSON only.", "output": "{\"name\": \"Ken\", \"age\": 63}"}
+{"input": "Convert 39 kilometers to meters. Reply with the number only.", "output": "39000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: saddle, tundra, glacier, beacon", "output": "beacon, glacier, saddle, tundra"}
+{"input": "Spell the word 'orbit' backwards. Reply with the reversed word only.", "output": "tibro"}
+{"input": "How many vowels (a, e, i, o, u) are in 'apple'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Grace, 42 years old. Reply with the JSON only.", "output": "{\"name\": \"Grace\", \"age\": 42}"}
+{"input": "Convert 45 kilometers to meters. Reply with the number only.", "output": "45000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: copper, lemon, harbor, orbit", "output": "copper, harbor, lemon, orbit"}
+{"input": "Spell the word 'harbor' backwards. Reply with the reversed word only.", "output": "robrah"}
+{"input": "How many vowels (a, e, i, o, u) are in 'walnut'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Linus, 79 years old. Reply with the JSON only.", "output": "{\"name\": \"Linus\", \"age\": 79}"}
+{"input": "Convert 79 kilometers to meters. Reply with the number only.", "output": "79000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: copper, apple, violin, lantern", "output": "apple, copper, lantern, violin"}
+{"input": "Spell the word 'meadow' backwards. Reply with the reversed word only.", "output": "wodaem"}
+{"input": "How many vowels (a, e, i, o, u) are in 'maple'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Ada, 64 years old. Reply with the JSON only.", "output": "{\"name\": \"Ada\", \"age\": 64}"}
+{"input": "Convert 22 kilometers to meters. Reply with the number only.", "output": "22000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: saddle, walnut, copper, violin", "output": "copper, saddle, violin, walnut"}
+{"input": "Spell the word 'walnut' backwards. Reply with the reversed word only.", "output": "tunlaw"}
+{"input": "How many vowels (a, e, i, o, u) are in 'saddle'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Linus, 51 years old. Reply with the JSON only.", "output": "{\"name\": \"Linus\", \"age\": 51}"}
+{"input": "Convert 85 kilometers to meters. Reply with the number only.", "output": "85000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: apple, meadow, tundra, copper", "output": "apple, copper, meadow, tundra"}
+{"input": "Spell the word 'river' backwards. Reply with the reversed word only.", "output": "revir"}
+{"input": "How many vowels (a, e, i, o, u) are in 'pixel'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Linus, 79 years old. Reply with the JSON only.", "output": "{\"name\": \"Linus\", \"age\": 79}"}
+{"input": "Convert 29 kilometers to meters. Reply with the number only.", "output": "29000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: river, pixel, candle, beacon", "output": "beacon, candle, pixel, river"}
+{"input": "Spell the word 'pixel' backwards. Reply with the reversed word only.", "output": "lexip"}
+{"input": "How many vowels (a, e, i, o, u) are in 'pixel'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Ken, 28 years old. Reply with the JSON only.", "output": "{\"name\": \"Ken\", \"age\": 28}"}
+{"input": "Convert 55 kilometers to meters. Reply with the number only.", "output": "55000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: lantern, harbor, maple, apple", "output": "apple, harbor, lantern, maple"}
+{"input": "Spell the word 'beacon' backwards. Reply with the reversed word only.", "output": "nocaeb"}
+{"input": "How many vowels (a, e, i, o, u) are in 'river'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Barbara, 70 years old. Reply with the JSON only.", "output": "{\"name\": \"Barbara\", \"age\": 70}"}
+{"input": "Convert 29 kilometers to meters. Reply with the number only.", "output": "29000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: lantern, saddle, quartz, walnut", "output": "lantern, quartz, saddle, walnut"}
+{"input": "Spell the word 'river' backwards. Reply with the reversed word only.", "output": "revir"}
+{"input": "How many vowels (a, e, i, o, u) are in 'meadow'? Reply with the number only.", "output": "3"}
+{"input": "Write a JSON object with keys name and age for: Linus, 40 years old. Reply with the JSON only.", "output": "{\"name\": \"Linus\", \"age\": 40}"}
+{"input": "Convert 14 kilometers to meters. Reply with the number only.", "output": "14000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: lemon, lantern, copper, prism", "output": "copper, lantern, lemon, prism"}
+{"input": "Spell the word 'glacier' backwards. Reply with the reversed word only.", "output": "reicalg"}
+{"input": "How many vowels (a, e, i, o, u) are in 'orbit'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Ken, 42 years old. Reply with the JSON only.", "output": "{\"name\": \"Ken\", \"age\": 42}"}
+{"input": "Convert 39 kilometers to meters. Reply with the number only.", "output": "39000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: walnut, glacier, apple, tundra", "output": "apple, glacier, tundra, walnut"}
+{"input": "Spell the word 'prism' backwards. Reply with the reversed word only.", "output": "msirp"}
+{"input": "How many vowels (a, e, i, o, u) are in 'meadow'? Reply with the number only.", "output": "3"}
+{"input": "Write a JSON object with keys name and age for: Grace, 19 years old. Reply with the JSON only.", "output": "{\"name\": \"Grace\", \"age\": 19}"}
+{"input": "Convert 22 kilometers to meters. Reply with the number only.", "output": "22000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: lemon, tundra, maple, lantern", "output": "lantern, lemon, maple, tundra"}
+{"input": "Spell the word 'copper' backwards. Reply with the reversed word only.", "output": "reppoc"}
+{"input": "How many vowels (a, e, i, o, u) are in 'lemon'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Grace, 61 years old. Reply with the JSON only.", "output": "{\"name\": \"Grace\", \"age\": 61}"}
+{"input": "Convert 14 kilometers to meters. Reply with the number only.", "output": "14000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: meadow, beacon, falcon, glacier", "output": "beacon, falcon, glacier, meadow"}
+{"input": "Spell the word 'beacon' backwards. Reply with the reversed word only.", "output": "nocaeb"}
+{"input": "How many vowels (a, e, i, o, u) are in 'violin'? Reply with the number only.", "output": "3"}
+{"input": "Write a JSON object with keys name and age for: Ada, 64 years old. Reply with the JSON only.", "output": "{\"name\": \"Ada\", \"age\": 64}"}
+{"input": "Convert 7 kilometers to meters. Reply with the number only.", "output": "7000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: candle, maple, quartz, beacon", "output": "beacon, candle, maple, quartz"}
+{"input": "Spell the word 'beacon' backwards. Reply with the reversed word only.", "output": "nocaeb"}
+{"input": "How many vowels (a, e, i, o, u) are in 'lemon'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Grace, 66 years old. Reply with the JSON only.", "output": "{\"name\": \"Grace\", \"age\": 66}"}
+{"input": "Convert 44 kilometers to meters. Reply with the number only.", "output": "44000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: prism, walnut, harbor, falcon", "output": "falcon, harbor, prism, walnut"}
+{"input": "Spell the word 'tundra' backwards. Reply with the reversed word only.", "output": "ardnut"}
+{"input": "How many vowels (a, e, i, o, u) are in 'tundra'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Ada, 36 years old. Reply with the JSON only.", "output": "{\"name\": \"Ada\", \"age\": 36}"}
+{"input": "Convert 32 kilometers to meters. Reply with the number only.", "output": "32000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: prism, glacier, maple, orbit", "output": "glacier, maple, orbit, prism"}
+{"input": "Spell the word 'tundra' backwards. Reply with the reversed word only.", "output": "ardnut"}
+{"input": "How many vowels (a, e, i, o, u) are in 'river'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Alan, 22 years old. Reply with the JSON only.", "output": "{\"name\": \"Alan\", \"age\": 22}"}
+{"input": "Convert 50 kilometers to meters. Reply with the number only.", "output": "50000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: maple, prism, tundra, orbit", "output": "maple, orbit, prism, tundra"}
+{"input": "Spell the word 'prism' backwards. Reply with the reversed word only.", "output": "msirp"}
+{"input": "How many vowels (a, e, i, o, u) are in 'lantern'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Alan, 22 years old. Reply with the JSON only.", "output": "{\"name\": \"Alan\", \"age\": 22}"}
+{"input": "Convert 75 kilometers to meters. Reply with the number only.", "output": "75000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: beacon, violin, candle, harbor", "output": "beacon, candle, harbor, violin"}
+{"input": "Spell the word 'falcon' backwards. Reply with the reversed word only.", "output": "noclaf"}
+{"input": "How many vowels (a, e, i, o, u) are in 'pixel'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Barbara, 52 years old. Reply with the JSON only.", "output": "{\"name\": \"Barbara\", \"age\": 52}"}
+{"input": "Convert 16 kilometers to meters. Reply with the number only.", "output": "16000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: saddle, harbor, orbit, river", "output": "harbor, orbit, river, saddle"}
+{"input": "Spell the word 'pixel' backwards. Reply with the reversed word only.", "output": "lexip"}
+{"input": "How many vowels (a, e, i, o, u) are in 'apple'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Barbara, 60 years old. Reply with the JSON only.", "output": "{\"name\": \"Barbara\", \"age\": 60}"}
+{"input": "Convert 3 kilometers to meters. Reply with the number only.", "output": "3000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: candle, copper, orbit, river", "output": "candle, copper, orbit, river"}
+{"input": "Spell the word 'lemon' backwards. Reply with the reversed word only.", "output": "nomel"}
+{"input": "How many vowels (a, e, i, o, u) are in 'violin'? Reply with the number only.", "output": "3"}
+{"input": "Write a JSON object with keys name and age for: Barbara, 44 years old. Reply with the JSON only.", "output": "{\"name\": \"Barbara\", \"age\": 44}"}
+{"input": "Convert 22 kilometers to meters. Reply with the number only.", "output": "22000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: orbit, saddle, quartz, violin", "output": "orbit, quartz, saddle, violin"}
+{"input": "Spell the word 'quartz' backwards. Reply with the reversed word only.", "output": "ztrauq"}
+{"input": "How many vowels (a, e, i, o, u) are in 'orbit'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Alan, 76 years old. Reply with the JSON only.", "output": "{\"name\": \"Alan\", \"age\": 76}"}
+{"input": "Convert 50 kilometers to meters. Reply with the number only.", "output": "50000"}
+{"input": "Sort these words alphabetically and reply with them comma-separated: beacon, pixel, prism, harbor", "output": "beacon, harbor, pixel, prism"}
+{"input": "Spell the word 'glacier' backwards. Reply with the reversed word only.", "output": "reicalg"}
+{"input": "How many vowels (a, e, i, o, u) are in 'tundra'? Reply with the number only.", "output": "2"}
+{"input": "Write a JSON object with keys name and age for: Ada, 31 years old. Reply with the JSON only.", "output": "{\"name\": \"Ada\", \"age\": 31}"}

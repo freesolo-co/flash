@@ -1,0 +1,26 @@
+# GRPO with a verifiable reward on arithmetic word problems, from the 9B Base model.
+# Replace project and [environment] id with yours (flash env push prints the id).
+# Tiny smoke shape: 4 steps x 8 prompts x 4 samples. For a real run drop max_steps (epochs
+# then sets the horizon) and use prompts_per_step = 32, group_size = 8.
+model = "Qwen/Qwen3.5-9B-Base"
+project = "65949263-d1c9-4ea3-b23e-3c421ec7cc95"
+algorithm = "grpo"
+
+[environment]
+id = "testv10/test/cookbook-grpo-math"
+params = { split = "train" }
+
+[train]
+max_examples = 256
+max_steps = 4
+prompts_per_step = 8
+group_size = 4
+temperature = 1.0
+max_completion_tokens = 256
+max_context_tokens = 768
+learning_rate = 1e-5
+lora_rank = 32
+
+[gpu]
+spot = true
+max_count = 1

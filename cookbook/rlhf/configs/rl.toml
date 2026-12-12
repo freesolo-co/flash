@@ -1,0 +1,27 @@
+# RLHF stage 2: GRPO against the stage-1 reward model, served by Flash.
+#   flash models deploy <rm-run-id>/final --wait
+# then set reward_model below. FLASH_API_KEY (your Flash API key) is read from the shell at
+# submit time and passed to the environment as a secret; it is never stored in the spec.
+model = "Qwen/Qwen3.5-9B-Base"
+project = "65949263-d1c9-4ea3-b23e-3c421ec7cc95"
+algorithm = "grpo"
+
+[environment]
+id = "testv10/test/cookbook-rlhf"
+params = { split = "train", reward_model = "<rm-run-id>/final" }
+secrets = ["FLASH_API_KEY"]
+
+[train]
+max_examples = 192
+max_steps = 4
+prompts_per_step = 8
+group_size = 4
+temperature = 1.0
+max_completion_tokens = 64
+max_context_tokens = 256
+learning_rate = 1e-5
+lora_rank = 32
+
+[gpu]
+spot = true
+max_count = 1

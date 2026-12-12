@@ -1,0 +1,22 @@
+# RLHF stage 1: train a pairwise reward model (custom: train_rm.py drives the GPU).
+# Replace project and [environment] id with yours (flash env push prints the id).
+model = "Qwen/Qwen3.5-0.8B-Base"
+project = "65949263-d1c9-4ea3-b23e-3c421ec7cc95"
+algorithm = "custom"
+
+[environment]
+id = "testv10/test/cookbook-rlhf"
+params = { split = "train" }
+
+[custom]
+file = "../train_rm.py"
+max_wall_seconds = 1800
+
+[train]
+max_steps = 24      # 24 x 8 pairs = one pass over the 192 training pairs
+lora_rank = 16
+max_context_tokens = 512
+
+[gpu]
+spot = true
+max_count = 1

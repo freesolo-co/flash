@@ -1,0 +1,22 @@
+# Offline DPO from preference pairs (custom algorithm: dpo.py drives the GPU from this machine).
+# Replace project and [environment] id with yours (flash env push prints the id).
+model = "Qwen/Qwen3.5-0.8B-Base"
+project = "65949263-d1c9-4ea3-b23e-3c421ec7cc95"
+algorithm = "custom"
+
+[environment]
+id = "testv10/test/cookbook-dpo"
+params = { split = "preferences" }
+
+[custom]
+file = "../dpo.py"
+max_wall_seconds = 1800   # GPU session cap; the session bills while it is open
+
+[train]
+max_steps = 8
+lora_rank = 16
+max_context_tokens = 512
+
+[gpu]
+spot = true
+max_count = 1

@@ -1,0 +1,23 @@
+# On-policy distillation into the 0.8B Base student (custom: distill.py drives the GPU).
+# Prompts come from the sft-chat environment: push ../sft-chat and set its id below.
+# The teacher is configured by environment variables in this shell (see teacher.py).
+model = "Qwen/Qwen3.5-0.8B-Base"
+project = "65949263-d1c9-4ea3-b23e-3c421ec7cc95"
+algorithm = "custom"
+
+[environment]
+id = "testv10/test/cookbook-sft-chat"
+params = { split = "train" }
+
+[custom]
+file = "../distill.py"
+max_wall_seconds = 2400
+
+[train]
+max_steps = 8
+lora_rank = 16
+max_context_tokens = 512
+
+[gpu]
+spot = true
+max_count = 1

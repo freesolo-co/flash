@@ -1,0 +1,25 @@
+# Multi-turn GRPO with a native search tool over a local corpus, from the 9B Base model.
+# Replace project and [environment] id with yours (flash env push prints the id).
+# Tiny smoke shape: 4 steps x 8 prompts x 4 episodes, up to 4 turns each.
+model = "Qwen/Qwen3.5-9B-Base"
+project = "65949263-d1c9-4ea3-b23e-3c421ec7cc95"
+algorithm = "grpo"
+
+[environment]
+id = "testv10/test/cookbook-search-tool-rl"
+params = { split = "train" }
+
+[train]
+max_examples = 128
+max_steps = 4
+prompts_per_step = 8
+group_size = 4
+temperature = 1.0
+max_completion_tokens = 256    # per assistant turn
+max_context_tokens = 2048      # the whole episode: prompt + tools + all turns + tool replies
+learning_rate = 1e-5
+lora_rank = 32
+
+[gpu]
+spot = true
+max_count = 1

@@ -1,0 +1,20 @@
+# SFT a Base model into an instruction follower on exact-answer chat tasks.
+# Replace project and [environment] id with yours (flash env push prints the id).
+model = "Qwen/Qwen3.5-0.8B-Base"
+project = "65949263-d1c9-4ea3-b23e-3c421ec7cc95"
+algorithm = "sft"
+
+[environment]
+id = "testv10/test/cookbook-sft-chat"
+params = { split = "train" }
+
+[train]
+epochs = 2
+max_examples = 200  # rows in dataset/train.jsonl
+lora_rank = 32
+learning_rate = 2e-4
+max_context_tokens = 512
+
+[gpu]
+spot = true
+max_count = 1

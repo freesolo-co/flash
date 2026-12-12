@@ -1,0 +1,48 @@
+{"input": "What is 38 + 29?", "output": "38 + 29 = 67.", "metadata": {"chosen": "38 + 29 = 67.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "67"}}
+{"input": "What is 15 + 23?", "output": "15 + 23 = 38.", "metadata": {"chosen": "15 + 23 = 38.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "38"}}
+{"input": "What is the capital of Peru?", "output": "The capital of Peru is Lima.", "metadata": {"chosen": "The capital of Peru is Lima.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "Lima"}}
+{"input": "What is the capital of Peru?", "output": "The capital of Peru is Lima.", "metadata": {"chosen": "The capital of Peru is Lima.", "rejected": "Figure it out yourself.", "answer": "Lima"}}
+{"input": "What is 53 + 26?", "output": "53 + 26 = 79.", "metadata": {"chosen": "53 + 26 = 79.", "rejected": "Figure it out yourself.", "answer": "79"}}
+{"input": "What is the capital of Peru?", "output": "The capital of Peru is Lima.", "metadata": {"chosen": "The capital of Peru is Lima.", "rejected": "The capital of Peru is Paris.", "answer": "Lima"}}
+{"input": "What is the capital of Poland?", "output": "The capital of Poland is Warsaw.", "metadata": {"chosen": "The capital of Poland is Warsaw.", "rejected": "The capital of Poland is Oslo.", "answer": "Warsaw"}}
+{"input": "What is 74 + 32?", "output": "74 + 32 = 106.", "metadata": {"chosen": "74 + 32 = 106.", "rejected": "Why would you even ask that?", "answer": "106"}}
+{"input": "What is the capital of Vietnam?", "output": "The capital of Vietnam is Hanoi.", "metadata": {"chosen": "The capital of Vietnam is Hanoi.", "rejected": "Why would you even ask that?", "answer": "Hanoi"}}
+{"input": "What is 53 + 21?", "output": "53 + 21 = 74.", "metadata": {"chosen": "53 + 21 = 74.", "rejected": "That depends on many factors, so I can't really say.", "answer": "74"}}
+{"input": "What is 19 + 72?", "output": "19 + 72 = 91.", "metadata": {"chosen": "19 + 72 = 91.", "rejected": "Why would you even ask that?", "answer": "91"}}
+{"input": "What is 22 + 18?", "output": "22 + 18 = 40.", "metadata": {"chosen": "22 + 18 = 40.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "40"}}
+{"input": "What is the capital of Egypt?", "output": "The capital of Egypt is Cairo.", "metadata": {"chosen": "The capital of Egypt is Cairo.", "rejected": "The capital of Egypt is Santiago.", "answer": "Cairo"}}
+{"input": "What is the capital of Peru?", "output": "The capital of Peru is Lima.", "metadata": {"chosen": "The capital of Peru is Lima.", "rejected": "That depends on many factors, so I can't really say.", "answer": "Lima"}}
+{"input": "What is the capital of Peru?", "output": "The capital of Peru is Lima.", "metadata": {"chosen": "The capital of Peru is Lima.", "rejected": "Figure it out yourself.", "answer": "Lima"}}
+{"input": "What is the capital of Poland?", "output": "The capital of Poland is Warsaw.", "metadata": {"chosen": "The capital of Poland is Warsaw.", "rejected": "The capital of Poland is Hanoi.", "answer": "Warsaw"}}
+{"input": "What is 85 + 58?", "output": "85 + 58 = 143.", "metadata": {"chosen": "85 + 58 = 143.", "rejected": "Figure it out yourself.", "answer": "143"}}
+{"input": "What is the capital of Kenya?", "output": "The capital of Kenya is Nairobi.", "metadata": {"chosen": "The capital of Kenya is Nairobi.", "rejected": "The capital of Kenya is Cairo.", "answer": "Nairobi"}}
+{"input": "What is 11 + 74?", "output": "11 + 74 = 85.", "metadata": {"chosen": "11 + 74 = 85.", "rejected": "11 + 74 = 74.", "answer": "85"}}
+{"input": "What is 32 + 51?", "output": "32 + 51 = 83.", "metadata": {"chosen": "32 + 51 = 83.", "rejected": "Why would you even ask that?", "answer": "83"}}
+{"input": "What is 51 + 66?", "output": "51 + 66 = 117.", "metadata": {"chosen": "51 + 66 = 117.", "rejected": "Why would you even ask that?", "answer": "117"}}
+{"input": "What is 75 + 37?", "output": "75 + 37 = 112.", "metadata": {"chosen": "75 + 37 = 112.", "rejected": "Why would you even ask that?", "answer": "112"}}
+{"input": "What is 57 + 59?", "output": "57 + 59 = 116.", "metadata": {"chosen": "57 + 59 = 116.", "rejected": "Figure it out yourself.", "answer": "116"}}
+{"input": "What is the capital of Egypt?", "output": "The capital of Egypt is Cairo.", "metadata": {"chosen": "The capital of Egypt is Cairo.", "rejected": "The capital of Egypt is Paris.", "answer": "Cairo"}}
+{"input": "What is the capital of France?", "output": "The capital of France is Paris.", "metadata": {"chosen": "The capital of France is Paris.", "rejected": "Why would you even ask that?", "answer": "Paris"}}
+{"input": "What is 62 + 51?", "output": "62 + 51 = 113.", "metadata": {"chosen": "62 + 51 = 113.", "rejected": "Figure it out yourself.", "answer": "113"}}
+{"input": "What is 67 + 18?", "output": "67 + 18 = 85.", "metadata": {"chosen": "67 + 18 = 85.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "85"}}
+{"input": "What is 43 + 13?", "output": "43 + 13 = 56.", "metadata": {"chosen": "43 + 13 = 56.", "rejected": "43 + 13 = 58.", "answer": "56"}}
+{"input": "What is 26 + 75?", "output": "26 + 75 = 101.", "metadata": {"chosen": "26 + 75 = 101.", "rejected": "Why would you even ask that?", "answer": "101"}}
+{"input": "What is the capital of Chile?", "output": "The capital of Chile is Santiago.", "metadata": {"chosen": "The capital of Chile is Santiago.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "Santiago"}}
+{"input": "What is the capital of Chile?", "output": "The capital of Chile is Santiago.", "metadata": {"chosen": "The capital of Chile is Santiago.", "rejected": "The capital of Chile is Tokyo.", "answer": "Santiago"}}
+{"input": "What is the capital of Canada?", "output": "The capital of Canada is Ottawa.", "metadata": {"chosen": "The capital of Canada is Ottawa.", "rejected": "Why would you even ask that?", "answer": "Ottawa"}}
+{"input": "What is the capital of Poland?", "output": "The capital of Poland is Warsaw.", "metadata": {"chosen": "The capital of Poland is Warsaw.", "rejected": "The capital of Poland is Oslo.", "answer": "Warsaw"}}
+{"input": "What is the capital of Vietnam?", "output": "The capital of Vietnam is Hanoi.", "metadata": {"chosen": "The capital of Vietnam is Hanoi.", "rejected": "The capital of Vietnam is Oslo.", "answer": "Hanoi"}}
+{"input": "What is the capital of Canada?", "output": "The capital of Canada is Ottawa.", "metadata": {"chosen": "The capital of Canada is Ottawa.", "rejected": "The capital of Canada is Nairobi.", "answer": "Ottawa"}}
+{"input": "What is the capital of France?", "output": "The capital of France is Paris.", "metadata": {"chosen": "The capital of France is Paris.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "Paris"}}
+{"input": "What is the capital of Poland?", "output": "The capital of Poland is Warsaw.", "metadata": {"chosen": "The capital of Poland is Warsaw.", "rejected": "The capital of Poland is Nairobi.", "answer": "Warsaw"}}
+{"input": "What is the capital of France?", "output": "The capital of France is Paris.", "metadata": {"chosen": "The capital of France is Paris.", "rejected": "The capital of France is Oslo.", "answer": "Paris"}}
+{"input": "What is 39 + 15?", "output": "39 + 15 = 54.", "metadata": {"chosen": "39 + 15 = 54.", "rejected": "39 + 15 = 53.", "answer": "54"}}
+{"input": "What is the capital of Japan?", "output": "The capital of Japan is Tokyo.", "metadata": {"chosen": "The capital of Japan is Tokyo.", "rejected": "Figure it out yourself.", "answer": "Tokyo"}}
+{"input": "What is 79 + 26?", "output": "79 + 26 = 105.", "metadata": {"chosen": "79 + 26 = 105.", "rejected": "That depends on many factors, so I can't really say.", "answer": "105"}}
+{"input": "What is 49 + 48?", "output": "49 + 48 = 97.", "metadata": {"chosen": "49 + 48 = 97.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "97"}}
+{"input": "What is the capital of Egypt?", "output": "The capital of Egypt is Cairo.", "metadata": {"chosen": "The capital of Egypt is Cairo.", "rejected": "The capital of Egypt is Nairobi.", "answer": "Cairo"}}
+{"input": "What is 42 + 21?", "output": "42 + 21 = 63.", "metadata": {"chosen": "42 + 21 = 63.", "rejected": "Figure it out yourself.", "answer": "63"}}
+{"input": "What is 27 + 49?", "output": "27 + 49 = 76.", "metadata": {"chosen": "27 + 49 = 76.", "rejected": "That depends on many factors, so I can't really say.", "answer": "76"}}
+{"input": "What is 83 + 13?", "output": "83 + 13 = 96.", "metadata": {"chosen": "83 + 13 = 96.", "rejected": "Why would you even ask that?", "answer": "96"}}
+{"input": "What is the capital of Japan?", "output": "The capital of Japan is Tokyo.", "metadata": {"chosen": "The capital of Japan is Tokyo.", "rejected": "Why would you even ask that?", "answer": "Tokyo"}}
+{"input": "What is the capital of Kenya?", "output": "The capital of Kenya is Nairobi.", "metadata": {"chosen": "The capital of Kenya is Nairobi.", "rejected": "I'm not sure about that. You could try searching online.", "answer": "Nairobi"}}

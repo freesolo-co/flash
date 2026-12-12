@@ -1,0 +1,256 @@
+{"input": "A shelf holds 6 rows of 5 pens. Hana removes 2 rows' worth minus 2 pens. How many pens are left on the shelf?", "output": "Answer: 22", "metadata": {"answer": 22}}
+{"input": "Hana has 11 stickers. Hana buys 5 packs with 6 stickers each, then gives away 2. How many stickers does Hana have now?", "output": "Answer: 39", "metadata": {"answer": 39}}
+{"input": "Ivo has 30 apples. Ivo buys 5 packs with 4 apples each, then gives away 5. How many apples does Ivo have now?", "output": "Answer: 45", "metadata": {"answer": 45}}
+{"input": "A shelf holds 2 rows of 5 marbles. Ivo removes 2 rows' worth minus 2 marbles. How many marbles are left on the shelf?", "output": "Answer: 2", "metadata": {"answer": 2}}
+{"input": "Ana has 25 pens. Ana buys 5 packs with 5 pens each, then gives away 5. How many pens does Ana have now?", "output": "Answer: 45", "metadata": {"answer": 45}}
+{"input": "Eli splits 14 pens equally among 2 friends, and each friend then finds 9 more. How many pens does each friend have?", "output": "Answer: 16", "metadata": {"answer": 16}}
+{"input": "A shelf holds 4 rows of 2 books. Fay removes 1 rows' worth minus 1 books. How many books are left on the shelf?", "output": "Answer: 7", "metadata": {"answer": 7}}
+{"input": "Ben has 11 shells. Ben buys 4 packs with 8 shells each, then gives away 1. How many shells does Ben have now?", "output": "Answer: 42", "metadata": {"answer": 42}}
+{"input": "Gus splits 14 shells equally among 2 friends, and each friend then finds 5 more. How many shells does each friend have?", "output": "Answer: 12", "metadata": {"answer": 12}}
+{"input": "A shelf holds 2 rows of 4 apples. Fay removes 2 rows' worth minus 2 apples. How many apples are left on the shelf?", "output": "Answer: 2", "metadata": {"answer": 2}}
+{"input": "A shelf holds 5 rows of 9 apples. Ben removes 2 rows' worth minus 2 apples. How many apples are left on the shelf?", "output": "Answer: 29", "metadata": {"answer": 29}}
+{"input": "Ivo splits 20 books equally among 5 friends, and each friend then finds 5 more. How many books does each friend have?", "output": "Answer: 9", "metadata": {"answer": 9}}
+{"input": "Gus splits 12 shells equally among 2 friends, and each friend then finds 6 more. How many shells does each friend have?", "output": "Answer: 12", "metadata": {"answer": 12}}
+{"input": "Chen splits 12 shells equally among 4 friends, and each friend then finds 4 more. How many shells does each friend have?", "output": "Answer: 7", "metadata": {"answer": 7}}
+{"input": "Jun has 23 cards. Jun buys 5 packs with 3 cards each, then gives away 1. How many cards does Jun have now?", "output": "Answer: 37", "metadata": {"answer": 37}}
+{"input": "A shelf holds 6 rows of 7 books. Dara removes 3 rows' worth minus 3 books. How many books are left on the shelf?", "output": "Answer: 24", "metadata": {"answer": 24}}
+{"input": "Hana has 35 stickers. Hana buys 6 packs with 4 stickers each, then gives away 4. How many stickers does Hana have now?", "output": "Answer: 55", "metadata": {"answer": 55}}
+{"input": "Chen has 19 coins. Chen buys 6 packs with 5 coins each, then gives away 2. How many coins does Chen have now?", "output": "Answer: 47", "metadata": {"answer": 47}}
+{"input": "Ivo has 29 books. Ivo buys 5 packs with 3 books each, then gives away 4. How many books does Ivo have now?", "output": "Answer: 40", "metadata": {"answer": 40}}
+{"input": "A shelf holds 6 rows of 6 marbles. Ben removes 2 rows' worth minus 2 marbles. How many marbles are left on the shelf?", "output": "Answer: 26", "metadata": {"answer": 26}}
+{"input": "A shelf holds 6 rows of 9 coins. Gus removes 3 rows' worth minus 3 coins. How many coins are left on the shelf?", "output": "Answer: 30", "metadata": {"answer": 30}}
+{"input": "Jun has 22 marbles. Jun buys 3 packs with 5 marbles each, then gives away 1. How many marbles does Jun have now?", "output": "Answer: 36", "metadata": {"answer": 36}}
+{"input": "Eli has 33 shells. Eli buys 3 packs with 2 shells each, then gives away 1. How many shells does Eli have now?", "output": "Answer: 38", "metadata": {"answer": 38}}
+{"input": "Eli splits 30 cards equally among 3 friends, and each friend then finds 4 more. How many cards does each friend have?", "output": "Answer: 14", "metadata": {"answer": 14}}
+{"input": "Eli has 6 apples. Eli buys 6 packs with 3 apples each, then gives away 4. How many apples does Eli have now?", "output": "Answer: 20", "metadata": {"answer": 20}}
+{"input": "A shelf holds 4 rows of 7 apples. Fay removes 1 rows' worth minus 1 apples. How many apples are left on the shelf?", "output": "Answer: 22", "metadata": {"answer": 22}}
+{"input": "Hana has 31 marbles. Hana buys 2 packs with 9 marbles each, then gives away 5. How many marbles does Hana have now?", "output": "Answer: 44", "metadata": {"answer": 44}}
+{"input": "Jun has 29 shells. Jun buys 6 packs with 2 shells each, then gives away 5. How many shells does Jun have now?", "output": "Answer: 36", "metadata": {"answer": 36}}
+{"input": "Ben splits 50 marbles equally among 5 friends, and each friend then finds 8 more. How many marbles does each friend have?", "output": "Answer: 18", "metadata": {"answer": 18}}
+{"input": "A shelf holds 6 rows of 2 marbles. Hana removes 3 rows' worth minus 1 marbles. How many marbles are left on the shelf?", "output": "Answer: 7", "metadata": {"answer": 7}}
+{"input": "A shelf holds 4 rows of 6 coins. Hana removes 2 rows' worth minus 2 coins. How many coins are left on the shelf?", "output": "Answer: 14", "metadata": {"answer": 14}}
+{"input": "Jun splits 24 books equally among 3 friends, and each friend then finds 7 more. How many books does each friend have?", "output": "Answer: 15", "metadata": {"answer": 15}}
+{"input": "Gus splits 36 coins equally among 3 friends, and each friend then finds 5 more. How many coins does each friend have?", "output": "Answer: 17", "metadata": {"answer": 17}}
+{"input": "Fay has 13 books. Fay buys 3 packs with 9 books each, then gives away 3. How many books does Fay have now?", "output": "Answer: 37", "metadata": {"answer": 37}}
+{"input": "Ben splits 27 coins equally among 3 friends, and each friend then finds 9 more. How many coins does each friend have?", "output": "Answer: 18", "metadata": {"answer": 18}}
+{"input": "Gus has 25 pens. Gus buys 6 packs with 9 pens each, then gives away 3. How many pens does Gus have now?", "output": "Answer: 76", "metadata": {"answer": 76}}
+{"input": "A shelf holds 4 rows of 7 coins. Ana removes 3 rows' worth minus 3 coins. How many coins are left on the shelf?", "output": "Answer: 10", "metadata": {"answer": 10}}
+{"input": "Jun has 13 apples. Jun buys 5 packs with 9 apples each, then gives away 2. How many apples does Jun have now?", "output": "Answer: 56", "metadata": {"answer": 56}}
+{"input": "Eli has 14 books. Eli buys 2 packs with 3 books each, then gives away 4. How many books does Eli have now?", "output": "Answer: 16", "metadata": {"answer": 16}}
+{"input": "Ivo splits 9 cards equally among 3 friends, and each friend then finds 5 more. How many cards does each friend have?", "output": "Answer: 8", "metadata": {"answer": 8}}
+{"input": "A shelf holds 3 rows of 6 apples. Hana removes 3 rows' worth minus 3 apples. How many apples are left on the shelf?", "output": "Answer: 3", "metadata": {"answer": 3}}
+{"input": "Gus splits 40 stickers equally among 4 friends, and each friend then finds 5 more. How many stickers does each friend have?", "output": "Answer: 15", "metadata": {"answer": 15}}
+{"input": "Fay splits 14 books equally among 2 friends, and each friend then finds 5 more. How many books does each friend have?", "output": "Answer: 12", "metadata": {"answer": 12}}
+{"input": "Ivo has 21 cards. Ivo buys 2 packs with 7 cards each, then gives away 5. How many cards does Ivo have now?", "output": "Answer: 30", "metadata": {"answer": 30}}
+{"input": "Ana splits 12 pens equally among 2 friends, and each friend then finds 8 more. How many pens does each friend have?", "output": "Answer: 14", "metadata": {"answer": 14}}
+{"input": "Ben splits 33 shells equally among 3 friends, and each friend then finds 7 more. How many shells does each friend have?", "output": "Answer: 18", "metadata": {"answer": 18}}
+{"input": "Ivo splits 44 pens equally among 4 friends, and each friend then finds 3 more. How many pens does each friend have?", "output": "Answer: 14", "metadata": {"answer": 14}}
+{"input": "Chen has 24 coins. Chen buys 5 packs with 5 coins each, then gives away 3. How many coins does Chen have now?", "output": "Answer: 46", "metadata": {"answer": 46}}
+{"input": "Ivo has 36 coins. Ivo buys 3 packs with 8 coins each, then gives away 5. How many coins does Ivo have now?", "output": "Answer: 55", "metadata": {"answer": 55}}
+{"input": "Ivo splits 20 apples equally among 2 friends, and each friend then finds 2 more. How many apples does each friend have?", "output": "Answer: 12", "metadata": {"answer": 12}}
+{"input": "Ben splits 24 stickers equally among 4 friends, and each friend then finds 9 more. How many stickers does each friend have?", "output": "Answer: 15", "metadata": {"answer": 15}}
+{"input": "A shelf holds 4 rows of 8 pens. Hana removes 4 rows' worth minus 4 pens. How many pens are left on the shelf?", "output": "Answer: 4", "metadata": {"answer": 4}}
+{"input": "Fay has 17 marbles. Fay buys 5 packs with 2 marbles each, then gives away 3. How many marbles does Fay have now?", "output": "Answer: 24", "metadata": {"answer": 24}}
+{"input": "A shelf holds 3 rows of 5 apples. Ana removes 1 rows' worth minus 1 apples. How many apples are left on the shelf?", "output": "Answer: 11", "metadata": {"answer": 11}}
+{"input": "Eli splits 22 cards equally among 2 friends, and each friend then finds 9 more. How many cards does each friend have?", "output": "Answer: 20", "metadata": {"answer": 20}}
+{"input": "Jun splits 55 coins equally among 5 friends, and each friend then finds 8 more. How many coins does each friend have?", "output": "Answer: 19", "metadata": {"answer": 19}}
+{"input": "Jun has 39 stickers. Jun buys 3 packs with 5 stickers each, then gives away 5. How many stickers does Jun have now?", "output": "Answer: 49", "metadata": {"answer": 49}}
+{"input": "A shelf holds 4 rows of 4 stickers. Ivo removes 3 rows' worth minus 3 stickers. How many stickers are left on the shelf?", "output": "Answer: 7", "metadata": {"answer": 7}}
+{"input": "Fay has 18 books. Fay buys 3 packs with 3 books each, then gives away 2. How many books does Fay have now?", "output": "Answer: 25", "metadata": {"answer": 25}}
+{"input": "Chen splits 18 marbles equally among 3 friends, and each friend then finds 3 more. How many marbles does each friend have?", "output": "Answer: 9", "metadata": {"answer": 9}}
+{"input": "Gus has 11 apples. Gus buys 3 packs with 7 apples each, then gives away 3. How many apples does Gus have now?", "output": "Answer: 29", "metadata": {"answer": 29}}
+{"input": "Ivo has 37 cards. Ivo buys 3 packs with 3 cards each, then gives away 4. How many cards does Ivo have now?", "output": "Answer: 42", "metadata": {"answer": 42}}
+{"input": "Ana has 40 apples. Ana buys 6 packs with 9 apples each, then gives away 2. How many apples does Ana have now?", "output": "Answer: 92", "metadata": {"answer": 92}}
+{"input": "A shelf holds 3 rows of 4 marbles. Chen removes 3 rows' worth minus 3 marbles. How many marbles are left on the shelf?", "output": "Answer: 3", "metadata": {"answer": 3}}
+{"input": "Ben splits 50 apples equally among 5 friends, and each friend then finds 3 more. How many apples does each friend have?", "output": "Answer: 13", "metadata": {"answer": 13}}
+{"input": "A shelf holds 3 rows of 7 cards. Gus removes 1 rows' worth minus 1 cards. How many cards are left on the shelf?", "output": "Answer: 15", "metadata": {"answer": 15}}
+{"input": "A shelf holds 5 rows of 9 books. Ana removes 3 rows' worth minus 3 books. How many books are left on the shelf?", "output": "Answer: 21", "metadata": {"answer": 21}}
+{"input": "A shelf holds 6 rows of 4 shells. Fay removes 1 rows' worth minus 1 shells. How many shells are left on the shelf?", "output": "Answer: 21", "metadata": {"answer": 21}}
+{"input": "A shelf holds 5 rows of 5 cards. Ana removes 5 rows' worth minus 4 cards. How many cards are left on the shelf?", "output": "Answer: 4", "metadata": {"answer": 4}}
+{"input": "Fay has 22 coins. Fay buys 2 packs with 4 coins each, then gives away 4. How many coins does Fay have now?", "output": "Answer: 26", "metadata": {"answer": 26}}
+{"input": "A shelf holds 3 rows of 8 cards. Fay removes 2 rows' worth minus 2 cards. How many cards are left on the shelf?", "output": "Answer: 10", "metadata": {"answer": 10}}
+{"input": "Chen has 26 marbles. Chen buys 4 packs with 9 marbles each, then gives away 1. How many marbles does Chen have now?", "output": "Answer: 61", "metadata": {"answer": 61}}
+{"input": "Fay has 19 apples. Fay buys 4 packs with 6 apples each, then gives away 3. How many apples does Fay have now?", "output": "Answer: 40", "metadata": {"answer": 40}}
+{"input": "Gus splits 12 stickers equally among 3 friends, and each friend then finds 8 more. How many stickers does each friend have?", "output": "Answer: 12", "metadata": {"answer": 12}}
+{"input": "Gus splits 45 apples equally among 5 friends, and each friend then finds 3 more. How many apples does each friend have?", "output": "Answer: 12", "metadata": {"answer": 12}}
+{"input": "Ivo splits 28 apples equally among 4 friends, and each friend then finds 2 more. How many apples does each friend have?", "output": "Answer: 9", "metadata": {"answer": 9}}
+{"input": "A shelf holds 6 rows of 3 shells. Fay removes 4 rows' worth minus 2 shells. How many shells are left on the shelf?", "output": "Answer: 8", "metadata": {"answer": 8}}
+{"input": "Ben has 29 apples. Ben buys 3 packs with 8 apples each, then gives away 4. How many apples does Ben have now?", "output": "Answer: 49", "metadata": {"answer": 49}}
+{"input": "A shelf holds 5 rows of 8 apples. Hana removes 3 rows' worth minus 3 apples. How many apples are left on the shelf?", "output": "Answer: 19", "metadata": {"answer": 19}}
+{"input": "A shelf holds 6 rows of 6 coins. Gus removes 4 rows' worth minus 4 coins. How many coins are left on the shelf?", "output": "Answer: 16", "metadata": {"answer": 16}}
+{"input": "A shelf holds 2 rows of 2 coins. Eli removes 2 rows' worth minus 1 coins. How many coins are left on the shelf?", "output": "Answer: 1", "metadata": {"answer": 1}}
+{"input": "A shelf holds 5 rows of 2 stickers. Ana removes 3 rows' worth minus 1 stickers. How many stickers are left on the shelf?", "output": "Answer: 5", "metadata": {"answer": 5}}
+{"input": "Hana has 20 coins. Hana buys 2 packs with 3 coins each, then gives away 4. How many coins does Hana have now?", "output": "Answer: 22", "metadata": {"answer": 22}}
+{"input": "Dara has 8 marbles. Dara buys 6 packs with 8 marbles each, then gives away 4. How many marbles does Dara have now?", "output": "Answer: 52", "metadata": {"answer": 52}}
+{"input": "Dara splits 25 apples equally among 5 friends, and each friend then finds 4 more. How many apples does each friend have?", "output": "Answer: 9", "metadata": {"answer": 9}}
+{"input": "A shelf holds 6 rows of 8 pens. Gus removes 3 rows' worth minus 3 pens. How many pens are left on the shelf?", "output": "Answer: 27", "metadata": {"answer": 27}}
+{"input": "Ivo has 23 stickers. Ivo buys 3 packs with 5 stickers each, then gives away 4. How many stickers does Ivo have now?", "output": "Answer: 34", "metadata": {"answer": 34}}
+{"input": "Ivo splits 21 coins equally among 3 friends, and each friend then finds 7 more. How many coins does each friend have?", "output": "Answer: 14", "metadata": {"answer": 14}}
+{"input": "A shelf holds 6 rows of 5 books. Dara removes 1 rows' worth minus 1 books. How many books are left on the shelf?", "output": "Answer: 26", "metadata": {"answer": 26}}
+{"input": "A shelf holds 4 rows of 8 apples. Ana removes 1 rows' worth minus 1 apples. How many apples are left on the shelf?", "output": "Answer: 25", "metadata": {"answer": 25}}
+{"input": "Ana has 19 marbles. Ana buys 6 packs with 6 marbles each, then gives away 1. How many marbles does Ana have now?", "output": "Answer: 54", "metadata": {"answer": 54}}
+{"input": "Chen has 28 books. Chen buys 5 packs with 9 books each, then gives away 3. How many books does Chen have now?", "output": "Answer: 70", "metadata": {"answer": 70}}
+{"input": "Fay splits 30 cards equally among 3 friends, and each friend then finds 3 more. How many cards does each friend have?", "output": "Answer: 13", "metadata": {"answer": 13}}
+{"input": "A shelf holds 3 rows of 7 coins. Gus removes 2 rows' worth minus 2 coins. How many coins are left on the shelf?", "output": "Answer: 9", "metadata": {"answer": 9}}
+{"input": "A shelf holds 6 rows of 4 cards. Jun removes 4 rows' worth minus 3 cards. How many cards are left on the shelf?", "output": "Answer: 11", "metadata": {"answer": 11}}
+{"input": "Fay has 34 marbles. Fay buys 4 packs with 3 marbles each, then gives away 5. How many marbles does Fay have now?", "output": "Answer: 41", "metadata": {"answer": 41}}
+{"input": "Gus splits 36 pens equally among 3 friends, and each friend then finds 2 more. How many pens does each friend have?", "output": "Answer: 14", "metadata": {"answer": 14}}
+{"input": "Ben has 36 coins. Ben buys 4 packs with 6 coins each, then gives away 2. How many coins does Ben have now?", "output": "Answer: 58", "metadata": {"answer": 58}}
+{"input": "Jun splits 27 coins equally among 3 friends, and each friend then finds 6 more. How many coins does each friend have?", "output": "Answer: 15", "metadata": {"answer": 15}}
+{"input": "Ivo splits 60 books equally among 5 friends, and each friend then finds 7 more. How many books does each friend have?", "output": "Answer: 19", "metadata": {"answer": 19}}
+{"input": "A shelf holds 5 rows of 4 books. Gus removes 5 rows' worth minus 3 books. How many books are left on the shelf?", "output": "Answer: 3", "metadata": {"answer": 3}}
+{"input": "Chen has 10 stickers. Chen buys 5 packs with 6 stickers each, then gives away 1. How many stickers does Chen have now?", "output": "Answer: 39", "metadata": {"answer": 39}}
+{"input": "A shelf holds 3 rows of 6 apples. Ivo removes 1 rows' worth minus 1 apples. How many apples are left on the shelf?", "output": "Answer: 13", "metadata": {"answer": 13}}
+{"input": "Gus has 39 marbles. Gus buys 4 packs with 3 marbles each, then gives away 3. How many marbles does Gus have now?", "output": "Answer: 48", "metadata": {"answer": 48}}
+{"input": "Eli has 25 marbles. Eli buys 2 packs with 2 marbles each, then gives away 2. How many marbles does Eli have now?", "output": "Answer: 27", "metadata": {"answer": 27}}
+{"input": "Gus splits 32 books equally among 4 friends, and each friend then finds 7 more. How many books does each friend have?", "output": "Answer: 15", "metadata": {"answer": 15}}
+{"input": "Fay has 36 stickers. Fay buys 5 packs with 3 stickers each, then gives away 5. How many stickers does Fay have now?", "output": "Answer: 46", "metadata": {"answer": 46}}
+{"input": "A shelf holds 5 rows of 3 cards. Gus removes 4 rows' worth minus 2 cards. How many cards are left on the shelf?", "output": "Answer: 5", "metadata": {"answer": 5}}
+{"input": "Ana has 5 cards. Ana buys 2 packs with 8 cards each, then gives away 4. How many cards does Ana have now?", "output": "Answer: 17", "metadata": {"answer": 17}}
+{"input": "Dara splits 55 stickers equally among 5 friends, and each friend then finds 7 more. How many stickers does each friend have?", "output": "Answer: 18", "metadata": {"answer": 18}}
+{"input": "Eli splits 15 coins equally among 3 friends, and each friend then finds 6 more. How many coins does each friend have?", "output": "Answer: 11", "metadata": {"answer": 11}}
+{"input": "Ana splits 12 pens equally among 2 friends, and each friend then finds 9 more. How many pens does each friend have?", "output": "Answer: 15", "metadata": {"answer": 15}}
+{"input": "A shelf holds 6 rows of 5 cards. Chen removes 5 rows' worth minus 4 cards. How many cards are left on the shelf?", "output": "Answer: 9", "metadata": {"answer": 9}}
+{"input": "Hana has 33 books. Hana buys 3 packs with 6 books each, then gives away 4. How many books does Hana have now?", "output": "Answer: 47", "metadata": {"answer": 47}}
+{"input": "A shelf holds 5 rows of 8 pens. Eli removes 3 rows' worth minus 3 pens. How many pens are left on the shelf?", "output": "Answer: 19", "metadata": {"answer": 19}}
+{"input": "Ivo has 35 marbles. Ivo buys 3 packs with 8 marbles each, then gives away 1. How many marbles does Ivo have now?", "output": "Answer: 58", "metadata": {"answer": 58}}
+{"input": "A shelf holds 6 rows of 6 shells. Chen removes 1 rows' worth minus 1 shells. How many shells are left on the shelf?", "output": "Answer: 31", "metadata": {"answer": 31}}
+{"input": "A shelf holds 4 rows of 9 apples. Dara removes 2 rows' worth minus 2 apples. How many apples are left on the shelf?", "output": "Answer: 20", "metadata": {"answer": 20}}
+{"input": "Gus splits 36 stickers equally among 3 friends, and each friend then finds 7 more. How many stickers does each friend have?", "output": "Answer: 19", "metadata": {"answer": 19}}
+{"input": "Eli has 14 apples. Eli buys 6 packs with 4 apples each, then gives away 1. How many apples does Eli have now?", "output": "Answer: 37", "metadata": {"answer": 37}}
+{"input": "A shelf holds 5 rows of 3 marbles. Ivo removes 5 rows' worth minus 2 marbles. How many marbles are left on the shelf?", "output": "Answer: 2", "metadata": {"answer": 2}}
+{"input": "A shelf holds 3 rows of 8 coins. Ivo removes 2 rows' worth minus 2 coins. How many coins are left on the shelf?", "output": "Answer: 10", "metadata": {"answer": 10}}
+{"input": "Ben splits 21 pens equally among 3 friends, and each friend then finds 8 more. How many pens does each friend have?", "output": "Answer: 15", "metadata": {"answer": 15}}
+{"input": "Hana has 33 marbles. Hana buys 2 packs with 8 marbles each, then gives away 4. How many marbles does Hana have now?", "output": "Answer: 45", "metadata": {"answer": 45}}
+{"input": "Eli has 34 marbles. Eli buys 2 packs with 5 marbles each, then gives away 5. How many marbles does Eli have now?", "output": "Answer: 39", "metadata": {"answer": 39}}
+{"input": "A shelf holds 4 rows of 7 shells. Eli removes 4 rows' worth minus 4 shells. How many shells are left on the shelf?", "output": "Answer: 4", "metadata": {"answer": 4}}
+{"input": "Ben splits 28 coins equally among 4 friends, and each friend then finds 8 more. How many coins does each friend have?", "output": "Answer: 15", "metadata": {"answer": 15}}
+{"input": "Jun has 26 pens. Jun buys 5 packs with 8 pens each, then gives away 1. How many pens does Jun have now?", "output": "Answer: 65", "metadata": {"answer": 65}}
+{"input": "Chen splits 20 marbles equally among 2 friends, and each friend then finds 4 more. How many marbles does each friend have?", "output": "Answer: 14", "metadata": {"answer": 14}}
+{"input": "Jun has 11 marbles. Jun buys 3 packs with 2 marbles each, then gives away 2. How many marbles does Jun have now?", "output": "Answer: 15", "metadata": {"answer": 15}}
+{"input": "Gus has 9 shells. Gus buys 4 packs with 8 shells each, then gives away 5. How many shells does Gus have now?", "output": "Answer: 36", "metadata": {"answer": 36}}
+{"input": "A shelf holds 5 rows of 7 stickers. Dara removes 4 rows' worth minus 4 stickers. How many stickers are left on the shelf?", "output": "Answer: 11", "metadata": {"answer": 11}}
+{"input": "Ana splits 24 shells equally among 3 friends, and each friend then finds 2 more. How many shells does each friend have?", "output": "Answer: 10", "metadata": {"answer": 10}}
+{"input": "A shelf holds 6 rows of 8 pens. Eli removes 2 rows' worth minus 2 pens. How many pens are left on the shelf?", "output": "Answer: 34", "metadata": {"answer": 34}}
+{"input": "A shelf holds 6 rows of 4 coins. Fay removes 3 rows' worth minus 3 coins. How many coins are left on the shelf?", "output": "Answer: 15", "metadata": {"answer": 15}}
+{"input": "A shelf holds 6 rows of 4 books. Eli removes 5 rows' worth minus 3 books. How many books are left on the shelf?", "output": "Answer: 7", "metadata": {"answer": 7}}
+{"input": "Dara has 6 books. Dara buys 3 packs with 3 books each, then gives away 2. How many books does Dara have now?", "output": "Answer: 13", "metadata": {"answer": 13}}
+{"input": "Hana splits 20 shells equally among 5 friends, and each friend then finds 3 more. How many shells does each friend have?", "output": "Answer: 7", "metadata": {"answer": 7}}
+{"input": "Hana splits 24 stickers equally among 3 friends, and each friend then finds 3 more. How many stickers does each friend have?", "output": "Answer: 11", "metadata": {"answer": 11}}
+{"input": "Jun has 12 stickers. Jun buys 2 packs with 6 stickers each, then gives away 3. How many stickers does Jun have now?", "output": "Answer: 21", "metadata": {"answer": 21}}
+{"input": "Jun has 15 cards. Jun buys 3 packs with 3 cards each, then gives away 4. How many cards does Jun have now?", "output": "Answer: 20", "metadata": {"answer": 20}}
+{"input": "Ana has 17 stickers. Ana buys 5 packs with 9 stickers each, then gives away 1. How many stickers does Ana have now?", "output": "Answer: 61", "metadata": {"answer": 61}}
+{"input": "Ivo splits 21 shells equally among 3 friends, and each friend then finds 8 more. How many shells does each friend have?", "output": "Answer: 15", "metadata": {"answer": 15}}
+{"input": "Dara splits 20 cards equally among 2 friends, and each friend then finds 4 more. How many cards does each friend have?", "output": "Answer: 14", "metadata": {"answer": 14}}
+{"input": "A shelf holds 4 rows of 9 shells. Fay removes 4 rows' worth minus 4 shells. How many shells are left on the shelf?", "output": "Answer: 4", "metadata": {"answer": 4}}
+{"input": "Gus splits 45 shells equally among 5 friends, and each friend then finds 3 more. How many shells does each friend have?", "output": "Answer: 12", "metadata": {"answer": 12}}
+{"input": "A shelf holds 4 rows of 8 cards. Ana removes 4 rows' worth minus 4 cards. How many cards are left on the shelf?", "output": "Answer: 4", "metadata": {"answer": 4}}
+{"input": "Fay has 9 coins. Fay buys 3 packs with 3 coins each, then gives away 4. How many coins does Fay have now?", "output": "Answer: 14", "metadata": {"answer": 14}}
+{"input": "Ivo has 8 shells. Ivo buys 5 packs with 3 shells each, then gives away 5. How many shells does Ivo have now?", "output": "Answer: 18", "metadata": {"answer": 18}}
+{"input": "A shelf holds 3 rows of 3 coins. Ivo removes 3 rows' worth minus 2 coins. How many coins are left on the shelf?", "output": "Answer: 2", "metadata": {"answer": 2}}
+{"input": "Gus has 19 stickers. Gus buys 5 packs with 3 stickers each, then gives away 1. How many stickers does Gus have now?", "output": "Answer: 33", "metadata": {"answer": 33}}
+{"input": "Ivo splits 21 stickers equally among 3 friends, and each friend then finds 9 more. How many stickers does each friend have?", "output": "Answer: 16", "metadata": {"answer": 16}}
+{"input": "Gus splits 20 stickers equally among 2 friends, and each friend then finds 5 more. How many stickers does each friend have?", "output": "Answer: 15", "metadata": {"answer": 15}}
+{"input": "Fay has 25 coins. Fay buys 5 packs with 4 coins each, then gives away 4. How many coins does Fay have now?", "output": "Answer: 41", "metadata": {"answer": 41}}
+{"input": "Dara splits 10 coins equally among 2 friends, and each friend then finds 7 more. How many coins does each friend have?", "output": "Answer: 12", "metadata": {"answer": 12}}
+{"input": "A shelf holds 3 rows of 5 books. Ivo removes 1 rows' worth minus 1 books. How many books are left on the shelf?", "output": "Answer: 11", "metadata": {"answer": 11}}
+{"input": "Ben splits 45 coins equally among 5 friends, and each friend then finds 8 more. How many coins does each friend have?", "output": "Answer: 17", "metadata": {"answer": 17}}
+{"input": "Ben splits 18 stickers equally among 3 friends, and each friend then finds 3 more. How many stickers does each friend have?", "output": "Answer: 9", "metadata": {"answer": 9}}
+{"input": "A shelf holds 3 rows of 6 coins. Dara removes 2 rows' worth minus 2 coins. How many coins are left on the shelf?", "output": "Answer: 8", "metadata": {"answer": 8}}
+{"input": "Ben has 9 pens. Ben buys 5 packs with 3 pens each, then gives away 5. How many pens does Ben have now?", "output": "Answer: 19", "metadata": {"answer": 19}}
+{"input": "Ana has 39 coins. Ana buys 4 packs with 8 coins each, then gives away 5. How many coins does Ana have now?", "output": "Answer: 66", "metadata": {"answer": 66}}
+{"input": "A shelf holds 3 rows of 4 coins. Chen removes 3 rows' worth minus 3 coins. How many coins are left on the shelf?", "output": "Answer: 3", "metadata": {"answer": 3}}
+{"input": "Ivo splits 15 apples equally among 5 friends, and each friend then finds 2 more. How many apples does each friend have?", "output": "Answer: 5", "metadata": {"answer": 5}}
+{"input": "Hana has 38 apples. Hana buys 4 packs with 4 apples each, then gives away 5. How many apples does Hana have now?", "output": "Answer: 49", "metadata": {"answer": 49}}
+{"input": "Ben splits 55 shells equally among 5 friends, and each friend then finds 6 more. How many shells does each friend have?", "output": "Answer: 17", "metadata": {"answer": 17}}
+{"input": "Ana has 16 pens. Ana buys 4 packs with 4 pens each, then gives away 5. How many pens does Ana have now?", "output": "Answer: 27", "metadata": {"answer": 27}}
+{"input": "Jun has 32 pens. Jun buys 6 packs with 9 pens each, then gives away 3. How many pens does Jun have now?", "output": "Answer: 83", "metadata": {"answer": 83}}
+{"input": "Ben has 16 marbles. Ben buys 6 packs with 5 marbles each, then gives away 5. How many marbles does Ben have now?", "output": "Answer: 41", "metadata": {"answer": 41}}
+{"input": "Ivo splits 15 coins equally among 3 friends, and each friend then finds 4 more. How many coins does each friend have?", "output": "Answer: 9", "metadata": {"answer": 9}}
+{"input": "Hana splits 9 pens equally among 3 friends, and each friend then finds 8 more. How many pens does each friend have?", "output": "Answer: 11", "metadata": {"answer": 11}}
+{"input": "Ana splits 40 apples equally among 4 friends, and each friend then finds 4 more. How many apples does each friend have?", "output": "Answer: 14", "metadata": {"answer": 14}}
+{"input": "Gus splits 22 marbles equally among 2 friends, and each friend then finds 5 more. How many marbles does each friend have?", "output": "Answer: 16", "metadata": {"answer": 16}}
+{"input": "Dara splits 48 shells equally among 4 friends, and each friend then finds 5 more. How many shells does each friend have?", "output": "Answer: 17", "metadata": {"answer": 17}}
+{"input": "A shelf holds 5 rows of 2 apples. Dara removes 3 rows' worth minus 1 apples. How many apples are left on the shelf?", "output": "Answer: 5", "metadata": {"answer": 5}}
+{"input": "Jun splits 12 stickers equally among 2 friends, and each friend then finds 5 more. How many stickers does each friend have?", "output": "Answer: 11", "metadata": {"answer": 11}}
+{"input": "Gus has 20 cards. Gus buys 3 packs with 4 cards each, then gives away 4. How many cards does Gus have now?", "output": "Answer: 28", "metadata": {"answer": 28}}
+{"input": "Gus splits 30 books equally among 3 friends, and each friend then finds 9 more. How many books does each friend have?", "output": "Answer: 19", "metadata": {"answer": 19}}
+{"input": "Dara splits 48 shells equally among 4 friends, and each friend then finds 2 more. How many shells does each friend have?", "output": "Answer: 14", "metadata": {"answer": 14}}
+{"input": "A shelf holds 6 rows of 8 stickers. Ana removes 5 rows' worth minus 5 stickers. How many stickers are left on the shelf?", "output": "Answer: 13", "metadata": {"answer": 13}}
+{"input": "A shelf holds 4 rows of 2 coins. Dara removes 2 rows' worth minus 1 coins. How many coins are left on the shelf?", "output": "Answer: 5", "metadata": {"answer": 5}}
+{"input": "Fay splits 20 stickers equally among 5 friends, and each friend then finds 2 more. How many stickers does each friend have?", "output": "Answer: 6", "metadata": {"answer": 6}}
+{"input": "Gus splits 30 cards equally among 3 friends, and each friend then finds 2 more. How many cards does each friend have?", "output": "Answer: 12", "metadata": {"answer": 12}}
+{"input": "Ana has 14 books. Ana buys 6 packs with 4 books each, then gives away 1. How many books does Ana have now?", "output": "Answer: 37", "metadata": {"answer": 37}}
+{"input": "A shelf holds 5 rows of 4 shells. Eli removes 5 rows' worth minus 3 shells. How many shells are left on the shelf?", "output": "Answer: 3", "metadata": {"answer": 3}}
+{"input": "Ivo has 25 coins. Ivo buys 5 packs with 8 coins each, then gives away 2. How many coins does Ivo have now?", "output": "Answer: 63", "metadata": {"answer": 63}}
+{"input": "Eli splits 12 pens equally among 3 friends, and each friend then finds 8 more. How many pens does each friend have?", "output": "Answer: 12", "metadata": {"answer": 12}}
+{"input": "Eli has 27 cards. Eli buys 6 packs with 5 cards each, then gives away 2. How many cards does Eli have now?", "output": "Answer: 55", "metadata": {"answer": 55}}
+{"input": "A shelf holds 4 rows of 3 pens. Ana removes 2 rows' worth minus 2 pens. How many pens are left on the shelf?", "output": "Answer: 8", "metadata": {"answer": 8}}
+{"input": "Fay splits 18 marbles equally among 2 friends, and each friend then finds 6 more. How many marbles does each friend have?", "output": "Answer: 15", "metadata": {"answer": 15}}
+{"input": "Hana splits 24 apples equally among 4 friends, and each friend then finds 7 more. How many apples does each friend have?", "output": "Answer: 13", "metadata": {"answer": 13}}
+{"input": "A shelf holds 5 rows of 4 shells. Chen removes 3 rows' worth minus 3 shells. How many shells are left on the shelf?", "output": "Answer: 11", "metadata": {"answer": 11}}
+{"input": "A shelf holds 5 rows of 4 marbles. Dara removes 4 rows' worth minus 3 marbles. How many marbles are left on the shelf?", "output": "Answer: 7", "metadata": {"answer": 7}}
+{"input": "Eli has 6 coins. Eli buys 5 packs with 3 coins each, then gives away 3. How many coins does Eli have now?", "output": "Answer: 18", "metadata": {"answer": 18}}
+{"input": "Gus splits 40 coins equally among 5 friends, and each friend then finds 9 more. How many coins does each friend have?", "output": "Answer: 17", "metadata": {"answer": 17}}
+{"input": "Eli splits 28 marbles equally among 4 friends, and each friend then finds 7 more. How many marbles does each friend have?", "output": "Answer: 14", "metadata": {"answer": 14}}
+{"input": "Chen has 29 pens. Chen buys 6 packs with 7 pens each, then gives away 3. How many pens does Chen have now?", "output": "Answer: 68", "metadata": {"answer": 68}}
+{"input": "Jun splits 14 books equally among 2 friends, and each friend then finds 8 more. How many books does each friend have?", "output": "Answer: 15", "metadata": {"answer": 15}}
+{"input": "Ben has 33 pens. Ben buys 5 packs with 8 pens each, then gives away 1. How many pens does Ben have now?", "output": "Answer: 72", "metadata": {"answer": 72}}
+{"input": "Ivo has 24 coins. Ivo buys 5 packs with 7 coins each, then gives away 4. How many coins does Ivo have now?", "output": "Answer: 55", "metadata": {"answer": 55}}
+{"input": "Chen has 22 books. Chen buys 3 packs with 6 books each, then gives away 2. How many books does Chen have now?", "output": "Answer: 38", "metadata": {"answer": 38}}
+{"input": "A shelf holds 5 rows of 2 apples. Ivo removes 2 rows' worth minus 1 apples. How many apples are left on the shelf?", "output": "Answer: 7", "metadata": {"answer": 7}}
+{"input": "Hana has 40 marbles. Hana buys 4 packs with 6 marbles each, then gives away 3. How many marbles does Hana have now?", "output": "Answer: 61", "metadata": {"answer": 61}}
+{"input": "Ana has 18 cards. Ana buys 5 packs with 4 cards each, then gives away 2. How many cards does Ana have now?", "output": "Answer: 36", "metadata": {"answer": 36}}
+{"input": "Chen splits 32 cards equally among 4 friends, and each friend then finds 6 more. How many cards does each friend have?", "output": "Answer: 14", "metadata": {"answer": 14}}
+{"input": "A shelf holds 3 rows of 7 pens. Ivo removes 3 rows' worth minus 3 pens. How many pens are left on the shelf?", "output": "Answer: 3", "metadata": {"answer": 3}}
+{"input": "Chen has 9 stickers. Chen buys 2 packs with 3 stickers each, then gives away 3. How many stickers does Chen have now?", "output": "Answer: 12", "metadata": {"answer": 12}}
+{"input": "Hana has 7 pens. Hana buys 3 packs with 8 pens each, then gives away 4. How many pens does Hana have now?", "output": "Answer: 27", "metadata": {"answer": 27}}
+{"input": "A shelf holds 6 rows of 8 coins. Fay removes 3 rows' worth minus 3 coins. How many coins are left on the shelf?", "output": "Answer: 27", "metadata": {"answer": 27}}
+{"input": "A shelf holds 3 rows of 7 cards. Eli removes 2 rows' worth minus 2 cards. How many cards are left on the shelf?", "output": "Answer: 9", "metadata": {"answer": 9}}
+{"input": "Chen has 13 shells. Chen buys 6 packs with 6 shells each, then gives away 2. How many shells does Chen have now?", "output": "Answer: 47", "metadata": {"answer": 47}}
+{"input": "Dara splits 21 shells equally among 3 friends, and each friend then finds 4 more. How many shells does each friend have?", "output": "Answer: 11", "metadata": {"answer": 11}}
+{"input": "Eli has 21 shells. Eli buys 5 packs with 8 shells each, then gives away 2. How many shells does Eli have now?", "output": "Answer: 59", "metadata": {"answer": 59}}
+{"input": "A shelf holds 3 rows of 6 marbles. Chen removes 3 rows' worth minus 3 marbles. How many marbles are left on the shelf?", "output": "Answer: 3", "metadata": {"answer": 3}}
+{"input": "Ivo splits 24 marbles equally among 3 friends, and each friend then finds 2 more. How many marbles does each friend have?", "output": "Answer: 10", "metadata": {"answer": 10}}
+{"input": "A shelf holds 4 rows of 5 coins. Ben removes 4 rows' worth minus 4 coins. How many coins are left on the shelf?", "output": "Answer: 4", "metadata": {"answer": 4}}
+{"input": "A shelf holds 6 rows of 8 shells. Jun removes 2 rows' worth minus 2 shells. How many shells are left on the shelf?", "output": "Answer: 34", "metadata": {"answer": 34}}
+{"input": "Eli splits 45 stickers equally among 5 friends, and each friend then finds 3 more. How many stickers does each friend have?", "output": "Answer: 12", "metadata": {"answer": 12}}
+{"input": "Chen has 30 coins. Chen buys 4 packs with 7 coins each, then gives away 2. How many coins does Chen have now?", "output": "Answer: 56", "metadata": {"answer": 56}}
+{"input": "Hana has 28 books. Hana buys 6 packs with 6 books each, then gives away 5. How many books does Hana have now?", "output": "Answer: 59", "metadata": {"answer": 59}}
+{"input": "Chen has 5 marbles. Chen buys 4 packs with 3 marbles each, then gives away 1. How many marbles does Chen have now?", "output": "Answer: 16", "metadata": {"answer": 16}}
+{"input": "Fay has 13 pens. Fay buys 3 packs with 8 pens each, then gives away 4. How many pens does Fay have now?", "output": "Answer: 33", "metadata": {"answer": 33}}
+{"input": "A shelf holds 5 rows of 2 cards. Gus removes 2 rows' worth minus 1 cards. How many cards are left on the shelf?", "output": "Answer: 7", "metadata": {"answer": 7}}
+{"input": "Jun splits 10 coins equally among 2 friends, and each friend then finds 6 more. How many coins does each friend have?", "output": "Answer: 11", "metadata": {"answer": 11}}
+{"input": "Ana splits 22 stickers equally among 2 friends, and each friend then finds 3 more. How many stickers does each friend have?", "output": "Answer: 14", "metadata": {"answer": 14}}
+{"input": "Eli has 37 marbles. Eli buys 5 packs with 2 marbles each, then gives away 2. How many marbles does Eli have now?", "output": "Answer: 45", "metadata": {"answer": 45}}
+{"input": "Fay splits 44 apples equally among 4 friends, and each friend then finds 5 more. How many apples does each friend have?", "output": "Answer: 16", "metadata": {"answer": 16}}
+{"input": "Ben has 30 pens. Ben buys 5 packs with 6 pens each, then gives away 5. How many pens does Ben have now?", "output": "Answer: 55", "metadata": {"answer": 55}}
+{"input": "A shelf holds 4 rows of 8 stickers. Ana removes 3 rows' worth minus 3 stickers. How many stickers are left on the shelf?", "output": "Answer: 11", "metadata": {"answer": 11}}
+{"input": "Eli has 33 cards. Eli buys 4 packs with 6 cards each, then gives away 3. How many cards does Eli have now?", "output": "Answer: 54", "metadata": {"answer": 54}}
+{"input": "Fay has 21 marbles. Fay buys 4 packs with 5 marbles each, then gives away 2. How many marbles does Fay have now?", "output": "Answer: 39", "metadata": {"answer": 39}}
+{"input": "Ana splits 10 stickers equally among 2 friends, and each friend then finds 5 more. How many stickers does each friend have?", "output": "Answer: 10", "metadata": {"answer": 10}}
+{"input": "Chen has 27 cards. Chen buys 3 packs with 8 cards each, then gives away 1. How many cards does Chen have now?", "output": "Answer: 50", "metadata": {"answer": 50}}
+{"input": "Gus has 30 apples. Gus buys 2 packs with 7 apples each, then gives away 5. How many apples does Gus have now?", "output": "Answer: 39", "metadata": {"answer": 39}}
+{"input": "Ana splits 50 stickers equally among 5 friends, and each friend then finds 3 more. How many stickers does each friend have?", "output": "Answer: 13", "metadata": {"answer": 13}}
+{"input": "A shelf holds 3 rows of 6 pens. Dara removes 1 rows' worth minus 1 pens. How many pens are left on the shelf?", "output": "Answer: 13", "metadata": {"answer": 13}}
+{"input": "A shelf holds 4 rows of 2 cards. Gus removes 2 rows' worth minus 1 cards. How many cards are left on the shelf?", "output": "Answer: 5", "metadata": {"answer": 5}}
+{"input": "A shelf holds 6 rows of 7 apples. Gus removes 4 rows' worth minus 4 apples. How many apples are left on the shelf?", "output": "Answer: 18", "metadata": {"answer": 18}}
+{"input": "Gus splits 55 marbles equally among 5 friends, and each friend then finds 8 more. How many marbles does each friend have?", "output": "Answer: 19", "metadata": {"answer": 19}}
+{"input": "Dara has 39 shells. Dara buys 6 packs with 2 shells each, then gives away 5. How many shells does Dara have now?", "output": "Answer: 46", "metadata": {"answer": 46}}
+{"input": "Ivo has 33 pens. Ivo buys 4 packs with 2 pens each, then gives away 5. How many pens does Ivo have now?", "output": "Answer: 36", "metadata": {"answer": 36}}
+{"input": "A shelf holds 5 rows of 7 stickers. Fay removes 3 rows' worth minus 3 stickers. How many stickers are left on the shelf?", "output": "Answer: 17", "metadata": {"answer": 17}}
+{"input": "Jun has 17 cards. Jun buys 5 packs with 8 cards each, then gives away 1. How many cards does Jun have now?", "output": "Answer: 56", "metadata": {"answer": 56}}
+{"input": "Hana has 19 marbles. Hana buys 3 packs with 4 marbles each, then gives away 1. How many marbles does Hana have now?", "output": "Answer: 30", "metadata": {"answer": 30}}
+{"input": "A shelf holds 2 rows of 4 coins. Ivo removes 1 rows' worth minus 1 coins. How many coins are left on the shelf?", "output": "Answer: 5", "metadata": {"answer": 5}}
+{"input": "A shelf holds 4 rows of 9 coins. Fay removes 2 rows' worth minus 2 coins. How many coins are left on the shelf?", "output": "Answer: 20", "metadata": {"answer": 20}}
+{"input": "Ana has 17 shells. Ana buys 5 packs with 6 shells each, then gives away 2. How many shells does Ana have now?", "output": "Answer: 45", "metadata": {"answer": 45}}
+{"input": "Ben has 36 pens. Ben buys 3 packs with 3 pens each, then gives away 4. How many pens does Ben have now?", "output": "Answer: 41", "metadata": {"answer": 41}}
+{"input": "Ivo splits 16 marbles equally among 2 friends, and each friend then finds 4 more. How many marbles does each friend have?", "output": "Answer: 12", "metadata": {"answer": 12}}
+{"input": "Dara splits 24 coins equally among 2 friends, and each friend then finds 4 more. How many coins does each friend have?", "output": "Answer: 16", "metadata": {"answer": 16}}
+{"input": "Fay splits 28 books equally among 4 friends, and each friend then finds 8 more. How many books does each friend have?", "output": "Answer: 15", "metadata": {"answer": 15}}
+{"input": "A shelf holds 3 rows of 4 books. Jun removes 2 rows' worth minus 2 books. How many books are left on the shelf?", "output": "Answer: 6", "metadata": {"answer": 6}}
+{"input": "Jun splits 48 pens equally among 4 friends, and each friend then finds 6 more. How many pens does each friend have?", "output": "Answer: 18", "metadata": {"answer": 18}}
+{"input": "A shelf holds 3 rows of 2 cards. Jun removes 1 rows' worth minus 1 cards. How many cards are left on the shelf?", "output": "Answer: 5", "metadata": {"answer": 5}}
+{"input": "Dara has 24 cards. Dara buys 5 packs with 5 cards each, then gives away 2. How many cards does Dara have now?", "output": "Answer: 47", "metadata": {"answer": 47}}
+{"input": "Eli splits 33 shells equally among 3 friends, and each friend then finds 8 more. How many shells does each friend have?", "output": "Answer: 19", "metadata": {"answer": 19}}
+{"input": "Ben splits 14 marbles equally among 2 friends, and each friend then finds 8 more. How many marbles does each friend have?", "output": "Answer: 15", "metadata": {"answer": 15}}

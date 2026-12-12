@@ -1,0 +1,22 @@
+# Async off-policy RL with PPO-clip importance correction (custom: async_rl.py drives the GPU).
+# Trains on the grpo-math environment: push ../grpo-math and set its id below.
+model = "Qwen/Qwen3.5-0.8B-Base"
+project = "65949263-d1c9-4ea3-b23e-3c421ec7cc95"
+algorithm = "custom"
+
+[environment]
+id = "testv10/test/cookbook-grpo-math"
+params = { split = "train" }
+
+[custom]
+file = "../async_rl.py"
+max_wall_seconds = 2400
+
+[train]
+max_steps = 4
+lora_rank = 16
+max_context_tokens = 768
+
+[gpu]
+spot = true
+max_count = 1
