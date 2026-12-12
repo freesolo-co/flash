@@ -32,7 +32,7 @@ class TrainingClient:
 
     Every operation returns the operation's own fields merged with the session status
     (session_id, step, sequence, model_version, max_steps, vocab_size, max_context_tokens,
-    max_batch, ...). Operation-specific results:
+    max_batch, optimizer, ...). Operation-specific results:
 
     * ``encode(text) -> list[int]``: plain tokenization, no chat template and no added special
       tokens; special-token strings in ``text`` (``<|im_start|>``...) become their ids.
@@ -52,7 +52,10 @@ class TrainingClient:
     * ``forward_backward_custom(data, loss_fn, gradients=False)``: forward, then
       forward_backward with loss_fn's -dL/dlogprob; torch autograd by default, or your
       own dL/dlogprob lists with gradients=True (no torch needed).
-    * ``optim_step(...) -> {"metrics": {"grad_norm", "learning_rate", ...}}``.
+    * ``optim_step(...) -> {"metrics": {"grad_norm", "learning_rate", ...}}``. The optimizer is
+      fixed for the session by ``[custom] optimizer`` (``client.optimizer``): "adamw" (default)
+      or "muon" (Muon on the LoRA matrices, AdamW on anything else). ``learning_rate`` is on the
+      AdamW scale for both: Muon's update is rescaled to AdamW's per-element RMS.
 
     Limits: at most ``max_batch`` rows (or ``num_samples``) per call, 2..max_context_tokens
     tokens per datum and 32 MiB per request. A rejected call raises ApiError with code
@@ -108,6 +111,11 @@ class TrainingClient:
     @property
     def restored_state(self):
         return self._state.get("restored_state", {})
+
+    @property
+    def optimizer(self):
+        """The session's optimizer: "adamw" or "muon" (sessions that predate the choice: adamw)."""
+        return self._state.get("optimizer", "adamw")
 
     @property
     def model_version(self):

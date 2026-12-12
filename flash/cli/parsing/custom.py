@@ -26,7 +26,10 @@ def cmd_custom_init(args):
             'algorithm = "custom"\n\n'
             "# the environment your script trains from: client.environment() in algorithm.py\n"
             '[environment]\nid = "your-org/your-project/your-env"\n\n[custom]\n'
-            f"file = {json.dumps(destination.name)}\n\n"
+            f"file = {json.dumps(destination.name)}\n"
+            '# fixed for the session: "adamw" (default), or "muon" for Muon on the LoRA\n'
+            "# matrices (AdamW for the rest) at the same AdamW-scale learning_rate\n"
+            '# optimizer = "muon"\n\n'
             "[train]\nmax_steps = 10\nsave_every = 2\n"
         )
     destination.parent.mkdir(parents=True, exist_ok=True)
