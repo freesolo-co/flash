@@ -15,10 +15,18 @@ from flash.cli.commands.env.ops.setup import cmd_env_setup
 from flash.cli.commands.env.testing.eval import cmd_env_eval
 from flash.cli.commands.ops.account import cmd_projects_create
 from flash.cli.commands.ops.deploy import cmd_deploy, cmd_export, cmd_undeploy
+from flash.cli.commands.ops.gym import (
+    cmd_gym_message,
+    cmd_gym_resume,
+    cmd_gym_secrets_set,
+    cmd_gym_start,
+    cmd_gym_stop,
+)
+from flash.cli.commands.ops.gym_billing import cmd_gym_deploy
 from flash.cli.commands.ops.runs import cmd_cancel
 from flash.cli.commands.ops.traces import cmd_traces_export
 from flash.cli.commands.ops.train import cmd_train
-from flash.cli.parsing import account, env, models, traces, training
+from flash.cli.parsing import account, env, gym, models, traces, training
 from flash.cli.parsing.custom import add_custom_commands
 from flash.cli.parsing.errors import friendly_error
 from flash.cli.parsing.pool import _add_pool_commands
@@ -43,6 +51,7 @@ _HELP_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
         [
             ("login", "log in with your freesolo API key"),
             ("whoami", "show the identity behind your stored key"),
+            ("credits", "show your credits, the free gym run, and gym run prices"),
             ("projects create", "create a Freesolo project"),
             ("projects list", "list Freesolo projects and UUIDs"),
             ("version", "print the flash version"),
@@ -78,6 +87,21 @@ _HELP_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("runs log", "print or follow a run's logs"),
             ("runs checkpoint", "list a run's deployable RL checkpoints"),
             ("runs cancel", "cancel a running job"),
+        ],
+    ),
+    (
+        "gym runs (agent training)",
+        [
+            ("gym start", "start a gym run in an Agent Training project"),
+            ("gym list", "list gym runs and their status"),
+            ("gym status", "show a gym run's status and result"),
+            ("gym stop", "stop a queued or running gym run"),
+            ("gym resume", "continue a stopped or failed gym run"),
+            ("gym message", "steer a running gym run"),
+            ("gym messages", "read a gym run's chat: agent replies and questions"),
+            ("gym logs", "print a gym run's activity log"),
+            ("gym deploy", "deploy the checkpoint a gym run delivered"),
+            ("gym secrets set", "store secrets for every gym run in a project"),
         ],
     ),
     (
@@ -203,6 +227,8 @@ def _build_parser() -> argparse.ArgumentParser:
     add_custom_commands(sub)
     training._add_runs_commands(sub)
     _add_pool_commands(sub)
+    gym._add_gym_commands(sub)
+    gym._add_credits_command(sub)
     models._add_deployment_commands(models_sub)
     _add_serve_commands(sub)
     # the control plane is operator-only and run as a separate one-off service via the
@@ -253,6 +279,14 @@ _ORG_BINDING_COMMANDS = frozenset(
         # warning has to fire before the run either way: by the time a wrong-org target is reported
         # inaccessible, every paid request has already been spent against the other organization.
         cmd_env_eval,
+        # each starts or changes a billed gym run in the key's organization.
+        cmd_gym_start,
+        cmd_gym_stop,
+        cmd_gym_resume,
+        cmd_gym_message,
+        cmd_gym_secrets_set,
+        # deploys the run's checkpoint in the key's organization, like `models deploy`.
+        cmd_gym_deploy,
     }
 )
 
@@ -301,20 +335,57 @@ def _redacted_args(raw_args: list[str]) -> list[str]:
     """
     redacted: list[str] = []
     drop_value = False
-    for arg in raw_args:
+    assignment_next = False
+    # `gym secrets set KEY=VALUE...` takes its secrets as positionals: every later KEY=VALUE.
+    secrets_from = _secrets_set_start(raw_args)
+    for index, arg in enumerate(raw_args):
         if drop_value:
             redacted.append("<redacted>")
             drop_value = False
+            continue
+        if assignment_next:
+            # `--env-var KEY=VALUE`: keep the name, drop the value; a bare KEY carries none.
+            redacted.append(_redacted_assignment(arg))
+            assignment_next = False
             continue
         if _is_credential_flag(arg):
             redacted.append(arg)
             drop_value = True
             continue
-        flag, sep, _ = arg.partition("=")
+        if arg in _ASSIGNMENT_FLAGS:
+            redacted.append(arg)
+            assignment_next = True
+            continue
+        flag, sep, value = arg.partition("=")
         # `--api-key=secret` is one argv entry, so the split form has to be handled separately or
         # the value rides along inside it.
-        redacted.append(f"{flag}=<redacted>" if sep and _is_credential_flag(flag) else arg)
+        if sep and _is_credential_flag(flag):
+            redacted.append(f"{flag}=<redacted>")
+        elif sep and flag in _ASSIGNMENT_FLAGS:
+            redacted.append(f"{flag}={_redacted_assignment(value)}")
+        elif secrets_from is not None and index >= secrets_from and not arg.startswith("-"):
+            redacted.append(_redacted_assignment(arg))
+        else:
+            redacted.append(arg)
     return redacted
+
+
+# flags whose value is a KEY=VALUE secret assignment (`gym start --env-var`).
+_ASSIGNMENT_FLAGS = frozenset({"--env-var"})
+
+
+def _redacted_assignment(arg: str) -> str:
+    key, sep, _ = arg.partition("=")
+    return f"{key}=<redacted>" if sep else arg
+
+
+def _secrets_set_start(raw_args: list[str]) -> int | None:
+    """The argv index after `gym secrets set`, where its KEY=VALUE positionals begin."""
+    words = [(i, a) for i, a in enumerate(raw_args) if not a.startswith("-")]
+    for (i, a), (_, b), (_, c) in zip(words, words[1:], words[2:], strict=False):
+        if (a, b, c) == ("gym", "secrets", "set"):
+            return raw_args.index("set", i) + 1
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
