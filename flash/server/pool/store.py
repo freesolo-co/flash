@@ -110,6 +110,12 @@ CREATE TABLE IF NOT EXISTS pool_settlements (
   created_at REAL NOT NULL,
   charged_at REAL
 );
+CREATE TABLE IF NOT EXISTS pool_strays (
+  worker_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  created_at REAL NOT NULL,
+  PRIMARY KEY (worker_id, session_id)
+);
 CREATE INDEX IF NOT EXISTS pool_settlements_state_idx ON pool_settlements(state);
 """
 
@@ -246,11 +252,35 @@ def session(session_id: str) -> dict | None:
     return row("SELECT * FROM pool_sessions WHERE session_id = ?", (session_id,))
 
 
-def sessions_for_org(org_id: str, *, include_closed: bool = False, limit: int = 200):
+def sessions_for_org(org_id: str, *, include_closed: bool = False, limit: int | None = 200):
+    """An org's sessions, newest first; ``limit=None`` returns every one (enforcement paths)."""
     sql = "SELECT * FROM pool_sessions WHERE org_id = ?"
     if not include_closed:
         sql += " AND state IN ('active', 'migrating', 'closing')"
-    return rows(sql + " ORDER BY created_at DESC LIMIT ?", (org_id, limit))
+    sql += " ORDER BY created_at DESC"
+    if limit is None:
+        return rows(sql, (org_id,))
+    return rows(sql + " LIMIT ?", (org_id, limit))
+
+
+# --- stray copies: sessions a worker may hold that the registry does not point at --------------
+
+
+def note_stray(worker_id: str, session_id: str) -> None:
+    execute(
+        "INSERT OR IGNORE INTO pool_strays (worker_id, session_id, created_at) VALUES (?, ?, ?)",
+        (worker_id, session_id, time.time()),
+    )
+
+
+def strays() -> list[dict]:
+    return rows("SELECT * FROM pool_strays ORDER BY created_at")
+
+
+def clear_stray(worker_id: str, session_id: str) -> None:
+    execute(
+        "DELETE FROM pool_strays WHERE worker_id = ? AND session_id = ?", (worker_id, session_id)
+    )
 
 
 def open_sessions(*, worker_id: str | None = None, state: str | None = None) -> list[dict]:

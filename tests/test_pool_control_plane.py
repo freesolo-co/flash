@@ -647,3 +647,49 @@ def test_pool_loop_cancel_waits_for_the_running_tick(pool_env, monkeypatch):
         return finished.is_set()
 
     assert asyncio.run(run())
+
+
+def test_ambiguous_create_removes_the_stray_copy(api, provisioner, monkeypatch):
+    a = FakeWorker("pw-aaaa").start()
+    try:
+        _static_worker(monkeypatch, a)
+        monkeypatch.setenv("FLASH_POOL_MODELS", f"{MODEL}:max=1")
+        pool_manager.manager().tick()
+        real_route = a._route
+        state = {"lost": True}
+
+        def created_then_lost(method, path, query, body, auth):
+            if method == "DELETE" and state["lost"]:
+                return 503, {"detail": "still busy"}  # the first cleanup fails too
+            status, payload = real_route(method, path, query, body, auth)
+            if method == "POST" and path == "/v1/pool/sessions" and state["lost"]:
+                return 502, {"detail": "response lost"}  # created, but the plane never knew
+            return status, payload
+
+        a._route = created_then_lost
+        refused = api.post("/v1/pool/sessions", json={"base_model": MODEL}, headers=_as("org-a"))
+        assert refused.status_code == 503
+        (sid,) = list(a.sessions)  # the untracked copy the lost response left behind
+        assert [s["session_id"] for s in store.strays()] == [sid]
+        state["lost"] = False
+        store.update_worker("pw-aaaa", health_failures=0)
+        pool_manager.manager().tick()  # clean_strays retries the delete
+        assert sid not in a.sessions
+        assert (sid, False) in a.deleted
+        assert not store.strays()
+    finally:
+        a.stop()
+
+
+def test_unpaid_org_closes_every_session(pool_env):
+    for n in range(205):
+        store.insert_session(
+            session_id=f"ps-{n}",
+            org_id="org-a",
+            base_model=MODEL,
+            lora_rank=8,
+            optimizer="adamw",
+            state="active",
+        )
+    mgr = PoolManager(provisioners=[], launch_in_thread=False)
+    assert mgr.close_org_sessions("org-a", reason="insufficient_balance") == 205

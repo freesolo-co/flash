@@ -399,7 +399,7 @@ class PoolManager:
 
     def close_org_sessions(self, org_id: str, *, reason: str) -> int:
         closed = 0
-        for session in store.sessions_for_org(org_id):
+        for session in store.sessions_for_org(org_id, limit=None):
             result = sessions.close_session(
                 session, save=True, reason=reason, client_factory=self.client_factory
             )
@@ -473,6 +473,7 @@ class PoolManager:
                 self.handle_lost,
                 lambda c: sessions.place_migrating(c, client_factory=self.client_factory),
                 lambda c: sessions.retry_closing(client_factory=self.client_factory),
+                lambda c: sessions.clean_strays(client_factory=self.client_factory),
                 self.close_idle_sessions,
                 self.scale,
                 self.run_billing,

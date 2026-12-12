@@ -161,9 +161,48 @@ def place(
         except WorkerError as error:
             _log.warning("pool worker %s refused session: %s", worker["worker_id"], error)
             _record_failure(worker, error)
+            if error.unreachable:
+                # the worker may have created it before the response was lost: remove that copy
+                # before moving on, or remember to (``clean_strays``)
+                store.note_stray(worker["worker_id"], session["session_id"])
+                _remove_stray(worker, session["session_id"], client_factory)
             continue
         return worker
     return None
+
+
+def _remove_stray(worker: dict, session_id: str, client_factory: ClientFactory) -> bool:
+    try:
+        client_factory(worker).delete_session(session_id, save=False)
+    except WorkerError as error:
+        if error.status != 404:
+            return False
+    store.clear_stray(worker["worker_id"], session_id)
+    return True
+
+
+def clean_strays(*, client_factory: ClientFactory = default_client) -> int:
+    """Retry removing session copies left by ambiguous creates; a gone worker holds none."""
+    removed = 0
+    for stray in store.strays():
+        worker = store.worker(stray["worker_id"])
+        session = store.session(stray["session_id"])
+        if (
+            session is not None
+            and session.get("worker_id") == stray["worker_id"]
+            and session["state"] in ("active", "migrating", "closing", "opening")
+        ):
+            store.clear_stray(stray["worker_id"], stray["session_id"])
+            continue  # placed there after all: it is the registered copy now
+        if (
+            worker is None
+            or worker["state"] not in store.LIVE_WORKER_STATES
+            or not worker.get("url")
+        ):
+            store.clear_stray(stray["worker_id"], stray["session_id"])
+            continue
+        removed += _remove_stray(worker, stray["session_id"], client_factory)
+    return removed
 
 
 def validate_request(settings: PoolSettings, request: SessionRequest) -> None:
