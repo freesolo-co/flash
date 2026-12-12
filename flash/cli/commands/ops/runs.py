@@ -17,6 +17,7 @@ from flash.cli.commands.ops.log_follow import (
     _sleep_with_spinner,
     _warn_follow_retry,
 )
+from flash.cli.commands.ops.log_noise import LogNoiseFilter, print_hidden_note
 from flash.cli.commands.ops.worker_output import (
     _print_worker_output,
     _snapshot_live_attempt,
@@ -120,8 +121,13 @@ class _LogPollResult(NamedTuple):
     live_attempt: int | str | None
 
 
-def _poll_logs(client: ApiClient, run_id: str, interval: float) -> _LogPollResult:
-    """Stream logs until terminal and return the final state, output, and attempt snapshot."""
+def _poll_logs(
+    client: ApiClient, run_id: str, interval: float, noise: LogNoiseFilter | None = None
+) -> _LogPollResult:
+    """Stream logs until terminal and return the final state, output, and attempt snapshot.
+
+    ``noise`` (default output) drops known Ray/runtime noise lines; None prints every byte.
+    """
     offset = 0
     archives = True  # rotated archives arrive with the first page only
     printed_any = False
@@ -150,9 +156,10 @@ def _poll_logs(client: ApiClient, run_id: str, interval: float) -> _LogPollResul
                 continue
             retry.reset()
             archives = False
-            if page["logs"]:
+            text = page["logs"] if noise is None else noise.feed(page["logs"])
+            if text:
                 spinner.clear()
-                print(page["logs"], end="", flush=True)
+                print(text, end="", flush=True)
                 printed_any = True
             offset = page["offset"]
             attempt = live_attempt_of(status) if isinstance(status, dict) else attempt
@@ -164,6 +171,10 @@ def _poll_logs(client: ApiClient, run_id: str, interval: float) -> _LogPollResul
                     print(row, file=sys.stderr, flush=True)
             if state in _CLI_DONE_STATES:
                 spinner.clear()
+                rest = noise.flush() if noise is not None else ""
+                if rest:
+                    print(rest, end="", flush=True)
+                    printed_any = True
                 return _LogPollResult(state, printed_any, attempt)
             if not spinner.enabled and progress != last_progress:
                 print(f"status: {progress}", file=sys.stderr, flush=True)
@@ -218,9 +229,11 @@ def _print_detached_note(run_id: str) -> None:
 
 def _follow_run(client: ApiClient, run_id: str) -> int:
     """Poll logs until the run reaches a terminal state, then print the final status."""
+    noise = LogNoiseFilter()
     try:
-        result = _poll_logs(client, run_id, interval=2.0)
+        result = _poll_logs(client, run_id, interval=2.0, noise=noise)
     except KeyboardInterrupt:
+        print_hidden_note(noise, run_id)
         _print_detached_note(run_id)
         return 130
     except FollowInterrupted as exc:
@@ -238,6 +251,7 @@ def _follow_run(client: ApiClient, run_id: str) -> int:
             raise
         print(f"warning: could not fetch the final status ({exc})", file=sys.stderr)
         print(f"note: read it with `{CLI_NAME} runs status {run_id}`", file=sys.stderr)
+    print_hidden_note(noise, run_id)
     return 0 if result.state in _OK_STATES else 1
 
 
@@ -276,10 +290,13 @@ def _follow_status(
 
 def cmd_log(args) -> int:
     client = client_from_config()
+    # default output drops known Ray/runtime noise (never an error line); `--raw` prints every byte
+    noise = None if getattr(args, "raw", False) else LogNoiseFilter()
     if getattr(args, "follow", False):
         try:
-            result = _poll_logs(client, args.run_id, interval=2.0)
+            result = _poll_logs(client, args.run_id, interval=2.0, noise=noise)
         except KeyboardInterrupt:
+            print_hidden_note(noise, args.run_id)
             _print_detached_note(args.run_id)
             return 130
         except FollowInterrupted as exc:
@@ -292,14 +309,19 @@ def cmd_log(args) -> int:
             sections,
             printed_any=result.printed_any,
             current_attempt=result.live_attempt,
+            noise=noise,
         )
+        print_hidden_note(noise, args.run_id)
         return 0 if result.state in _OK_STATES else 1
     text = str(client.get_logs(args.run_id, offset=0).get("logs") or "")
+    if noise is not None:
+        text = noise.filter(text)
     if text:
         print(text, end="" if text.endswith("\n") else "\n")
     sections = _worker_sections(client, args.run_id)
     attempt = _snapshot_live_attempt(client, args.run_id) if sections else None
-    _print_worker_output(sections, printed_any=bool(text), current_attempt=attempt)
+    _print_worker_output(sections, printed_any=bool(text), current_attempt=attempt, noise=noise)
+    print_hidden_note(noise, args.run_id)
     return 0
 
 
@@ -312,8 +334,32 @@ def cmd_status(args) -> int:
     return 0
 
 
+def _hide_dry_runs(runs: list[dict], show_all: bool) -> tuple[list[dict], int]:
+    """``(rows to list, dry-run rows hidden)``: `train --cost`/`--dry-run` previews are hidden.
+
+    The server keeps them on purpose (a preview is retrievable by id and stageable for a deploy
+    dry run), so this is a listing choice only; `runs list --all` shows them.
+    """
+    if show_all:
+        return runs, 0
+    kept = [r for r in runs if str(r.get("state") or "") != "dry_run"]
+    return kept, len(runs) - len(kept)
+
+
+def _print_hidden_dry_runs(hidden: int) -> None:
+    if not hidden:
+        return
+    message = (
+        f"{hidden} dry-run preview(s) from `{CLI_NAME} train --cost`/`--dry-run` hidden; "
+        f"`{CLI_NAME} runs list --all` shows them"
+    )
+    print(render.note(message) if render.styled() else f"note: {message}", file=sys.stderr)
+
+
 def cmd_runs(args) -> int:
-    runs = client_from_config().list_runs()
+    runs, hidden = _hide_dry_runs(
+        client_from_config().list_runs(), bool(getattr(args, "all", False))
+    )
     if not runs:
         if render.styled():
             print(
@@ -321,9 +367,11 @@ def cmd_runs(args) -> int:
             )
         else:
             print("no runs yet")
+        _print_hidden_dry_runs(hidden)
         return 0
     if render.styled():
         print(tables.runs_table(runs))
+        _print_hidden_dry_runs(hidden)
         return 0
     print(f"{'RUN_ID':<32}  {'STATE':<11}  {'ALGO':<5}  {'COST($)':>8}  {'GPU':<22}  MODEL")
     for r in sorted(runs, key=lambda r: r.get("updated_at", 0), reverse=True):
@@ -336,6 +384,7 @@ def cmd_runs(args) -> int:
         print(
             f"{r['run_id']:<32}  {r['state']:<11}  {algorithm:<5}  {cost:>8}  {where:<22}  {model}"
         )
+    _print_hidden_dry_runs(hidden)
     return 0
 
 

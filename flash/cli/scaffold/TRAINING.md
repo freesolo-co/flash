@@ -23,7 +23,7 @@ command.
 ### Install & authenticate
 
 ```bash
-pip install freesolo-flash          # installs the `flash` CLI (import name is also `flash`)
+pip install 'freesolo-flash[env]'   # the `flash` CLI plus the freesolo SDK `flash env test` needs
 export FREESOLO_API_KEY=fslo_...     # create a key at https://freesolo.co
 flash login                          # validates and stores the key without exposing it in argv
 flash whoami                         # confirm the identity behind your key
@@ -32,31 +32,27 @@ flash models list                     # supported base model ids
 flash gpus                           # managed GPU classes with estimated $/hr
 ```
 
-**Install the CLI and the `freesolo` SDK into the _same_ interpreter.** Your
-`environment.py` imports `freesolo`, and the CLI loads that module in **its own**
-interpreter — so an isolated install (`pipx`, `uv tool install`) can run `flash` fine
-while `flash env test` fails with _"the 'freesolo' package is required to run Freesolo
-environments"_ even though `python -c "import freesolo"` works in your shell. The
-message names the package, not the interpreter that is missing it, so the obvious fix
-appears to do nothing. Two ways to keep them together:
+**Install the CLI with its `env` extra so the `freesolo` SDK lands in the _same_ interpreter.**
+Your `environment.py` imports `freesolo`, and `flash env test` loads that module in the
+CLI's **own** interpreter. A plain `freesolo-flash` install has no dependencies at all, so
+an isolated install (`pipx`, `uv tool install`) runs `flash` fine but cannot run
+`flash env test`, even when `python -c "import freesolo"` works in your shell. The `env`
+extra declares the SDK:
 
 ```bash
-uv venv                                         # uv pip install needs an environment to install INTO
-uv pip install freesolo-flash freesolo          # same venv; then use ./.venv/bin/flash
-uv tool install freesolo-flash --with freesolo  # isolated tool venv, SDK injected
+uv tool install 'freesolo-flash[env]'        # isolated tool venv, SDK included
+pipx install 'freesolo-flash[env]'           # same with pipx
+uv venv && uv pip install 'freesolo-flash[env]'  # or a project venv; then use ./.venv/bin/flash
 ```
 
 `uv venv` first is not optional: with no virtual environment active, `uv pip install`
 installs nothing and exits with _"No virtual environment found; run `uv venv` to create an
-environment"_. (The `uv tool install` line manages its own venv and needs no `uv venv`.)
+environment"_. (The `uv tool` and `pipx` lines manage their own venv.)
 
-If you use the `uv tool` form, note that `freesolo-flash` does **not** declare `freesolo`
-as a dependency — it is injected, so it survives only as long as uv remembers the `--with`.
-`uv tool upgrade freesolo-flash` does remember it and keeps the SDK. Re-running
-`uv tool install freesolo-flash` **without** `--with freesolo` does not: it rewrites the
-tool venv from the new command and the SDK disappears, so `flash env test` starts failing
-right after a reinstall that reported success. Always carry the flag through a reinstall:
-`uv tool install freesolo-flash --with freesolo --force`.
+Because the SDK is a declared dependency of the extra, `uv tool upgrade` and a reinstall keep
+it as long as the command names `[env]`. If the SDK is missing, `flash env test` says so and
+prints the exact install command for the interpreter it runs in (for a `uv tool` install:
+`uv tool install 'freesolo-flash[env]' --force`).
 
 **`flash whoami` before you create anything.** `flash login` writes a machine-wide
 credential to `~/.flash`, but `FREESOLO_API_KEY` in your environment — including one
@@ -432,7 +428,10 @@ cheapest Nebius price for that GPU over the previous 3 days (without price histo
 Pro 6000, $1.26 for H100, $2.06 for H200 and $2.66 for B200). A run is billed at the rates in force
 when it was submitted, so a later update never reprices it. Flash buys
 the GPU-hours itself and follows the market: a queued run waits up to 90 minutes for a price near
-the last 3 days' low (its price bar rises fast at first, then levels off), never starts above the 90th percentile of
+the last 3 days' low (its price bar rises fast at first, then levels off), except that a run whose
+quoted expected cost is under $1.00 starts on the cheapest fitting live price right away (set
+`wait_for_low_price = true` under `[gpu]` to make it wait too; the quoted rate is charged either
+way). No run ever starts above the 90th percentile of
 a GPU pool's own price over the last 7 days, and a running VM's max price sits 2% above the highest price of the last 7 days,
 so only a new weekly high stops it (the run then requeues and resumes from its last checkpoint).
 

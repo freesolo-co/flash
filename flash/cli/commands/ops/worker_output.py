@@ -23,6 +23,7 @@ from flash.client import ClientError
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from flash.cli.commands.ops.log_noise import LogNoiseFilter
     from flash.client import ApiClient
 
 
@@ -130,8 +131,12 @@ def _print_worker_output(
     *,
     printed_any: bool = False,
     current_attempt: int | str | None = None,
+    noise: LogNoiseFilter | None = None,
 ) -> bool:
-    """Print worker artifacts under headings naming the attempt that produced them."""
+    """Print worker artifacts under headings naming the attempt that produced them.
+
+    ``noise`` drops known Ray/runtime noise lines (``log_noise``); None prints them verbatim.
+    """
     for name, text in sections.items():
         # label provenance from the filename rather than letting the final section, which is merely
         # the last one appended, read as the live attempt's output.
@@ -150,6 +155,8 @@ def _print_worker_output(
         )
         if supersedes:
             text = _mark_superseded_heartbeats(text, attempt, current_attempt)
+        if noise is not None:
+            text = noise.filter(text)
         sep = "\n" if printed_any else ""
         if render.styled():
             print(f"{sep}{render.log_section(section_name)}")

@@ -38,6 +38,12 @@ def _add_train_commands(sub: argparse._SubParsersAction) -> None:
         action="store_true",
         help="submit and return immediately instead of following logs",
     )
+    train.add_argument(
+        "--json",
+        action="store_true",
+        help="with --background or --dry-run: print the server's submission/dry-run response "
+        "as JSON (for scripts)",
+    )
     train.set_defaults(func=cmd_train)
 
 
@@ -48,6 +54,11 @@ def _add_runs_commands(sub: argparse._SubParsersAction) -> None:
     runs_sub = runs.add_subparsers(dest="runs_cmd", required=False)
 
     runs_list = runs_sub.add_parser("list", help="list runs and their state/cost")
+    runs_list.add_argument(
+        "--all",
+        action="store_true",
+        help="include dry-run previews left by `train --cost` and `train --dry-run`",
+    )
     runs_list.set_defaults(func=cmd_runs)
 
     runs_status = runs_sub.add_parser("status", help="show a run's current status")
@@ -75,6 +86,12 @@ def _add_runs_commands(sub: argparse._SubParsersAction) -> None:
         "--follow",
         action="store_true",
         help="stream logs until the run reaches a terminal state",
+    )
+    runs_log.add_argument(
+        "--raw",
+        action="store_true",
+        help="print the full log, including the Ray state dumps, event stats, metrics-export and "
+        "INFO lines, and heartbeat JSON hidden by default",
     )
     runs_log.set_defaults(func=cmd_log)
 
