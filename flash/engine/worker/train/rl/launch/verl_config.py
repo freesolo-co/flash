@@ -601,6 +601,7 @@ def resolve_gpu_mem_util(
         )
         if params_b <= 0:
             return _DEFAULT_GPU_MEM_UTIL
+        vision_reserve_gb = vision_engine_reserve_gb(model_id)
         sized = colocate_kv_util(
             params_b,
             int(inp["engine_len"]),
@@ -617,7 +618,14 @@ def resolve_gpu_mem_util(
             rollout_cache_min_gb=getattr(catalog_info, "rollout_cache_min_gb", 0.0),
             tensor_parallel=n_gpus,
             lora_rank=int(inp["lora_rank"]),
-            vision_reserve_gb=vision_engine_reserve_gb(model_id),
+            vision_reserve_gb=vision_reserve_gb,
+        )
+        # the util alone hides the absolute engine size; a cache-block failure is diagnosed in gb.
+        print(
+            f"[rl-verl] rollout engine budget {sized * total_vram_gb:.2f} GB of {total_vram_gb:g} GB "
+            f"(bf16 weights {max(0.5, params_b) * 2.0 / max(1, n_gpus):.2f} GB, "
+            f"vision runtime reserve {vision_reserve_gb:g} GB, remainder adapter + kv pool)",
+            flush=True,
         )
         # multi-rank sizing is strictly one-directional against the previous worker contract: it may
         # free memory but can never claim more than the flat reservation a working run already used.
