@@ -368,8 +368,11 @@ class VmEnginePool:
                 return
             await pool.each_routable(lambda t: t.call("/register", body))
             return
+        # Open the window before dispatch so the engine this registration boots is held while it
+        # starts, then renew it so the full window follows readiness, not the cold boot.
         warm = await self._note_deploy(base_model)
         await self._modal_engine(base_model).register.remote.aio(payload, generation)
+        warm = warm and await self._note_deploy(base_model)
         if warm and self.active:
             # Apply the warm floor now rather than at the next minute tick, which could come
             # after the just-registered engine's idle window has already scaled it down.

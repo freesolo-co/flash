@@ -560,7 +560,8 @@ def test_modal_registration_starts_the_deploy_warm_window_first(tmp_path, monkey
         pool.capacity.refresh = refresh
         pool.active = True
         await pool.register(MODEL, SimpleNamespace(deployment_generation="g1"))
-        assert order == [("note", [])]  # the window opened before the engine was dispatched
+        # Opened before the engine was dispatched, renewed once registration finished.
+        assert [[call[0] for call in calls] for _, calls in order] == [[], ["register"]]
         assert [c[0] for c in engine.calls] == ["register"]
         assert refreshed == [MODEL]
         assert await pool.capacity.state.get("deploy_warm_until:" + MODEL) is not None

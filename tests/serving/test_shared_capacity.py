@@ -539,3 +539,14 @@ async def test_dev_never_holds_a_modal_floor(monkeypatch):
     await control.note_deploy(MODEL)
     await control.reconcile_model(MODEL)
     assert fallback.update_autoscaler.aio.await_args.kwargs["min_containers"] == 0
+
+
+@pytest.mark.anyio
+async def test_warm_floor_never_boots_a_gpu_when_lambda_holds_every_slot(monkeypatch):
+    _policy(monkeypatch, modal_warm_floor=1, deploy_warm_seconds=600)
+    control, _primary, fallback = controller()
+    await control.note_deploy(MODEL)
+    control.fleet.allocated_count.return_value = 5  # four draining workers + one booting
+    await control.reconcile_model(MODEL)
+    options = fallback.update_autoscaler.aio.await_args.kwargs
+    assert (options["min_containers"], options["max_containers"]) == (0, 1)

@@ -179,7 +179,10 @@ class SharedCapacity:
                 model, self.fleet.environment, deploy_warm_until=warm_until, now=now
             )
         await fallback.update_autoscaler.aio(
-            min_containers=min(floor, ceiling),
+            # Never past the published slots: the ceiling is >= 1 for the Modal API even when
+            # Lambda allocations hold the whole budget, and a floor there would boot a GPU that
+            # routing (modal_slots == 0) cannot use.
+            min_containers=min(floor, remaining),
             max_containers=ceiling,
             buffer_containers=0,
             scaledown_window=2 if handed_off else policy.modal_idle_seconds,
