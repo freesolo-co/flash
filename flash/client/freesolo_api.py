@@ -16,8 +16,10 @@ from flash.client.http import (
     FREESOLO_PROJECTS_PATH,
     FREESOLO_TRACE_PROJECTS_PATH,
     FREESOLO_TRACES_EXPORT_PATH,
+    ApiError,
     ClientError,
     RequestTimeoutError,
+    ServiceUnreachableError,
     _api_error,
     freesolo_base_url,
 )
@@ -90,9 +92,11 @@ def _freesolo_request(
             raw = resp.read()
     except urllib.error.HTTPError as exc:
         if exc.code == 401:
-            raise ClientError(
+            # an ApiError, so a polling caller can tell a revoked key from a passing blip.
+            raise ApiError(
+                401,
                 f"freesolo rejected this API key — run `{CLI_NAME} login` with a valid key "
-                "(or set FREESOLO_API_KEY)"
+                "(or set FREESOLO_API_KEY)",
             ) from exc
         raise _api_error(exc) from exc
     # a socket timeout surfaces as a bare timeouterror rather than a urlerror, so without this
@@ -108,7 +112,8 @@ def _freesolo_request(
             f"request to {displayable_url(base)} ({path}) timed out after {timeout}s"
         ) from exc
     except urllib.error.URLError as exc:
-        raise ClientError(
+        # unreachable, not a verdict: a polling caller may retry it.
+        raise ServiceUnreachableError(
             f"cannot reach the freesolo backend at {displayable_url(base)} ({exc.reason}); "
             "check your network connection and FREESOLO_BASE_URL"
         ) from exc

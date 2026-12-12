@@ -882,3 +882,53 @@ def test_deploy_wait_polls_through_a_transient_failure(backend, monkeypatch, cap
 
     assert _run(["gym", "deploy", JOB, "--wait", "60"]) == 0
     assert capsys.readouterr().out.split("\t")[1] == "ready"
+
+
+def test_follow_retries_an_unreachable_backend(backend, monkeypatch, capsys):
+    import urllib.error
+
+    _, replies = backend
+    monkeypatch.setattr(gym_commands, "FOLLOW_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(gym_commands.time, "sleep", lambda _s: None)
+    replies[("GET", f"/api/training/jobs/{JOB}")] = {"ok": True, "job": _job(status="succeeded")}
+    replies[("GET", f"/api/training/jobs/{JOB}/messages")] = {"ok": True, "messages": []}
+    fake = __import__("urllib.request").request.urlopen
+    failures = iter([urllib.error.URLError("connection reset")])
+
+    def urlopen(req, timeout=None):
+        for error in failures:
+            raise error
+        return fake(req, timeout)
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+
+    assert _run(["gym", "messages", JOB, "-f"]) == 0
+    assert "retrying, the run is unaffected" in capsys.readouterr().err
+
+
+def test_deploy_wait_stops_when_the_key_is_rejected(backend, monkeypatch, capsys):
+    import urllib.error
+
+    from flash.cli.commands.ops import gym_billing
+
+    _, replies = backend
+    monkeypatch.setattr(gym_billing.time, "sleep", lambda _s: None)
+    replies[("POST", f"/api/training/jobs/{JOB}/deploy")] = {
+        "jobId": JOB,
+        "checkpointId": CHECKPOINT,
+        "deployment": {"state": "deploying"},
+    }
+    fake = __import__("urllib.request").request.urlopen
+    polls: list[str] = []
+
+    def urlopen(req, timeout=None):
+        if req.method == "GET":
+            polls.append(req.full_url)
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+        return fake(req, timeout)
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+
+    assert _run(["gym", "deploy", JOB, "--wait", "600"]) == 1
+    assert len(polls) == 1
+    assert "rejected this API key" in capsys.readouterr().err
