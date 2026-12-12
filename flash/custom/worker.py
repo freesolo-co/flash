@@ -10,6 +10,7 @@ from flash.core.checkpoint_policy import is_spot_spec
 from flash.custom.backend import load_backend
 from flash.custom.billing import PRIOR_SESSION_SECONDS_ENV
 from flash.custom.checkpoints import RunCheckpoints
+from flash.custom.optimizers import DEFAULT_OPTIMIZER
 from flash.custom.server import serve_session
 from flash.custom.session import TrainingSession
 from flash.engine.worker.io import artifacts as hf
@@ -243,6 +244,7 @@ def run(*, context):
             max_tokens=spec.train.max_context_tokens,
             gpu_count=spec.gpu.count,
             init_adapter=init_adapter,
+            optimizer=spec.custom.get("optimizer", DEFAULT_OPTIMIZER),
         )
     backend.checkpoints = checkpoints
     session = TrainingSession(
