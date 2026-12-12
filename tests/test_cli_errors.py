@@ -283,3 +283,41 @@ def test_non_json_login_response_is_friendly():
     assert "rather than at a proxy or another service" in proc.stderr
     assert "Expecting value" not in proc.stderr
     assert "Traceback (most recent call last)" not in proc.stderr
+
+
+def test_redacted_args_hides_gym_secret_assignments():
+    from flash.cli.parsing.main import _redacted_args
+
+    argv = [
+        "gym",
+        "start",
+        "--env-var",
+        "JUDGE_KEY=sk-SECRET1",
+        "--env-var=OTHER=sk-SECRET2",
+        "--env-var",
+        "HF_TOKEN",
+        "--prompt",
+        "a=b stays: not a secret flag",
+    ]
+    assert _redacted_args(argv) == [
+        "gym",
+        "start",
+        "--env-var",
+        "JUDGE_KEY=<redacted>",
+        "--env-var=OTHER=<redacted>",
+        "--env-var",
+        "HF_TOKEN",  # a bare KEY is read from the shell: no value to hide
+        "--prompt",
+        "a=b stays: not a secret flag",
+    ]
+    secrets = ["gym", "secrets", "set", "--project", "p1", "A=sk-SECRET3", "B", "C=x=y"]
+    assert _redacted_args(secrets) == [
+        "gym",
+        "secrets",
+        "set",
+        "--project",
+        "p1",
+        "A=<redacted>",
+        "B",
+        "C=<redacted>",
+    ]

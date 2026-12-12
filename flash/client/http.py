@@ -94,6 +94,10 @@ FREESOLO_PROJECTS_PATH = "/api/projects"
 FREESOLO_TRACE_PROJECTS_PATH = "/api/traces/projects"
 FREESOLO_TRACES_EXPORT_PATH = "/api/traces/export"
 FREESOLO_EVAL_RUNS_PATH = "/api/evals/runs"
+FREESOLO_TRAINING_JOBS_PATH = "/api/training/jobs"
+FREESOLO_TRAINING_SECRETS_PATH = "/api/training/secrets"
+FREESOLO_TRAINING_UPLOAD_URL_PATH = "/api/training/datasets/upload-url"
+FREESOLO_CREDITS_PATH = "/api/billing/credits"
 
 # the server performs two github reads with one retry and one bounded backoff per read.
 _ENV_LIST_GITHUB_READS = 2

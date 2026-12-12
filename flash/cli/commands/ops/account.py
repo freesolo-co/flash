@@ -41,6 +41,19 @@ def unavailable_without_a_freesolo_backend(what: str, *, because: str, instead: 
     return ClientError(f"{what} is not available on a self-hosted plane: {because}. {instead}.")
 
 
+def hosted_api_key(what: str, *, because: str, instead: str) -> str:
+    """The stored key for a command only hosted Freesolo serves (gym runs, credits)."""
+    api_url, api_key = load_credentials()
+    if not has_freesolo_backend(api_url):
+        raise unavailable_without_a_freesolo_backend(what, because=because, instead=instead)
+    if not api_key:
+        raise ClientError(
+            f"not logged in. Run `{CLI_NAME} login` with your freesolo API key "
+            "(or set FREESOLO_API_KEY)"
+        )
+    return api_key
+
+
 def _verifies_against_freesolo(api_url: str, freesolo_url: str | None) -> bool:
     """Whether ``flash login`` should check this key against the hosted Freesolo backend.
 
@@ -212,14 +225,26 @@ def cmd_projects_create(args) -> int:
     from flash.client import create_project
 
     api_url, api_key = load_credentials()
+    agent = bool(getattr(args, "agent", False))
     if not has_freesolo_backend(api_url):
+        if agent:
+            raise unavailable_without_a_freesolo_backend(
+                "Agent Training projects",
+                because="gym runs run on the hosted Freesolo platform, not on the plane",
+                instead=f"create a plain project with `{CLI_NAME} projects create NAME`",
+            )
         # no directory to create a row in, and none needed: the plane accepts any well-shaped
         # uuid (server/projects.py under standalone()), so minting one locally IS the create.
         project_id = str(uuid.uuid4())
     else:
         if not api_key:
             raise ClientError(f"not logged in. Run `{CLI_NAME} login` before creating a project")
-        project_id = create_project(args.name, getattr(args, "description", None), api_key)["id"]
+        project_id = create_project(
+            args.name,
+            getattr(args, "description", None),
+            api_key,
+            **({"train_mode": "agent"} if agent else {}),
+        )["id"]
 
     # both ids are reported the same way: where it came from is the only difference above.
     if render.styled():
@@ -251,5 +276,5 @@ def cmd_projects_list(args) -> int:
     for project in projects:
         project_id = str(project.get("id") or "").strip()
         name = str(project.get("name") or "").strip()
-        print(f"{project_id}\t{name}")
+        print(f"{project_id}\t{name}\t{project.get('train_mode') or '-'}")
     return 0

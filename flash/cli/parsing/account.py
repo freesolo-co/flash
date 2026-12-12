@@ -51,6 +51,11 @@ def _add_project_commands(sub: argparse._SubParsersAction) -> None:
     projects_create = projects_sub.add_parser("create", help="create a Freesolo project")
     projects_create.add_argument("name", metavar="NAME")
     projects_create.add_argument("--description", help="optional project description")
+    projects_create.add_argument(
+        "--agent",
+        action="store_true",
+        help="make an Agent Training project, where gym runs (`gym start`) run",
+    )
     projects_create.set_defaults(func=cmd_projects_create)
     projects_list = projects_sub.add_parser("list", help="list Freesolo projects and UUIDs")
     projects_list.set_defaults(func=cmd_projects_list)
