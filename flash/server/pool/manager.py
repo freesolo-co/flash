@@ -15,6 +15,7 @@ are never launched or terminated.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import threading
@@ -35,9 +36,12 @@ from flash.server.pool.worker_client import WorkerError
 _log = logging.getLogger("flash.server.pool")
 
 ORPHAN_SWEEP_INTERVAL_S = 600.0
+LEADER_STEP_DOWN_WAIT_S = 120.0
 # An unhealthy worker the provider still reports alive gets this long to recover before its
 # sessions move elsewhere.
 UNHEALTHY_GRACE_S = 180.0
+# How long a retiring worker that still answers may hold its VM while its last usage is collected.
+FINAL_DRAIN_DEADLINE_S = 600.0
 # After a launch every provider refused, wait this long before asking again (no create storms).
 LAUNCH_RETRY_S = 120.0
 
@@ -68,6 +72,13 @@ class PoolManager:
         self._last_settle = 0.0
         self._last_sweep = 0.0
         self._lock = threading.Lock()
+        self._launches: list[threading.Thread] = []
+
+    def join_launches(self, timeout: float) -> None:
+        """Wait (bounded) for in-flight VM launches, so a stepping-down leader finishes recording them."""
+        deadline = time.monotonic() + timeout
+        for thread in list(self._launches):
+            thread.join(max(0.0, deadline - time.monotonic()))
 
     # --- configuration -------------------------------------------------------------------------
 
@@ -97,6 +108,8 @@ class PoolManager:
                 store.update_worker(static.worker_id, url=static.url, tls_cert=static.tls_cert)
         for row in store.workers():
             if row["provider"] == "static" and row["worker_id"] not in listed:
+                # save and move its sessions first: the operator may decommission it next
+                sessions.evacuate(row, reachable=True, client_factory=self.client_factory)
                 self._retire(config, row, reason="removed from FLASH_POOL_STATIC_WORKERS")
 
     # --- health --------------------------------------------------------------------------------
@@ -116,7 +129,7 @@ class PoolManager:
     def _health_ok(self, worker: dict, health: dict, now: float) -> None:
         active = int(health.get("sessions_active") or 0)
         paged = int(health.get("sessions_paged") or 0)
-        empty = active + paged == 0 and not store.open_sessions(worker_id=worker["worker_id"])
+        empty = active + paged == 0 and not store.hosted_sessions(worker["worker_id"])
         store.update_worker(
             worker["worker_id"],
             state="ready",
@@ -179,9 +192,11 @@ class PoolManager:
         )
         spec = self._launch_spec(config, pool, worker_id)
         if self.launch_in_thread:
-            threading.Thread(
+            thread = threading.Thread(
                 target=self._run_launch, args=(config, spec), name=f"pool-{worker_id}", daemon=True
-            ).start()
+            )
+            self._launches = [t for t in self._launches if t.is_alive()] + [thread]
+            thread.start()
         else:
             self._run_launch(config, spec)
         return worker_id
@@ -215,7 +230,7 @@ class PoolManager:
             if worker["provider"] == "static":
                 continue
             if now - worker["created_at"] > config.boot_timeout_s:
-                self._retire(config, worker, reason="boot timeout", state="failed")
+                self._retire(config, worker, reason="boot timeout", state="failed", reachable=False)
                 continue
             if worker["state"] != "booting" or worker.get("url") or not worker.get("instance_id"):
                 continue
@@ -230,9 +245,38 @@ class PoolManager:
                 )
                 store.update_worker(worker["worker_id"], url=url)
 
-    def _retire(self, config: PoolSettings, worker: dict, *, reason: str, state="terminated"):
-        """Return a worker's VM (provisioned workers only) and drop it from placement."""
-        store.update_worker(worker["worker_id"], state="draining", detail=reason)
+    def _retire(
+        self,
+        config: PoolSettings,
+        worker: dict,
+        *,
+        reason: str,
+        state: str = "terminated",
+        reachable: bool = True,
+    ) -> None:
+        """Drop a worker from placement, collect its last usage, then return its VM.
+
+        A reachable worker's outstanding usage is drained before the VM goes (a terminated worker
+        is never drained again). Should that fail, the worker stays ``draining`` and the next tick
+        retries, for up to ``FINAL_DRAIN_DEADLINE_S``.
+        """
+        now = time.time()
+        since = now
+        if worker["state"] != "draining":
+            store.update_worker(
+                worker["worker_id"], state="draining", detail=reason, empty_since=now
+            )
+        else:
+            since = worker.get("empty_since") or now
+        if reachable and worker.get("url"):
+            fresh = store.worker(worker["worker_id"]) or worker
+            try:
+                billing.drain_worker(fresh, self.client_factory(fresh))
+            except Exception:
+                if now - since < FINAL_DRAIN_DEADLINE_S:
+                    _log.warning("final usage drain of %s failed; retrying", worker["worker_id"])
+                    return
+                _log.error("giving up the final usage drain of %s", worker["worker_id"])
         provisioner = self._provisioner(config, worker["provider"])
         if worker.get("instance_id") and provisioner is not None:
             try:
@@ -259,7 +303,9 @@ class PoolManager:
             if worker["state"] == "unhealthy":
                 lost = lost or now - (worker.get("empty_since") or now) > UNHEALTHY_GRACE_S
             if worker["state"] == "draining" and worker["provider"] != "static":
-                self._retire(config, worker, reason=worker.get("detail") or "draining")
+                self._retire(
+                    config, worker, reason=worker.get("detail") or "draining", reachable=not lost
+                )
                 continue
             if not lost:
                 continue
@@ -268,7 +314,9 @@ class PoolManager:
             if worker["provider"] == "static":
                 store.update_worker(worker["worker_id"], state="booting", url=worker["url"])
             else:
-                self._retire(config, worker, reason="lost (preempted or unreachable)")
+                self._retire(
+                    config, worker, reason="lost (preempted or unreachable)", reachable=False
+                )
 
     def drain(self, worker_id: str, *, reason: str = "operator drain") -> int:
         """Migrate every session off a worker (saving first) and retire it."""
@@ -280,7 +328,7 @@ class PoolManager:
         moved = sessions.evacuate(worker, reachable=True, client_factory=self.client_factory)
         sessions.place_migrating(config, client_factory=self.client_factory)
         if worker["provider"] != "static":
-            self._retire(config, worker, reason=reason)
+            self._retire(config, store.worker(worker_id) or worker, reason=reason)
         return moved
 
     # --- scaling -------------------------------------------------------------------------------
@@ -328,10 +376,13 @@ class PoolManager:
             empty_since = worker.get("empty_since")
             if empty_since is None or now - empty_since < config.worker_idle_s:
                 continue
-            if store.open_sessions(worker_id=worker["worker_id"]):
+            # atomic against placement: a worker holding even a reservation is never retired
+            if not store.drain_if_empty(worker["worker_id"], "idle scale-down"):
                 continue
             _log.info("pool worker %s idle past the window; scaling down", worker["worker_id"])
-            self._retire(config, worker, reason="idle scale-down")
+            self._retire(
+                config, store.worker(worker["worker_id"]) or worker, reason="idle scale-down"
+            )
 
     # --- sessions ------------------------------------------------------------------------------
 
@@ -349,11 +400,10 @@ class PoolManager:
     def close_org_sessions(self, org_id: str, *, reason: str) -> int:
         closed = 0
         for session in store.sessions_for_org(org_id):
-            if session["state"] != "closing":
-                sessions.close_session(
-                    session, save=True, reason=reason, client_factory=self.client_factory
-                )
-                closed += 1
+            result = sessions.close_session(
+                session, save=True, reason=reason, client_factory=self.client_factory
+            )
+            closed += result["state"] == "closed"
         return closed
 
     # --- billing -------------------------------------------------------------------------------
@@ -382,7 +432,13 @@ class PoolManager:
     # --- orphan VMs ----------------------------------------------------------------------------
 
     def sweep_orphans(self, config: PoolSettings) -> int:
-        tracked = {w["worker_id"] for w in store.workers()}
+        live = store.workers()
+        # a VM is ours only under the provider and instance id its worker row records; a worker
+        # whose launch has not recorded an instance yet protects every VM carrying its id.
+        tracked = {(w["provider"], w["instance_id"]) for w in live if w.get("instance_id")}
+        pending = {
+            w["worker_id"] for w in live if w["state"] == "launching" and not w.get("instance_id")
+        }
         torn = 0
         for provisioner in self.provisioners(config):
             try:
@@ -391,7 +447,9 @@ class PoolManager:
                 _log.warning("pool orphan listing failed on %s", provisioner.name, exc_info=True)
                 continue
             for instance_id, worker_id in owned:
-                if worker_id in tracked or not instance_id:
+                if not instance_id or (provisioner.name, instance_id) in tracked:
+                    continue
+                if worker_id in pending:
                     continue
                 try:
                     provisioner.terminate(instance_id)
@@ -414,6 +472,7 @@ class PoolManager:
                 self.poll_health,
                 self.handle_lost,
                 lambda c: sessions.place_migrating(c, client_factory=self.client_factory),
+                lambda c: sessions.retry_closing(client_factory=self.client_factory),
                 self.close_idle_sessions,
                 self.scale,
                 self.run_billing,
@@ -461,7 +520,17 @@ async def pool_loop() -> None:
         try:
             config = settings()
             interval = max(1.0, config.health_interval_s)
-            await asyncio.to_thread(manager().tick)
+            current = manager()
+            tick = asyncio.ensure_future(asyncio.to_thread(current.tick))
+            try:
+                await asyncio.shield(tick)
+            except asyncio.CancelledError:
+                # a thread cannot be cancelled: let the tick (and launches it started) finish
+                # before the lease is released, so a successor never manages the pool alongside it
+                with contextlib.suppress(Exception):
+                    await tick
+                await asyncio.to_thread(current.join_launches, LEADER_STEP_DOWN_WAIT_S)
+                raise
         except asyncio.CancelledError:
             raise
         except Exception:

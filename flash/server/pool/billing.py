@@ -178,14 +178,15 @@ def _seal_session(conn, session: dict, *, final: bool, now: float) -> str | None
     seq = int(billing["next_seq"]) if billing else 0
     total = carry_in + cost
     rounding = ROUND_HALF_UP if final else ROUND_FLOOR
-    dollars = total.quantize(_CENT, rounding=rounding)
-    if not events and (not final or carry_in == 0):
-        return None
+    dollars = max(Decimal(0), total.quantize(_CENT, rounding=rounding))
+    if not events and (not final or dollars == 0):
+        return None  # nothing new, and no remainder that rounds to a cent
     if dollars <= 0 and not final:
         return None  # under a cent so far: the events stay unsettled and accumulate
     settlement_id = f"pool-{session_id}-{seq}"
-    # a final settlement rounds the remainder away; nothing carries past the session's end
-    carry_out = Decimal(0) if final else total - dollars
+    # The rounding adjustment always carries (negative after rounding up), so usage that arrives
+    # after a final settlement nets against it and late batches never round up twice.
+    carry_out = total - dollars
     detail = {
         "sessionId": session_id,
         "tokens": tokens,

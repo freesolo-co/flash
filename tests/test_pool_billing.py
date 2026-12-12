@@ -218,3 +218,15 @@ def test_usage_for_an_unknown_session_still_bills_the_reported_org(worker):
     (sealed,) = billing.settle(final_grace_s=300)
     settlement = store.row("SELECT * FROM pool_settlements WHERE settlement_id = ?", (sealed,))
     assert (settlement["org_id"], settlement["amount_cents"]) == ("org-b", 100)
+
+
+def test_late_usage_after_the_final_settlement_nets_the_rounding(worker):
+    store.update_session("ps-1", state="closed", closed_at=0.0)
+    worker.add_usage("ps-1", "train", 6_000)  # $0.006, after the session closed
+    billing.drain_worker(_row())
+    billing.settle(final_grace_s=0)
+    worker.add_usage("ps-1", "train", 6_000)  # another late $0.006
+    billing.drain_worker(_row())
+    billing.settle(final_grace_s=0)
+    total = store.row("SELECT SUM(amount_cents) AS c FROM pool_settlements")["c"]
+    assert total == 1  # $0.012 bills one cent, not one per late batch

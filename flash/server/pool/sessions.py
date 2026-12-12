@@ -154,7 +154,8 @@ def place(
         if worker is None:
             return None
         tried.add(worker["worker_id"])
-        store.update_session(session["session_id"], worker_id=worker["worker_id"])
+        if not store.reserve_on(session["session_id"], worker["worker_id"]):
+            continue  # the worker left ``ready`` (retiring) or the session was closed meanwhile
         try:
             _create_on(worker, session, init_from, client_factory)
         except WorkerError as error:
@@ -238,32 +239,59 @@ def close_session(
     reason: str,
     client_factory: ClientFactory = default_client,
 ) -> dict:
-    """Close one session (asking its worker to save first when ``save``); the final row."""
+    """Close one session, asking its worker to save first when ``save``; the resulting row.
+
+    The session is ``closed`` only once its worker confirms the delete, or the worker is gone (not
+    live, or no address): until then it stays ``closing`` and ``retry_closing`` asks again, so a
+    worker that missed the delete cannot keep serving the session's still-valid token.
+    """
     session_id = session["session_id"]
+    store.update_session(
+        session_id, state="closing", close_reason=reason, close_save=1 if save else 0
+    )
     checkpoint = session.get("checkpoint")
-    worker = store.worker(session["worker_id"]) if session.get("worker_id") else None
-    store.update_session(session_id, state="closing")
     notice = session.get("notice")
-    if worker is not None and worker.get("url"):
+    worker = store.worker(session["worker_id"]) if session.get("worker_id") else None
+    if worker is not None and worker.get("url") and worker["state"] in store.LIVE_WORKER_STATES:
         try:
-            checkpoint = (
-                checkpoint_of(client_factory(worker).delete_session(session_id, save=save))
-                or checkpoint
-            )
+            response = client_factory(worker).delete_session(session_id, save=save)
         except WorkerError as error:
-            notice = f"worker could not close the session cleanly ({error.status})"
-            _log.warning("closing pool session %s: %s", session_id, error)
+            if error.status != 404:  # 404: the worker does not hold it, nothing left to close
+                _log.warning("closing pool session %s: %s; will retry", session_id, error)
+                store.update_session(
+                    session_id, notice=f"close pending: worker error {error.status}"
+                )
+                found = store.session(session_id)
+                assert found is not None
+                return found
+            response = {}
+        checkpoint = checkpoint_of(response) or checkpoint
+    elif worker is not None:
+        notice = "worker was gone at close; the last known checkpoint is kept"
     store.update_session(
         session_id,
         state="closed",
         closed_at=time.time(),
-        close_reason=reason,
         checkpoint=checkpoint,
         notice=notice,
     )
     found = store.session(session_id)
     assert found is not None
     return found
+
+
+def retry_closing(*, client_factory: ClientFactory = default_client) -> int:
+    """Ask again for every close a worker has not confirmed yet; returns how many finished."""
+    finished = 0
+    for session in store.open_sessions(state="closing"):
+        result = close_session(
+            session,
+            save=bool(session.get("close_save")),
+            reason=session.get("close_reason") or "closed",
+            client_factory=client_factory,
+        )
+        finished += result["state"] == "closed"
+    return finished
 
 
 def evacuate(
@@ -303,10 +331,19 @@ def place_migrating(settings: PoolSettings, *, client_factory: ClientFactory = d
         if worker is None:
             store.note_waiter(session["org_id"], session["base_model"])
             continue
-        store.execute(
+        activated = store.execute(
             "UPDATE pool_sessions SET state = 'active', migrations = migrations + 1,"
-            " last_activity_at = ? WHERE session_id = ?",
+            " last_activity_at = ? WHERE session_id = ? AND state = 'migrating'",
             (time.time(), session["session_id"]),
         )
+        if not activated:
+            # closed by the user while the destination was creating it: undo the re-create
+            try:
+                client_factory(worker).delete_session(session["session_id"], save=False)
+            except WorkerError:
+                _log.warning(
+                    "cleanup of %s on %s failed", session["session_id"], worker["worker_id"]
+                )
+            continue
         placed += 1
     return placed

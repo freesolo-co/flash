@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS pool_sessions (
   closed_at REAL,
   close_reason TEXT,
   notice TEXT,
+  close_save INTEGER,
   migrations INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS pool_sessions_org_idx ON pool_sessions(org_id, state);
@@ -262,6 +263,50 @@ def open_sessions(*, worker_id: str | None = None, state: str | None = None) -> 
         sql += " AND state = ?"
         params = (*params, state)
     return rows(sql + " ORDER BY created_at", params)
+
+
+HOSTED_SESSION_STATES = ("opening", "active", "migrating", "closing")
+
+
+def hosted_sessions(worker_id: str) -> int:
+    """Sessions that pin a worker: reserved (``opening``) ones included, so it is never retired."""
+    found = row(
+        "SELECT COUNT(*) AS n FROM pool_sessions WHERE worker_id = ? AND state IN"
+        " ('opening', 'active', 'migrating', 'closing')",
+        (worker_id,),
+    )
+    return int(found["n"]) if found else 0
+
+
+def reserve_on(session_id: str, worker_id: str) -> bool:
+    """Point an opening/migrating session at ``worker_id`` iff that worker is still ``ready``.
+
+    One statement, so it serializes against ``retire_if_empty``: either the reservation lands
+    first (and the worker is no longer empty) or the worker left ``ready`` first (and the
+    reservation is refused).
+    """
+    return (
+        execute(
+            "UPDATE pool_sessions SET worker_id = ? WHERE session_id = ?"
+            " AND state IN ('opening', 'migrating')"
+            " AND EXISTS (SELECT 1 FROM pool_workers WHERE worker_id = ? AND state = 'ready')",
+            (worker_id, session_id, worker_id),
+        )
+        == 1
+    )
+
+
+def drain_if_empty(worker_id: str, reason: str) -> bool:
+    """Move a ready worker to ``draining`` iff no session pins it (atomic with ``reserve_on``)."""
+    return (
+        execute(
+            "UPDATE pool_workers SET state = 'draining', detail = ?, empty_since = ?"
+            " WHERE worker_id = ? AND state = 'ready' AND NOT EXISTS (SELECT 1 FROM pool_sessions"
+            " WHERE worker_id = ? AND state IN ('opening', 'active', 'migrating', 'closing'))",
+            (reason, time.time(), worker_id, worker_id),
+        )
+        == 1
+    )
 
 
 def touch_session(session_id: str, at: float | None = None) -> None:

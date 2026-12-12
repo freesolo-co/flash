@@ -474,3 +474,176 @@ def test_models_lists_prices_and_capacity(api, provisioner):
         "sample",
         "train",
     }
+
+
+def test_failed_close_stays_closing_and_is_retried(api, provisioner, monkeypatch):
+    a = FakeWorker("pw-aaaa").start()
+    try:
+        _static_worker(monkeypatch, a)
+        mgr = pool_manager.manager()
+        mgr.tick()
+        sid = api.post(
+            "/v1/pool/sessions", json={"base_model": MODEL}, headers=_as("org-a")
+        ).json()["session_id"]
+        real_route = a._route
+
+        def flaky(method, path, query, body, auth):
+            if method == "DELETE":
+                return 503, {"detail": "busy"}
+            return real_route(method, path, query, body, auth)
+
+        a._route = flaky
+        pending = api.delete(f"/v1/pool/sessions/{sid}", headers=_as("org-a")).json()
+        assert pending["state"] == "closing"
+        a._route = real_route
+        mgr.tick()
+        row = store.session(sid)
+        assert row["state"] == "closed"
+        assert row["close_reason"] == "closed by user"
+        assert a.deleted == [(sid, True)]
+    finally:
+        a.stop()
+
+
+def test_a_reservation_blocks_scale_down_and_a_draining_worker_takes_none(pool_env, monkeypatch):
+    store.insert_worker(
+        worker_id="pw-r", base_model=MODEL, provider="nebius", url="http://x", state="ready"
+    )
+    store.insert_session(
+        session_id="ps-r",
+        org_id="o",
+        base_model=MODEL,
+        lora_rank=8,
+        optimizer="adamw",
+        state="opening",
+    )
+    assert store.reserve_on("ps-r", "pw-r")
+    assert not store.drain_if_empty("pw-r", "idle")  # the opening reservation pins the worker
+    store.execute("UPDATE pool_sessions SET worker_id = NULL WHERE session_id = 'ps-r'")
+    assert store.drain_if_empty("pw-r", "idle")
+    assert not store.reserve_on("ps-r", "pw-r")  # a draining worker accepts no reservation
+
+
+def test_usage_is_collected_before_a_worker_is_scaled_down(api, provisioner, monkeypatch):
+    monkeypatch.setenv("FLASH_POOL_WORKER_IDLE_SECONDS", "60")
+    api.post("/v1/pool/sessions", json={"base_model": MODEL}, headers=_as("org-a"))
+    mgr = pool_manager.manager()
+    mgr.tick()
+    mgr.tick()
+    store.clear_waiter("org-a", MODEL)
+    (worker,) = store.workers(base_model=MODEL)
+    fake = provisioner.workers[worker["instance_id"]]
+    fake.add_usage("ps-gone", "train", 1000, org_id="org-a")
+    store.update_worker(worker["worker_id"], empty_since=time.time() - 120)
+    mgr.scale(settings())
+    assert store.worker(worker["worker_id"])["state"] == "terminated"
+    assert store.row("SELECT COUNT(*) AS n FROM pool_usage_events")["n"] == 1
+
+
+def test_close_during_migration_wins(pool_env):
+    from flash.server.pool import sessions as pool_sessions
+
+    store.insert_worker(
+        worker_id="pw-d",
+        base_model=MODEL,
+        provider="static",
+        url="http://dest",
+        state="ready",
+        last_health_at=time.time(),
+    )
+    store.insert_session(
+        session_id="ps-m",
+        org_id="o",
+        base_model=MODEL,
+        lora_rank=8,
+        optimizer="adamw",
+        state="migrating",
+    )
+    deleted = []
+
+    class Racing:
+        def create_session(self, **_):
+            store.update_session("ps-m", state="closed", closed_at=time.time())
+
+        def delete_session(self, session_id, *, save):
+            deleted.append((session_id, save))
+            return {}
+
+    placed = pool_sessions.place_migrating(settings(), client_factory=lambda row: Racing())
+    assert placed == 0
+    assert store.session("ps-m")["state"] == "closed"
+    assert deleted == [("ps-m", False)]
+
+
+def test_removed_static_worker_evacuates_its_sessions(api, provisioner, monkeypatch):
+    a = FakeWorker("pw-aaaa").start()
+    b = FakeWorker("pw-bbbb").start()
+    try:
+        _static_worker(monkeypatch, a)
+        mgr = pool_manager.manager()
+        mgr.tick()
+        sid = api.post(
+            "/v1/pool/sessions", json={"base_model": MODEL}, headers=_as("org-a")
+        ).json()["session_id"]
+        _static_worker(monkeypatch, b)
+        mgr.tick()
+        mgr.tick()
+        row = store.session(sid)
+        assert a.deleted == [(sid, True)]
+        assert row["state"] == "active"
+        assert row["worker_id"] == "pw-bbbb"
+        assert b.created[-1]["init_from"] == f"pool://pw-aaaa/{sid}/final"
+    finally:
+        a.stop()
+        b.stop()
+
+
+def test_orphan_sweep_matches_provider_and_instance(pool_env):
+    fake = FakeProvisioner()
+    mgr = PoolManager(provisioners=[fake], launch_in_thread=False)
+    from flash.server.pool.provisioners import WorkerLaunch
+
+    fake.launch(WorkerLaunch("pw-live", MODEL, "H100", "img", "cmd", 8443, 4))
+    fake.launch(WorkerLaunch("pw-wait", MODEL, "H100", "img", "cmd", 8443, 4))
+    # pw-live is tracked under another provider (a Lambda fallback after a late Nebius create)
+    store.insert_worker(
+        worker_id="pw-live",
+        base_model=MODEL,
+        provider="lambda",
+        instance_id="lambda-1",
+        state="ready",
+    )
+    store.insert_worker(worker_id="pw-wait", base_model=MODEL, provider="nebius", state="launching")
+    try:
+        assert mgr.sweep_orphans(settings()) == 1
+        assert fake.terminated == ["vm-pw-live"]
+    finally:
+        fake.stop_all()
+
+
+def test_pool_loop_cancel_waits_for_the_running_tick(pool_env, monkeypatch):
+    import asyncio
+    import threading
+
+    started, finished = threading.Event(), threading.Event()
+
+    class SlowManager:
+        def tick(self):
+            started.set()
+            time.sleep(0.3)
+            finished.set()
+
+        def join_launches(self, timeout):
+            return None
+
+    pool_manager.set_manager(SlowManager())
+
+    async def run():
+        task = asyncio.create_task(pool_manager.pool_loop())
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return finished.is_set()
+
+    assert asyncio.run(run())
