@@ -42,6 +42,10 @@ class FlashActorRolloutWorker(ActorRolloutRefWorker):
 
     def __init__(self, config, *args, **kwargs):
         initialize_process()
+        # register Flash's policy losses in this Ray actor process: verl resolves
+        # actor.policy_loss.loss_mode here, inside its training worker's loss function.
+        from flash.engine.worker.train.rl.child import policy_losses  # noqa: F401
+
         super().__init__(config, *args, **kwargs)
         options = config.model.runtime_options
         if int(options.get("dp_cards", 1)) < 2:

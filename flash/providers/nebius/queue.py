@@ -86,8 +86,35 @@ def _queue_reason(
     )
 
 
-def _entry_check(offers, gpus, gpu_count, cost_of, waited_s):
+def skips_price_wait(run_id, wait_for_low_price=False):
+    """True when ``run_id`` takes the cheapest fitting offer at once instead of waiting for a low.
+
+    A run quoted under ``market.NO_WAIT_BELOW_USD`` skips the entry bar (not the pool cap) unless it
+    opted back in with ``[gpu] wait_for_low_price``. The quote is the run's submit-time expected
+    cost, else its estimate (the cap, never below the expected cost). An unreadable or missing quote
+    waits, as before.
+    """
+    from flash.providers.nebius import market
+    from flash.runner.lifecycle.status import get_status
+
+    if wait_for_low_price:
+        return False
+    try:
+        status = get_status(run_id)
+    except Exception:
+        return False
+    quote = getattr(status, "expected_cost_usd", None)
+    if quote is None:
+        quote = getattr(status, "estimated_cost_usd", None)
+    if isinstance(quote, bool) or not isinstance(quote, (int, float)):
+        return False
+    return 0 <= quote < market.NO_WAIT_BELOW_USD
+
+
+def _entry_check(offers, gpus, gpu_count, cost_of, waited_s, *, wait=True):
     """``(offers at or below the market entry bar, why the rest wait)``; see ``market``.
+
+    ``wait=False`` (a cheap run, ``skips_price_wait``) keeps only the pool cap: every capped offer.
 
     The bar climbs logarithmically from the 3-day P25 of the run's best hourly cost to its 7-day P90
     (``market.entry_bar``) and is lifted after ``market.MAX_WAIT_S``; every pool is also capped at
@@ -133,6 +160,8 @@ def _entry_check(offers, gpus, gpu_count, cost_of, waited_s):
                 f"/GPU-hour, {best.gpu}); waiting for prices to come back down"
             )
         offers = capped
+        if not wait:
+            return offers, None
         pools = {(o.gpu, region_of(o)) for o in offers if region_of(o)}
         span = market.entry_range(pools, value)
         bar = market.entry_bar(span, waited_s)
@@ -204,11 +233,22 @@ def best_offer(offers, cost_of=None):
     )
 
 
-def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None, cost_of=None):
+def wait_for_price(
+    gpu,
+    run_id,
+    *,
+    gpu_count=1,
+    deadline_at,
+    log=None,
+    cost_of=None,
+    wait_for_low_price=False,
+):
     """Wait for a fitting class near its recent low in a region with a free slot; never spend meanwhile.
 
     The entry bar follows the market and rises with the wait (``market``): no run waits for price
-    longer than ``market.MAX_WAIT_S`` once a fitting offer with a free slot is listed.
+    longer than ``market.MAX_WAIT_S`` once a fitting offer with a free slot is listed. A run quoted
+    under ``market.NO_WAIT_BELOW_USD`` skips the bar (``skips_price_wait``) unless
+    ``wait_for_low_price``; the per-pool cap applies to every run.
 
     ``gpu`` is one class or a tuple of interchangeable classes (``pricing.interchangeable``). The
     run takes whichever comes up first; when several qualify at once, the class with the lowest
@@ -226,7 +266,9 @@ def wait_for_price(gpu, run_id, *, gpu_count=1, deadline_at, log=None, cost_of=N
     # training lane's active slots: runs admitted beyond the lane's bound would otherwise never be
     # dispatched into this queue at all (no position, no log line) until a run ahead finished.
     with parked():
-        return _wait_for_price(gpus, run_id, gpu_count, deadline_at, log, cost_of)
+        return _wait_for_price(
+            gpus, run_id, gpu_count, deadline_at, log, cost_of, wait_for_low_price
+        )
 
 
 def _queued_since(run_id: str) -> float:
@@ -245,12 +287,14 @@ def _queued_since(run_id: str) -> float:
     return entered if 0 < entered <= now else now
 
 
-def _wait_for_price(gpus, run_id, gpu_count, deadline_at, log, cost_of):
+def _wait_for_price(gpus, run_id, gpu_count, deadline_at, log, cost_of, wait_for_low_price=False):
     from flash.runner.lifecycle.startup import record_startup_stage
     from flash.runner.lifecycle.status import _update
     from flash.runner.supervise.errors import _RunCancelled
 
     started = _queued_since(run_id)
+    # a cheap run takes the cheapest fitting live offer under its pool cap at once
+    waits = not skips_price_wait(run_id, wait_for_low_price)
 
     while time.time() < deadline_at:
         _raise_if_cancelled(run_id)
@@ -301,9 +345,10 @@ def _wait_for_price(gpus, run_id, gpu_count, deadline_at, log, cost_of):
             }
             slots_full = bool(offers) and not open_regions
             offers = [offer for offer in offers if offer.region in open_regions]
-            # wait (at most market.MAX_WAIT_S) for a price near the recent low.
+            # wait (at most market.MAX_WAIT_S) for a price near the recent low; a cheap run
+            # skips the bar, never the pool cap.
             offers, market_wait = _entry_check(
-                offers, gpus, gpu_count, cost_of, time.time() - started
+                offers, gpus, gpu_count, cost_of, time.time() - started, wait=waits
             )
             if offers:
                 # a cancel landing during the lookups must win: never hand back an offer to create.

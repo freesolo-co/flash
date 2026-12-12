@@ -31,6 +31,7 @@ from flash.content.structured_outputs import (
 )
 from flash.content.thinking import messages_for_chat_template
 from flash.content.training_template import training_template_kwargs
+from flash.core.policy_loss import resolve_policy_loss
 from flash.core.spec import DEFAULT_CREDIT_ASSIGNMENT, gpu_count_of
 from flash.engine.plan.recipe import RECIPE
 from flash.engine.plan.steps import (
@@ -200,7 +201,14 @@ def _resolve_grpo_options(train_spec, rl, multi_turn, *, context: WorkerContext)
         if train_spec and train_spec.lora_alpha
         else int(RECIPE.lora.alpha)
     )
+    # resolved once here so the verl overrides, the run notes and the log line agree.
+    policy_loss, _, loss_agg_mode = resolve_policy_loss(
+        getattr(train_spec, "policy_loss", None), getattr(train_spec, "loss_agg_mode", None)
+    )
+    print(f"[rl-verl] policy loss: {policy_loss} (loss_agg_mode={loss_agg_mode})", flush=True)
     return {
+        "policy_loss": policy_loss,
+        "loss_agg_mode": loss_agg_mode,
         "structured_outputs": structured_outputs,
         "stop_sequences": stop_sequences,
         "per_turn_credit": per_turn_credit,
@@ -506,6 +514,8 @@ def _assemble_grpo_inputs(
         ),
         "mask_truncated_completions": options["mask_truncated_completions"],
         "zero_signal_abort_steps": options["zero_signal_abort_steps"],
+        "policy_loss": options["policy_loss"],
+        "loss_agg_mode": options["loss_agg_mode"],
         "rollout_mode": options["rollout_mode"],
         "temperature": options["temperature"],
         "top_p": float(RECIPE.rl.sampling_top_p),

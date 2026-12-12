@@ -119,7 +119,10 @@ There is no price cap to configure: when a queued run starts, the VM's bid, and 
 per-class customer rate all follow Nebius's public Spot price history
 (`flash/providers/nebius/market.py`). A run waiting on price shows the queue reason
 `waiting for a lower Spot price`; that wait is lifted after 90 minutes, except that no
-run starts while a pool's price is far above its usual weekly range. Customer rates are
+run starts while a pool's price is far above its usual weekly range. A run whose quoted
+expected cost is under $1.00 (`market.NO_WAIT_BELOW_USD`) skips the wait and takes the
+cheapest fitting live offer under its pool cap at once, unless its config sets
+`[gpu] wait_for_low_price = true`; either way it is charged its quoted rate. Customer rates are
 reset every 3 days and recorded on each run at submission. Jobs recheck every 60 seconds without creating VMs or consuming
 training retries; waiting respects cancellation and the run deadline.
 
@@ -188,6 +191,15 @@ instance's public address, session token and certificate from
 `GET /v1/runs/{id}/custom`. After preemption, it reconnects to a new attempt and invokes
 `main(client)` again; continue from `client.step` and `client.restored_state`. Custom
 billing still accumulates session time across attempts.
+
+`[custom] optimizer` fixes a session's optimizer: `"adamw"` (default; one AdamW, weight decay 0,
+over every trainable parameter) or `"muon"` (`torch.optim.Muon` with momentum 0.95, Nesterov,
+weight decay 0 and the `match_rms_adamw` learning-rate scale on the 2-D `lora_A`/`lora_B`
+matrices; AdamW on every other trainable parameter). `optim_step`'s `learning_rate` applies to
+both groups on the AdamW scale and gradient clipping stays global. Checkpoints record the
+optimizer; restoring one into a session with a different optimizer fails instead of loading
+mismatched optimizer state (checkpoints without the field are AdamW). `client.optimizer` and the
+session status report the active one.
 
 To qualify a configured account with paid resources, prepare a disposable private
 Azure artifact repository and run:

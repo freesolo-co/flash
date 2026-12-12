@@ -25,6 +25,7 @@ from flash.runner.lifecycle.state import TERMINAL_STATES
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from flash.cli.commands.ops.log_noise import LogNoiseFilter
     from flash.client import ApiClient
 
 
@@ -195,8 +196,12 @@ def _print_worker_output(
     *,
     printed_any: bool = False,
     current_attempt: CurrentAttempt = None,
+    noise: LogNoiseFilter | None = None,
 ) -> bool:
-    """Print worker artifacts under headings naming the attempt that produced them."""
+    """Print worker artifacts under headings naming the attempt that produced them.
+
+    ``noise`` drops known Ray/runtime noise lines (``log_noise``); None prints them verbatim.
+    """
     if isinstance(current_attempt, EndedRun):
         current_attempt = _resolve_ended(sections, current_attempt)
     for name, text in sections.items():
@@ -222,6 +227,8 @@ def _print_worker_output(
             )
         if supersedes:
             text = _mark_superseded_heartbeats(text, attempt, current_attempt)
+        if noise is not None:
+            text = noise.filter(text)
         sep = "\n" if printed_any else ""
         if render.styled():
             print(f"{sep}{render.log_section(section_name)}")

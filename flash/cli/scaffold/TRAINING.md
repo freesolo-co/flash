@@ -23,7 +23,7 @@ command.
 ### Install & authenticate
 
 ```bash
-pip install freesolo-flash          # installs the `flash` CLI (import name is also `flash`)
+pip install 'freesolo-flash[env]'   # the `flash` CLI plus the freesolo SDK `flash env test` needs
 export FREESOLO_API_KEY=fslo_...     # create a key at https://freesolo.co
 flash login                          # validates and stores the key without exposing it in argv
 flash whoami                         # confirm the identity behind your key
@@ -32,31 +32,27 @@ flash models list                     # supported base model ids
 flash gpus                           # managed GPU classes with estimated $/hr
 ```
 
-**Install the CLI and the `freesolo` SDK into the _same_ interpreter.** Your
-`environment.py` imports `freesolo`, and the CLI loads that module in **its own**
-interpreter — so an isolated install (`pipx`, `uv tool install`) can run `flash` fine
-while `flash env test` fails with _"the 'freesolo' package is required to run Freesolo
-environments"_ even though `python -c "import freesolo"` works in your shell. The
-message names the package, not the interpreter that is missing it, so the obvious fix
-appears to do nothing. Two ways to keep them together:
+**Install the CLI with its `env` extra so the `freesolo` SDK lands in the _same_ interpreter.**
+Your `environment.py` imports `freesolo`, and `flash env test` loads that module in the
+CLI's **own** interpreter. A plain `freesolo-flash` install has no dependencies at all, so
+an isolated install (`pipx`, `uv tool install`) runs `flash` fine but cannot run
+`flash env test`, even when `python -c "import freesolo"` works in your shell. The `env`
+extra declares the SDK:
 
 ```bash
-uv venv                                         # uv pip install needs an environment to install INTO
-uv pip install freesolo-flash freesolo          # same venv; then use ./.venv/bin/flash
-uv tool install freesolo-flash --with freesolo  # isolated tool venv, SDK injected
+uv tool install 'freesolo-flash[env]'        # isolated tool venv, SDK included
+pipx install 'freesolo-flash[env]'           # same with pipx
+uv venv && uv pip install 'freesolo-flash[env]'  # or a project venv; then use ./.venv/bin/flash
 ```
 
 `uv venv` first is not optional: with no virtual environment active, `uv pip install`
 installs nothing and exits with _"No virtual environment found; run `uv venv` to create an
-environment"_. (The `uv tool install` line manages its own venv and needs no `uv venv`.)
+environment"_. (The `uv tool` and `pipx` lines manage their own venv.)
 
-If you use the `uv tool` form, note that `freesolo-flash` does **not** declare `freesolo`
-as a dependency — it is injected, so it survives only as long as uv remembers the `--with`.
-`uv tool upgrade freesolo-flash` does remember it and keeps the SDK. Re-running
-`uv tool install freesolo-flash` **without** `--with freesolo` does not: it rewrites the
-tool venv from the new command and the SDK disappears, so `flash env test` starts failing
-right after a reinstall that reported success. Always carry the flag through a reinstall:
-`uv tool install freesolo-flash --with freesolo --force`.
+Because the SDK is a declared dependency of the extra, `uv tool upgrade` and a reinstall keep
+it as long as the command names `[env]`. If the SDK is missing, `flash env test` says so and
+prints the exact install command for the interpreter it runs in (for a `uv tool` install:
+`uv tool install 'freesolo-flash[env]' --force`).
 
 **`flash whoami` before you create anything.** `flash login` writes a machine-wide
 credential to `~/.flash`, but `FREESOLO_API_KEY` in your environment — including one
@@ -360,6 +356,7 @@ ignored. Everything in the block above (`epochs`, `max_examples`, `max_steps`, `
 | `prompts_per_step`                                                                                              | rejected | yes      |
 | `group_size`, `temperature`, `max_completion_tokens`, `kl_penalty_coef`, `stop_sequences`, `structured_outputs` | rejected | yes      |
 | `thinking_length_penalty_coef`, `credit_assignment`                                         | rejected | yes      |
+| `policy_loss`, `loss_agg_mode`                                                                                  | rejected | yes      |
 
 **The optimizer batch has a different name per algorithm because it is a different quantity.**
 Under SFT, `batch_size` is an input to the packaged-dataset estimate, which resolves it against the
@@ -431,7 +428,10 @@ cheapest Nebius price for that GPU over the previous 3 days (without price histo
 Pro 6000, $1.26 for H100, $2.06 for H200 and $2.66 for B200). A run is billed at the rates in force
 when it was submitted, so a later update never reprices it. Flash buys
 the GPU-hours itself and follows the market: a queued run waits up to 90 minutes for a price near
-the last 3 days' low (its price bar rises fast at first, then levels off), never starts above the 90th percentile of
+the last 3 days' low (its price bar rises fast at first, then levels off), except that a run whose
+quoted expected cost is under $1.00 starts on the cheapest fitting live price right away (set
+`wait_for_low_price = true` under `[gpu]` to make it wait too; the quoted rate is charged either
+way). No run ever starts above the 90th percentile of
 a GPU pool's own price over the last 7 days, and a running VM's max price sits 2% above the highest price of the last 7 days,
 so only a new weekly high stops it (the run then requeues and resumes from its last checkpoint).
 
@@ -1052,6 +1052,23 @@ in a sensible value, so only override with a reason.
 | `learning_rate`                | Change it in small steps. Too high destabilizes RL and degrades output quality; if the model is collapsing, lower it.                                                                                                                                                                                                                                                                                             |
 | `prompts_per_step`             | The optimizer prompt batch. It defaults to `64`. Flash preserves the authored positive integer in the job spec and admission checks and never rounds it. At execution, after `max_examples` and prompt-budget filtering, the effective value clamps to the number of retained valid prompts when fewer remain. Too small and the reward trend is pure noise.                                                      |
 | `structured_outputs`           | Guided decoding for every GRPO rollout: a JSON schema (inline table or JSON string), `regex`, or `choice`. The sampler then _cannot_ emit off-format text, so the reward measures content instead of formatting. Works with `thinking = true`: the grammar is held until the `</think>` boundary (via a reasoning-aware decoding gate), so the model reasons freely first and only its answer is constrained. |
+| `policy_loss`                  | The policy-gradient loss. Default `"ppo"` (PPO-clip, ratio clip 0.2 with dual clip 3.0; what every run used before this key). `"importance_sampling"`: unclipped `-(pi/pi_old) * A`. `"cispo"`: clipped, stop-gradient IS weight on `A * log pi` (upper clip 0.2, no lower clip), so clipped tokens still learn. `"gspo"`: one length-normalized sequence ratio per response, clipped at 3e-4/4e-4. `"sapo"`: a smooth sigmoid gate instead of a hard clip. `"clip_cov"` / `"kl_cov"`: exempt or KL-penalize the few highest-covariance tokens to resist entropy collapse. Anything else is rejected at submit. See "Choosing a policy loss" below. |
+| `loss_agg_mode`                | How per-token losses reduce to one number. Default `"seq-mean-token-sum-norm"` (Dr. GRPO: no per-response length bias); `"gspo"` and `"sapo"` default to `"seq-mean-token-mean"` (`"sapo"` accepts only that). Also `"token-mean"` and `"seq-mean-token-sum"`.                                                                                                                                                      |
+
+### Choosing a policy loss
+
+Flash makes one optimizer update per rollout batch. For dense text models the update reuses the
+sampler's own log-probs as `pi_old` (no recompute), so every loss sees the ratio
+`pi_train / pi_sampler`: it starts near 1, and what the losses disagree on is how they treat the
+tokens where trainer and sampler differ, and (under APRIL) tokens sampled by a slightly older
+policy. With fp8 KV cache, fused-expert MoE models, or images, `pi_old` is recomputed instead (the
+ratio is then exactly 1 at the update) and a truncated importance weight (cap 2.0) corrects for the
+sampler. The loss choice never changes which of the two applies, the advantages (group-mean
+centered, no std scaling), multi-turn masking, `credit_assignment`, or `kl_penalty_coef`.
+
+Start with the default. Reach for `"cispo"` when PPO clipping discards too much signal, `"gspo"` for long responses or MoE models where token ratios are noisy, and
+`"clip_cov"` / `"kl_cov"` when entropy collapses early. `actor/pg_loss` is not comparable across
+losses, so compare runs by reward and held-out score, not by loss curve.
 
 The default GRPO step is `64 * 8 = 512` completions. Every configured step must satisfy
 `prompts_per_step * group_size <= 512`; admission checks the authored values, or their defaults when
