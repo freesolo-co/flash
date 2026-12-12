@@ -21,6 +21,7 @@ from flash.cli.commands.ops.train import cmd_train
 from flash.cli.parsing import account, env, models, traces, training
 from flash.cli.parsing.custom import add_custom_commands
 from flash.cli.parsing.errors import friendly_error
+from flash.cli.parsing.pool import _add_pool_commands
 from flash.cli.parsing.serve_parser import _add_serve_commands
 from flash.cli.ui import render
 from flash.client import ClientError
@@ -77,6 +78,14 @@ _HELP_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("runs log", "print or follow a run's logs"),
             ("runs checkpoint", "list a run's deployable RL checkpoints"),
             ("runs cancel", "cancel a running job"),
+        ],
+    ),
+    (
+        "warm training (flash pool)",
+        [
+            ("pool models", "list pooled base models and per-token prices"),
+            ("pool sessions", "list your org's warm training sessions"),
+            ("pool sessions close", "close a session, saving a checkpoint first"),
         ],
     ),
     (
@@ -193,6 +202,7 @@ def _build_parser() -> argparse.ArgumentParser:
     training._add_train_commands(sub)
     add_custom_commands(sub)
     training._add_runs_commands(sub)
+    _add_pool_commands(sub)
     models._add_deployment_commands(models_sub)
     _add_serve_commands(sub)
     # the control plane is operator-only and run as a separate one-off service via the

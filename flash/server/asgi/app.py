@@ -168,6 +168,11 @@ class _LeaderWork:
         # flash.server.domain.ops.repo_cleanup.
         if repo_cleanup_enabled():
             self._spawn(server_runtime._repo_cleanup_loop())
+        # Flash Pool: warm LoRA workers, session migration and per-token billing (leader only).
+        from flash.server.pool.manager import pool_enabled, pool_loop
+
+        if pool_enabled():
+            self._spawn(pool_loop())
 
     def _spawn(self, coroutine, *, tolerate_errors: bool = False) -> None:
         self.tasks.append((asyncio.create_task(coroutine), tolerate_errors))
@@ -274,6 +279,7 @@ def create_app():
             env_files,
             envs,
             meta,
+            pool,
             runs,
             score_batches,
             serving,
@@ -355,6 +361,7 @@ def create_app():
     app.include_router(serving.router)
     app.include_router(score_batches.router)
     app.include_router(adapter_download.router)
+    app.include_router(pool.router)
     return app
 
 
