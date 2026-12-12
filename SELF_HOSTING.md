@@ -103,16 +103,24 @@ no longer caps how many training VMs can run at once.
 
 Flash reads Nebius's public Spot prices for every configured region. A queued run waits for
 every class with at least its allocated class's VRAM (an H100 run also takes an H200, a B200
-or a 1-card RTX Pro 6000) and launches on the lowest estimated job cost within its cap: live
+or a 1-card RTX Pro 6000) and launches on the lowest estimated job cost that passes the market
+entry check below: live
 price per GPU-hour x cards x the cost model's step time on that class, so a faster card at a
 higher hourly price can win and a cheaper but slower one only wins when it is cheaper for the
 whole run. A run the cost model cannot price falls back to the cheapest live price. Class order
 H100, H200, B200, RTX Pro 6000 only breaks a tie. Any configured region with a free
 preemptible-VM slot qualifies. The attempt's spec names the class
 rented. Allocation never reads live prices: it picks the fitting catalog shape with the
-lowest fixed rate x cards, which sets only the smallest class the run accepts, so a run is always admitted and waits in the queue
-until a fitting class is below its cap. Malformed, unavailable or stale (over 15 minutes)
-prices fail closed. Jobs recheck every 60 seconds without creating VMs or consuming
+lowest catalog rate x cards, which sets only the smallest class the run accepts, so a run is always admitted and waits in the queue
+until a fitting class passes the entry check. Malformed, unavailable or stale (over 15 minutes)
+prices fail closed.
+
+There is no price cap to configure: when a queued run starts, the VM's bid, and the
+per-class customer rate all follow Nebius's public Spot price history
+(`flash/providers/nebius/market.py`). A run waiting on price shows the queue reason
+`waiting for a lower Spot price`; that wait is lifted after 90 minutes, except that no
+run starts while a pool's price is far above its usual weekly range. Customer rates are
+reset every 3 days and recorded on each run at submission. Jobs recheck every 60 seconds without creating VMs or consuming
 training retries; waiting respects cancellation and the run deadline.
 
 A region's slot count includes preemptible VMs from other owners in that project. Two
@@ -133,16 +141,17 @@ failure its counts are cleared and it tries every pair again, in the same order.
 capacity ...", an infrastructure failure); a VM that stays up for 30 minutes had real
 capacity and restarts that clock. While it waits, the queue reason is
 `spot_capacity_cycling` with when it retries and how long until it gives up. A run
-waiting only because no price is under its cap still waits. Counts are kept under
+waiting only on price still waits. Counts are kept under
 `RUNS_DIR/.spot-queue/offer_failures.json`, so they survive a control-plane restart.
 
-Every Spot quote is priced at the top Spot rate ($2.66 per GPU-hour), because any run may
-end up on a B200. Each stretch is then billed at the class it actually ran on ($1.26
-for H100, $2.06 for H200, $2.66 for B200, $1.56 for RTX Pro 6000), including runs that resume on a different class after a preemption.
+Every Spot quote is priced at the highest current Spot class rate, because any run may end up
+on the costliest class. Each stretch is then billed at the rate, recorded at submission, of the
+class it actually ran on (`flash gpus` lists the current rates), including runs that resume on
+a different class after a preemption.
 Heartbeats credit usage to the class the run is on at the time (newly reached training
 steps, or custom-session seconds), and settlement charges the accepted quote x the
 completed-work share x (usage-weighted rate / quoted rate), never more than the quote.
-Rates are recorded on each run at submission, so a later rate change never reprices an
+Rates are recorded on each run at submission, so a later 3-day reset never reprices an
 accepted quote. These estimates are not Nebius invoices and exclude network, taxes and
 other charges.
 
