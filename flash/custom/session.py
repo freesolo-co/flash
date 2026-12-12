@@ -68,6 +68,9 @@ class TrainingSession:
         self.sequence = 0
         self.failed = False
         self.closed = False
+        # the controller's report that the user's algorithm raised: the session ends, and the
+        # worker fails the run with this error (see ``flash.custom.worker``). None until then.
+        self.aborted = None
         self.last_activity = time.monotonic()
         self.lock = threading.Lock()
         self.receipt = None
@@ -147,10 +150,12 @@ class TrainingSession:
                 return result
             if sequence != self.sequence + 1:
                 raise SessionConflict("out-of-order or expired request; no operation was executed")
-            if self.closed or self.failed:
+            if self.closed or self.failed or self.aborted is not None:
                 raise SessionConflict(
                     "session is closed or failed; no further operations are allowed"
                 )
+            if request["operation"] == "abort":
+                return self._abort(request["arguments"], sequence, fingerprint)
             if request["model_version"] != self.version:
                 raise SessionConflict(
                     "stale model version; inspect current weights before continuing"
@@ -207,6 +212,24 @@ class TrainingSession:
             self.log(operation, output, time.monotonic() - start)
             return output
 
+    def _abort(self, arguments, sequence, fingerprint):
+        """End the session because the controller's algorithm raised; touches no weights.
+
+        Handled before the model-version check and without the backend: the script may have
+        failed with an operation's outcome unknown, and an abort must still get through. Weights
+        stay as of the last committed operation, so the worker may still save the reached step.
+        """
+        error = arguments.get("error") if isinstance(arguments, dict) else None
+        if not isinstance(error, str) or set(arguments) != {"error"}:
+            raise ValueError("abort needs a string error")
+        self.aborted = sanitize_diagnostic(error, limit=2000) or "the custom algorithm failed"
+        self.sequence = sequence
+        self.last_activity = time.monotonic()
+        output = self.status()
+        self.receipt = (fingerprint, output)
+        self.log("abort", {"error": self.aborted}, 0.0)
+        return output
+
     def expired(self):
         # a running GPU call holds the lock, so it cannot be killed as an idle session.
         if not self.lock.acquire(blocking=False):
@@ -215,6 +238,7 @@ class TrainingSession:
             idle = self.idle_seconds
             if self.attached_at is None:
                 idle = min(idle, UNATTACHED_IDLE_SECONDS)
-            return self.closed or self.failed or (time.monotonic() - self.last_activity > idle)
+            ended = self.closed or self.failed or self.aborted is not None
+            return ended or (time.monotonic() - self.last_activity > idle)
         finally:
             self.lock.release()

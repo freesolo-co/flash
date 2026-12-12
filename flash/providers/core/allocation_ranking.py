@@ -95,12 +95,34 @@ def single_card_when_one_fits(candidates: list) -> list:
     return single or candidates
 
 
+def _class_hourly_usd(c) -> float:
+    """What ``c`` bills per hour: a Spot candidate at its own class's rate, not the quote cap.
+
+    ``_cheapest_allocation`` stamps every Spot candidate with ``quote_rate()`` (the costliest
+    class), because a queued run may take any interchangeable class and quotes are an upper bound.
+    That cap is the wrong number to print next to a class name: it read "H200 at $8.38/hr;
+    next-best: H100 $8.38/hr" (the B200 rate on both) for a run that then billed $3.54/hr.
+    """
+    listed = c.gpu_count * c.hourly_usd
+    if c.provider != "spot":
+        return listed
+    from flash.providers.nebius.pricing import shape_price
+
+    try:
+        return float(shape_price(c.gpu, c.gpu_count))
+    except (KeyError, ValueError):
+        return listed
+
+
 def allocation_summary(a: Allocation) -> str:
     shape = f"{a.gpu_count}x {a.gpu}" if a.gpu_count > 1 else a.gpu
-    total = a.gpu_count * a.hourly_usd
+    total = _class_hourly_usd(a)
     head = f"allocated {shape} on {a.provider} at ${total:.2f}/hr (need >= {a.min_vram_gb} GB VRAM)"
+    quoted = a.gpu_count * a.hourly_usd
+    if a.provider == "spot" and quoted > total + 0.005:
+        head += f" (quoted at up to ${quoted:.2f}/hr: the queue may rent any class that fits)"
     if len(a.candidates) > 1:
         nxt = a.candidates[1]
         nxt_shape = f"{nxt.gpu_count}x {nxt.gpu}" if nxt.gpu_count > 1 else nxt.gpu
-        head += f"; next-best: {nxt_shape}@{nxt.provider} ${nxt.total_hourly_usd:.2f}/hr"
+        head += f"; next-best: {nxt_shape}@{nxt.provider} ${_class_hourly_usd(nxt):.2f}/hr"
     return head

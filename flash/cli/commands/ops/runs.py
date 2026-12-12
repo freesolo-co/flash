@@ -18,6 +18,7 @@ from flash.cli.commands.ops.log_follow import (
     _warn_follow_retry,
 )
 from flash.cli.commands.ops.worker_output import (
+    CurrentAttempt,
     _print_worker_output,
     _snapshot_live_attempt,
     _worker_sections,
@@ -116,8 +117,8 @@ class _LogPollResult(NamedTuple):
     state: str
     printed_any: bool
     # `str` carries the teardown sentinel (`_NO_LIVE_WORKER`), which is not an attempt number but a
-    # proof there is no live worker -- see `live_attempt_of`.
-    live_attempt: int | str | None
+    # proof there is no live worker; `EndedRun` marks a finished run -- see `live_attempt_of`.
+    live_attempt: CurrentAttempt
 
 
 def _poll_logs(client: ApiClient, run_id: str, interval: float) -> _LogPollResult:
@@ -125,7 +126,7 @@ def _poll_logs(client: ApiClient, run_id: str, interval: float) -> _LogPollResul
     offset = 0
     archives = True  # rotated archives arrive with the first page only
     printed_any = False
-    attempt: int | None = None
+    attempt: CurrentAttempt = None
     last_progress: str | None = None
     seen_metric_steps: set = set()
     spinner = _LogFollowSpinner(run_id)

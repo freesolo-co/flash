@@ -148,7 +148,7 @@ def cmd_login(args) -> int:
         if not api_key:
             raise ClientError(
                 "no API key provided: pass `--api-key <key>` or set FREESOLO_API_KEY. "
-                "Create or copy a key at https://freesolo.co/sign-in."
+                "Create or copy a key at https://gym.freesolo.co under Settings > API Keys."
             )
         freesolo_url = getattr(args, "freesolo_url", None)
         if _verifies_against_freesolo(api_url, freesolo_url):

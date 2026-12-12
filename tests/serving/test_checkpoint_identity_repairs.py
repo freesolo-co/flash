@@ -226,8 +226,12 @@ def test_chat_requires_the_selected_checkpoint_record():
         "deployment_generation": "generation-a",
     }
     assert _authorized_chat_checkpoint("run-a", record, checkpoint) == checkpoint
-    with pytest.raises(Exception, match="has not passed"):
+    # step-40 has no deployment record of its own: it is not deployed, not a failed smoke.
+    with pytest.raises(Exception, match="run-a/step-40 is not deployed"):
         _authorized_chat_checkpoint("run-a", record, "run-a/step-40")
+    unverified = {**record, "verified_at": None}
+    with pytest.raises(Exception, match="has not passed"):
+        _authorized_chat_checkpoint("run-a", unverified, checkpoint)
 
 
 def test_evaluation_accepts_verified_sibling_without_latest_deployment_equality() -> None:

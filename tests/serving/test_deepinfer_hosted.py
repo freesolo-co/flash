@@ -448,3 +448,63 @@ async def test_stream_deadlines_close_response_after_task_handoff(
         elapsed = 0
         await events.aclose()
         await pool.aclose()
+
+
+def _hosted_router(handler):
+    pool = HostedDeepInfer(transport=httpx.MockTransport(handler))
+
+    async def authorize(*args):
+        return "org-deepseek"
+
+    return build_serving_app(
+        pool,
+        AdapterRouter([record()]),
+        usage_store=RecordingUsageStore(),
+        chat_authorizer=authorize,
+        rate_limiter=allow_offline_inference,
+    )
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_cold_pool_says_deepseek_is_starting_with_retry_after(connection, stream):
+    """Regression: while a scaled-to-zero replica warmed (~15-21 min) callers got a bare
+    `503 DeepInfer backend rejected the request`, indistinguishable from a real refusal."""
+
+    async def handler(request):
+        # Modal's proxy answers before the engine binds its port: no engine JSON detail.
+        return httpx.Response(503, text="no ready container")
+
+    with TestClient(_hosted_router(handler)) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": "Bearer test"},
+            json=body(stream=stream),
+        )
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "120"
+    assert response.json()["detail"] == (
+        "DeepSeek is starting (it scales to zero; the first start takes about 20 minutes). "
+        "Retry later."
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "expected"),
+    [
+        (503, "DeepInfer replica is unavailable", 503),
+        (422, "bad request body", 422),
+        (429, "DeepInfer replica is at capacity", 429),
+    ],
+)
+def test_a_ready_engines_own_rejection_stays_a_rejection(connection, status, detail, expected):
+    async def handler(request):
+        return httpx.Response(status, json={"detail": detail})
+
+    pool = HostedDeepInfer(transport=httpx.MockTransport(handler))
+    payload = OpenAIGenerateRequest(
+        model_id=MODEL_ID, messages=body()["messages"], generation_id="fsgen-test"
+    )
+    with pytest.raises(DeepInferError, match="backend rejected the request") as caught:
+        asyncio.run(pool.generate(MODEL_ID, payload, record()))
+    assert caught.value.status_code == expected
+    assert caught.value.retry_after is None

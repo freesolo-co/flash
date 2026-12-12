@@ -37,11 +37,33 @@ def _authorized_chat_checkpoint(
             detail=f"checkpoint_id belongs to run {parsed[0]}, not {run_id}",
         )
     if deployment.get("checkpoint_id") != checkpoint_id or not is_ready(run_id, deployment):
-        raise HTTPException(
-            status_code=409,
-            detail=f"checkpoint {checkpoint_id} has not passed a successful deployment smoke",
-        )
+        raise HTTPException(status_code=409, detail=_not_servable_detail(checkpoint_id, deployment))
     return checkpoint_id
+
+
+# deployment states that mean "nothing is (or will be) serving this checkpoint".
+_NOT_DEPLOYED_STATES = frozenset({"undeployed", "dry_run"})
+
+
+def _not_servable_detail(checkpoint_id: str, deployment: dict) -> str:
+    """Why chat refuses a checkpoint, phrased for what the caller should do next.
+
+    A checkpoint that was never deployed (or has been undeployed) used to get the same "has not
+    passed a successful deployment smoke" as one whose smoke failed, which reads as a broken
+    deployment when the fix is simply to deploy it.
+    """
+    state = deployment.get("state") if deployment.get("checkpoint_id") == checkpoint_id else None
+    if not isinstance(state, str) or state in _NOT_DEPLOYED_STATES:
+        return (
+            f"checkpoint {checkpoint_id} is not deployed; deploy it first with "
+            f"`flash models deploy {checkpoint_id} --wait`"
+        )
+    if state in _DEPLOYMENT_BUSY_STATES:
+        return (
+            f"checkpoint {checkpoint_id} is still deploying; wait for it with "
+            f"`flash models deploy {checkpoint_id} --wait`"
+        )
+    return f"checkpoint {checkpoint_id} has not passed a successful deployment smoke"
 
 
 def _spec_is_unservable(status) -> bool:

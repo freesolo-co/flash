@@ -667,6 +667,32 @@ def test_spot_allocation_prefers_cheaper_1x_h100_over_1x_h200():
     assert (allocation.gpu, allocation.gpu_count) == ("H100", 1)
 
 
+def test_spot_plan_line_prints_each_class_at_its_own_rate(monkeypatch):
+    """Regression: "planned H200 on spot at $8.38/hr; next-best: H100@spot $8.38/hr" printed the
+    costliest class's quote rate (B200) for both, for a run that then billed the H200 rate."""
+    from decimal import Decimal
+
+    from flash.providers.core.allocator import _cheapest_allocation, allocation_summary
+    from flash.providers.core.base import Candidate
+    from flash.providers.nebius import market
+
+    rates = {"H100": Decimal("2.10"), "H200": Decimal("3.54"), "B200": Decimal("8.38")}
+    monkeypatch.setattr(market, "tariff_usd", lambda gpu, now=None: rates.get(gpu))
+    allocation = _cheapest_allocation(
+        [Candidate("spot", "H200", 3.54, 141, 1), Candidate("spot", "H100", 2.10, 80, 1)],
+        need=40,
+        cost_per_step=lambda c: c.hourly_usd * (0.5 if c.gpu == "H200" else 1.0),
+        provider_rank={},
+    )
+    assert allocation.gpu == "H200"
+    assert allocation.hourly_usd == 8.38  # quotes stay an upper bound
+
+    summary = allocation_summary(allocation)
+    assert summary.startswith("allocated H200 on spot at $3.54/hr"), summary
+    assert "next-best: H100@spot $2.10/hr" in summary, summary
+    assert "quoted at up to $8.38/hr" in summary, summary
+
+
 def test_spot_quote_prefers_one_card_over_eight_h100s(monkeypatch):
     from flash.cost import RunConfig, analytical
 

@@ -410,6 +410,26 @@ def test_secrets_set_stores_project_secrets_from_the_shell(backend, monkeypatch,
     assert capsys.readouterr().out == "JUDGE_KEY\nMODE\n"
 
 
+def test_a_missing_shell_secret_names_the_argument_each_command_takes(
+    backend, monkeypatch, capsys
+) -> None:
+    """`secrets set` takes a positional KEY[=VALUE]; only `gym start` has --env-var."""
+    seen, _ = backend
+    monkeypatch.delenv("NOPE_KEY", raising=False)
+
+    assert _run(["gym", "secrets", "set", "--project", PROJECT, "NOPE_KEY"]) == 1
+    err = capsys.readouterr().err
+    assert "secret NOPE_KEY: no NOPE_KEY in this shell's environment" in err
+    assert "--env-var" not in err
+
+    assert (
+        _run(["gym", "start", "--project", PROJECT, "--env-var", "NOPE_KEY", "--prompt", PROMPT])
+        == 1
+    )
+    assert "--env-var NOPE_KEY: no NOPE_KEY" in capsys.readouterr().err
+    assert seen == []
+
+
 def test_start_uploads_files_then_queues_the_run_with_them(
     backend, monkeypatch, tmp_path, capsys
 ) -> None:
@@ -932,3 +952,58 @@ def test_deploy_wait_stops_when_the_key_is_rejected(backend, monkeypatch, capsys
     assert _run(["gym", "deploy", JOB, "--wait", "600"]) == 1
     assert len(polls) == 1
     assert "rejected this API key" in capsys.readouterr().err
+
+
+class _PlaneWithoutTheGymRun:
+    """The Flash plane as a user key sees a gym run: it does not know the run."""
+
+    def __init__(self) -> None:
+        from flash.client import ApiError
+
+        self.error = ApiError(404, f"unknown run_id: {CHECKPOINT.split('/')[0]}")
+
+    def chat_stream(self, *_args, **_kwargs):
+        raise self.error
+
+    def undeploy(self, *_args, **_kwargs):
+        raise self.error
+
+
+@pytest.mark.parametrize("command", ["chat", "undeploy"])
+def test_models_commands_on_a_gym_checkpoint_point_at_gym_deploy(
+    backend, monkeypatch, capsys, command
+) -> None:
+    """`models chat`/`undeploy` on a gym run's checkpoint said only "unknown run_id"."""
+    from flash.cli.commands.ops import deploy as deploy_commands
+
+    _, replies = backend
+    done = _job(status="succeeded", result={"checkpoint_id": CHECKPOINT})
+    replies[("GET", "/api/training/jobs")] = {"ok": True, "jobs": [_job(), done]}
+    monkeypatch.setattr(deploy_commands, "client_from_config", _PlaneWithoutTheGymRun)
+
+    argv = ["models", command, CHECKPOINT, *(["-m", "hello"] if command == "chat" else [])]
+    assert _run(argv) == 1
+
+    err = capsys.readouterr().err
+    assert "unknown run_id" in err
+    assert f"{CHECKPOINT} was delivered by gym run {JOB}" in err
+    assert f"gym deploy {JOB}" in err
+    if command == "chat":
+        assert f'OpenAI-compatible base URL it prints with model "{CHECKPOINT}"' in err
+    else:
+        assert "models undeploy` cannot reach it" in err
+
+
+def test_an_unknown_run_that_is_no_gym_run_still_explains_the_gym_case(
+    backend, monkeypatch, capsys
+) -> None:
+    from flash.cli.commands.ops import deploy as deploy_commands
+
+    _, replies = backend
+    replies[("GET", "/api/training/jobs")] = {"ok": True, "jobs": []}
+    monkeypatch.setattr(deploy_commands, "client_from_config", _PlaneWithoutTheGymRun)
+
+    assert _run(["models", "chat", CHECKPOINT, "-m", "hello"]) == 1
+    err = capsys.readouterr().err
+    assert f"If {CHECKPOINT} came from a gym (Agent Training) run" in err
+    assert "gym deploy JOB_ID --wait" in err

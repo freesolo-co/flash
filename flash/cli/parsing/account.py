@@ -20,14 +20,17 @@ def _add_auth_commands(sub: argparse._SubParsersAction) -> None:
 
     login = sub.add_parser(
         "login",
-        help="log in with your freesolo API key (create one at https://freesolo.co/sign-in)",
+        help=(
+            "log in with your freesolo API key "
+            "(create one at https://gym.freesolo.co under Settings > API Keys)"
+        ),
     )
     login.add_argument(
         "--api-key",
         help=(
             "your freesolo API key (default: FREESOLO_API_KEY); prefer the environment variable "
             "because argument values are visible in process listings; create a key at "
-            "https://freesolo.co/sign-in"
+            "https://gym.freesolo.co under Settings > API Keys"
         ),
     )
     login.add_argument(

@@ -592,14 +592,14 @@ def test_follow_also_tags_a_teardown_it_ends_inside(capsys) -> None:
 
     The two log paths reach ``_print_worker_output`` differently: the one-shot path snapshots the
     status through ``_snapshot_live_attempt``, while ``--follow`` carries the attempt it saw while
-    streaming. When that stream ends mid-teardown, the raw ``live_attempt`` is ``None`` -- so the
-    follow printed the dead worker's heartbeats unmarked, which is the exact failure the tagging
-    exists to prevent, reachable through the more common of the two commands.
+    streaming. When that stream ends after the worker is torn down, the raw ``live_attempt`` is
+    ``None`` -- so the follow printed a dead attempt's heartbeats unmarked. Here the run failed on
+    its retry (attempt 1), so attempt 0's console dump is superseded and must stay tagged.
     """
     terminal = {
         "state": "failed",
         "remote": None,
-        "last_heartbeat": {"attempt": 0},
+        "last_heartbeat": {"attempt": 1},
     }
 
     class _Client:
@@ -627,9 +627,42 @@ def test_follow_also_tags_a_teardown_it_ends_inside(capsys) -> None:
     out = capsys.readouterr().out
     lines = [line for line in out.splitlines() if "HEARTBEAT" in line]
     assert lines, "the dead attempt's console dump must still be printed"
-    assert "[superseded attempt=0; worker torn down]" in lines[-1], (
-        f"a follow that ended mid-teardown leaked an unmarked dead heartbeat: {lines[-1]}"
+    assert "[superseded attempt=0; run failed on attempt=1]" in lines[-1], (
+        f"a follow that ended after a retry leaked an unmarked dead heartbeat: {lines[-1]}"
     )
+
+
+@pytest.mark.parametrize(
+    "sections",
+    [
+        {"console_rl.txt": 'HEARTBEAT {"stage":"rl_step","step":9,"attempt":0}\n'},
+        {"console_rl_attempt0.txt": 'HEARTBEAT {"stage":"rl_step","step":9,"attempt":0}\n'},
+    ],
+)
+@pytest.mark.parametrize("heartbeat", [{"attempt": 0}, None])
+def test_a_finished_single_attempt_run_is_not_marked_superseded(capsys, sections, heartbeat):
+    """A one-attempt run's log read `[superseded attempt=unknown; worker torn down]`.
+
+    A finished run's ``remote`` is null like the mid-retry teardown window, but nothing replaced
+    its only attempt: its heartbeats are the run's own and must read normally.
+    """
+    run = {"state": "done", "remote": None, "last_heartbeat": heartbeat}
+    commands._print_worker_output(sections, current_attempt=commands.live_attempt_of(run))
+
+    out = capsys.readouterr().out
+    assert "superseded" not in out
+    assert "torn down" not in out
+    assert 'HEARTBEAT {"stage":"rl_step"' in out
+
+
+def test_a_finished_retried_run_still_tags_its_unnamed_console(capsys) -> None:
+    """After a retry the canonical console may predate the final attempt, so it stays tagged."""
+    run = {"state": "failed", "remote": None, "last_heartbeat": {"attempt": 2}}
+    commands._print_worker_output(
+        {"console_rl.txt": 'HEARTBEAT {"stage":"rl_step","step":9}\n'},
+        current_attempt=commands.live_attempt_of(run),
+    )
+    assert "[superseded attempt=unknown; run failed on attempt=2]" in capsys.readouterr().out
 
 
 def test_snapshot_distinguishes_teardown_from_an_unknown_attempt() -> None:

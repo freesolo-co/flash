@@ -694,7 +694,7 @@ def _write_rl_config(
             f"{rl_reasoning_train}"
             "lora_rank = 32\n"
             "# Constrain every rollout with guided decoding (a JSON schema is shown; regex and\n"
-            "# choice forms also parse) — see `flash train --doc`:\n"
+            "# choice forms also parse) — see structured_outputs in ../TRAINING.md:\n"
             '# structured_outputs = \'{"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}\'\n'
             "# GPU and Azure artifacts are managed automatically by the platform: the GPU is\n"
             "# the cheapest fitting managed class, and artifacts live in a private environment-scoped repo.\n"

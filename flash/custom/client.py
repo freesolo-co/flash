@@ -287,6 +287,39 @@ class TrainingClient:
     def load_checkpoint(self, name):
         return self._call("load_checkpoint", name=name)
 
+    def abort(self, error):
+        """Tell the worker the algorithm failed, so the run ends FAILED with ``error``.
+
+        The controller calls this when ``main(client)`` raises; a cancel would end the run as
+        "cancelled by user request" and bill it. Returns True when the worker took the abort or
+        the session had already failed on its own (the worker then fails the run itself), False
+        when it could not be reached or predates aborts -- the caller falls back to cancelling.
+        Never raises: it runs while the script's own exception is propagating.
+        """
+        if not self._lock.acquire(timeout=30):
+            return False  # a GPU call is still running; do not block the user's traceback on it
+        try:
+            state = self.status()
+            if state.get("failed"):
+                return True
+            if state.get("closed") or state.get("session_id") != self.session_id:
+                return False
+            self._state = state
+            self._pending = None  # the abort supersedes an unresolved operation by design
+            envelope = {
+                "session_id": self.session_id,
+                "sequence": state["sequence"] + 1,
+                "model_version": state["model_version"],
+                "operation": "abort",
+                "arguments": {"error": str(error)[:2000]},
+            }
+            self._http._request("POST", "/v1/custom/operation", envelope)
+            return True
+        except Exception:
+            return False
+        finally:
+            self._lock.release()
+
     def close(self):
         if self._pending is not None:
             raise RuntimeError("resolve the pending operation with retry_pending() before closing")

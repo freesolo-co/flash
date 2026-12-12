@@ -20,6 +20,17 @@ def test_removed_algorithm_rejected_at_all_spec_boundaries(algorithm):
         RunConfig(model_id="Qwen/Qwen3.5-9B", method=algorithm, steps=1)
 
 
+def test_the_rejection_lists_every_algorithm_a_config_accepts():
+    """`algorithm = "dpo"` used to say "known: sft, grpo" though `custom` is accepted too."""
+    from flash.core.catalog import ACCEPTED_ALGORITHMS
+
+    with pytest.raises(ConfigError) as caught:
+        spec_from_dict({"model": "Qwen/Qwen3.5-9B", "algorithm": "dpo"})
+    assert "known: sft, grpo, custom" in str(caught.value)
+    for algorithm in ACCEPTED_ALGORITHMS:
+        assert normalize_algorithm(algorithm) == algorithm
+
+
 def test_removed_algorithm_has_no_model_or_checkpoint_capability():
     assert all(set(row["algos"]) <= {"sft", "grpo", "custom"} for row in public_model_rows())
     assert parse_adapter_storage_ref("owner/repo:opd/old-run") is None

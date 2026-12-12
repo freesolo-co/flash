@@ -455,7 +455,8 @@ GPU allocation and Azure artifacts are **managed**: the allocator picks the chea
 shape (class, card count, and provider), and `train.hf_repo` remains platform-managed. GPU
 class and card count are not user-configurable: `type`, `count`, and `providers` are rejected
 at parse time. `[gpu] provider = "<name>"` optionally pins where a run trains (`modal`, `spot`,
-or `lambda`); omit it for automatic allocation, which never picks Spot or Lambda.
+or `lambda` on a self-hosted plane with Lambda credentials -- managed Flash has no Lambda training
+provider); omit it for automatic allocation, which never picks Spot or Lambda.
 `spot = true` is the legacy spelling of `provider = "spot"`. `max_count` caps the card count. Run artifacts are stored in a
 private environment-scoped repo with content-addressed Flash code snapshots. Set `seed` only at the
 top level: a run has exactly one seed, and if a host fails Flash executes another attempt of that
@@ -1712,6 +1713,8 @@ not a valid resume point.
 
 ### Lambda Cloud on-demand
 
+Self-hosted planes only: Lambda needs the plane's own Lambda credentials, and managed Flash has
+none, so it refuses `provider = "lambda"` and names the providers it does have.
 With `[gpu] provider = "lambda"`, Flash rents a Lambda Cloud on-demand VM (A10, A100 SXM 40GB,
 H100 or B200; Lambda sells no H200) at Lambda's live list price, picking the cheapest instance
 type that fits and currently has capacity. It cannot be combined with `spot = true`, and
