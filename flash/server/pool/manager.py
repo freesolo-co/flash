@@ -24,7 +24,7 @@ import uuid
 from collections.abc import Callable
 
 from flash.server.pool import billing, sessions, store
-from flash.server.pool.config import ModelPool, PoolSettings, settings
+from flash.server.pool.config import KNOWN_PROVIDERS, ModelPool, PoolSettings, settings
 from flash.server.pool.provisioners import (
     Provisioner,
     WorkerLaunch,
@@ -83,12 +83,20 @@ class PoolManager:
     # --- configuration -------------------------------------------------------------------------
 
     def provisioners(self, config: PoolSettings) -> list[Provisioner]:
+        """Providers new workers launch on, in preference order."""
         if self._provisioners is not None:
             return self._provisioners
         return configured_provisioners(config.providers)
 
+    def lifecycle_provisioners(self, config: PoolSettings) -> list[Provisioner]:
+        """Every provider with credentials: existing VMs stay managed (polled, terminated, swept)
+        even after their provider leaves ``FLASH_POOL_PROVIDERS``."""
+        if self._provisioners is not None:
+            return self._provisioners
+        return configured_provisioners(tuple(sorted(KNOWN_PROVIDERS)))
+
     def _provisioner(self, config: PoolSettings, name: str) -> Provisioner | None:
-        return next((p for p in self.provisioners(config) if p.name == name), None)
+        return next((p for p in self.lifecycle_provisioners(config) if p.name == name), None)
 
     def sync_static_workers(self, config: PoolSettings) -> None:
         listed = {w.worker_id for w in config.static_workers}
@@ -179,6 +187,11 @@ class PoolManager:
     def launch_worker(self, config: PoolSettings, pool: ModelPool) -> str | None:
         """Record a new worker and start renting its VM; the worker id, or None without providers."""
         candidates = self.provisioners(config)
+        if candidates and not config.worker_image and self._provisioners is None:
+            _log.warning(
+                "Flash Pool wants a %s worker but FLASH_POOL_WORKER_IMAGE is unset", pool.gpu
+            )
+            return None
         if not candidates:
             _log.warning("Flash Pool wants a %s worker but no provider is configured", pool.gpu)
             return None
@@ -268,6 +281,8 @@ class PoolManager:
             )
         else:
             since = worker.get("empty_since") or now
+        if self._still_pinned(worker, reachable=reachable, since=since, now=now):
+            return
         if reachable and worker.get("url"):
             fresh = store.worker(worker["worker_id"]) or worker
             try:
@@ -278,6 +293,13 @@ class PoolManager:
                     return
                 _log.error("giving up the final usage drain of %s", worker["worker_id"])
         provisioner = self._provisioner(config, worker["provider"])
+        if worker.get("instance_id") and provisioner is None:
+            _log.error(
+                "no %s credentials to terminate pool worker %s; it stays draining",
+                worker["provider"],
+                worker["worker_id"],
+            )
+            return
         if worker.get("instance_id") and provisioner is not None:
             try:
                 provisioner.terminate(worker["instance_id"])
@@ -287,6 +309,24 @@ class PoolManager:
                 )
                 return  # stays draining; the next tick retries the terminate
         store.update_worker(worker["worker_id"], state=state, detail=reason)
+
+    def _still_pinned(self, worker: dict, *, reachable: bool, since: float, now: float) -> bool:
+        """Hold a retirement while a create is in flight; evacuate sessions opened meanwhile.
+
+        A session whose create raced the drain activates on this worker; it is saved and moved
+        before the VM goes. A reservation stuck past the deadline is released by the manager.
+        """
+        if (
+            store.rows(
+                "SELECT session_id FROM pool_sessions WHERE worker_id = ? AND state = 'opening'",
+                (worker["worker_id"],),
+            )
+            and now - since < FINAL_DRAIN_DEADLINE_S
+        ):
+            return True
+        if store.open_sessions(worker_id=worker["worker_id"], state="active"):
+            sessions.evacuate(worker, reachable=reachable, client_factory=self.client_factory)
+        return False
 
     # --- lost workers and migration ------------------------------------------------------------
 
@@ -467,7 +507,7 @@ class PoolManager:
             w["worker_id"] for w in live if w["state"] == "launching" and not w.get("instance_id")
         }
         torn = 0
-        for provisioner in self.provisioners(config):
+        for provisioner in self.lifecycle_provisioners(config):
             try:
                 owned = provisioner.owned()
             except Exception:

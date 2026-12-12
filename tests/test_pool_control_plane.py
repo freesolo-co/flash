@@ -763,3 +763,60 @@ def test_abandoned_opening_reservation_is_released_and_cleaned(api, provisioner,
         assert ok.status_code == 200
     finally:
         a.stop()
+
+
+def test_drain_waits_for_an_in_flight_create_then_evacuates_it(api, provisioner, monkeypatch):
+    monkeypatch.setenv("FLASH_POOL_MODELS", f"{MODEL}:min=2:max=2:sessions=1")
+    mgr = pool_manager.manager()
+    for _ in range(3):
+        mgr.tick()
+    first, second = store.workers(base_model=MODEL)
+    assert {first["state"], second["state"]} == {"ready"}
+    store.insert_session(
+        session_id="ps-race",
+        org_id="o",
+        base_model=MODEL,
+        lora_rank=8,
+        optimizer="adamw",
+        worker_id=first["worker_id"],
+        state="opening",
+    )
+    mgr.drain(first["worker_id"])
+    assert store.worker(first["worker_id"])["state"] == "draining"
+    assert provisioner.terminated == []  # the create is still in flight
+    # the create lands on the draining worker
+    provisioner.workers[first["instance_id"]].sessions["ps-race"] = {"org_id": "o"}
+    store.update_session("ps-race", state="active")
+    mgr.tick()
+    mgr.tick()
+    assert store.session("ps-race")["worker_id"] == second["worker_id"]
+    assert store.session("ps-race")["state"] == "active"
+    assert provisioner.terminated == [first["instance_id"]]
+
+
+def test_workers_stay_managed_after_their_provider_leaves_the_preferences(pool_env, monkeypatch):
+    fake = FakeProvisioner()
+    credentials = {"nebius": True}
+    monkeypatch.setattr(
+        pool_manager,
+        "configured_provisioners",
+        lambda names: [fake] if "nebius" in names and credentials["nebius"] else [],
+    )
+    monkeypatch.setenv("FLASH_POOL_PROVIDERS", "lambda")
+    mgr = PoolManager(launch_in_thread=False, post_charge=lambda body: None)
+    config = mgr.settings_fn()
+    assert mgr.provisioners(config) == []
+    for worker_id in ("pw-keep1", "pw-keep2"):
+        store.insert_worker(
+            worker_id=worker_id,
+            base_model=MODEL,
+            provider="nebius",
+            instance_id=f"vm-{worker_id}",
+            state="ready",
+        )
+    mgr._retire(config, store.worker("pw-keep1"), reason="test", reachable=False)
+    assert fake.terminated == ["vm-pw-keep1"]
+    assert store.worker("pw-keep1")["state"] == "terminated"
+    credentials["nebius"] = False  # no way to terminate: stays draining for a retry
+    mgr._retire(config, store.worker("pw-keep2"), reason="test", reachable=False)
+    assert store.worker("pw-keep2")["state"] == "draining"

@@ -9,7 +9,7 @@ Every VM runs one worker container on one GPU (training workers are 1 GPU each) 
 The launch contract the worker image honors:
 
 * command ``FLASH_POOL_WORKER_COMMAND`` (default ``python -m flash.pool.worker``) in
-  ``FLASH_POOL_WORKER_IMAGE`` (default: the qualified training worker image for the card);
+  ``FLASH_POOL_WORKER_IMAGE`` (required: an image that runs the pool worker; unset = no launches);
 * env ``FLASH_POOL_WORKER_ID``, ``FLASH_POOL_BASE_MODEL``, ``FLASH_POOL_PORT``,
   ``FLASH_POOL_MAX_SESSIONS``, ``FREESOLO_INTERNAL_KEY`` (to verify tokens) and the TLS identity
   at ``FLASH_POOL_TLS_CERT_FILE`` / ``FLASH_POOL_TLS_KEY_FILE``, plus every variable named in
