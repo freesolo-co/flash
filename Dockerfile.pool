@@ -1,0 +1,19 @@
+# syntax=docker/dockerfile:1
+# Flash Pool worker: the qualified training-worker stack (torch 2.10, transformers 5.12.1,
+# vllm 0.19.1, flash-linear-attention + tilelang for Hopper GDN) plus this source tree, running
+# one always-warm multi-tenant LoRA worker on one GPU.
+#
+#   docker build -f Dockerfile.pool -t flash-pool .
+#   docker run --gpus all -p 8000:8000 -e FREESOLO_INTERNAL_KEY=... -e FLASH_POOL_WORKER_ID=... \
+#     -v /data/flash-pool:/var/lib/flash-pool -v /data/hf:/root/.cache/huggingface \
+#     flash-pool --base-model Qwen/Qwen3.5-9B-Base
+#
+# Base: WORKER_IMAGE in flash/providers/_lifecycle/net/worker.py (same digest).
+FROM ghcr.io/freesolo-co/flash-worker@sha256:34c84092f87b9ae43457620a8e5c0dc2e3dc30fdd5de5b4300c1eeb384e9a066
+
+COPY flash /opt/flash-pool/flash
+ENV PYTHONPATH=/opt/flash-pool \
+    FLASH_POOL_WORKDIR=/var/lib/flash-pool \
+    PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+EXPOSE 8000
+ENTRYPOINT ["python", "-u", "-m", "flash.pool.worker"]
