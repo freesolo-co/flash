@@ -180,6 +180,15 @@ image = (
             # FlashInfer derives its JIT workspace from this separate root, not VLLM_CACHE_ROOT.
             # Persist compiled kernels across scale-to-zero restarts, as customer-owned serving does.
             "FLASHINFER_WORKSPACE_BASE": f"{HOSTING_CACHE_MOUNT}/flashinfer",
+            # Triton's cache is a third root (default ~/.triton/cache, ephemeral). The Qwen3.5
+            # GDN layers run FLA Triton kernels whose first call JIT-compiles and autotunes every
+            # config: on A10 that was 62-64 s of "Initial profiling/warmup run" on EVERY 0.8B
+            # boot (2026-12-12; ~21 chunk_scaled_dot_kkt_fwd_kernel variants compiled), plus the
+            # JIT spikes logged on the first requests. Persist the binaries and, with
+            # TRITON_CACHE_AUTOTUNING, the autotune winners; both cache keys include the GPU
+            # target, and the engine adds a per-card subdirectory (modal_engine).
+            "TRITON_CACHE_DIR": f"{HOSTING_CACHE_MOUNT}/triton",
+            "TRITON_CACHE_AUTOTUNING": "1",
             # Disable the HF Xet/CAS checkpoint-download path. It intermittently fails engine init
             # with "CAS Client Error: Format error: I/O error: error decoding response body"
             # (huggingface_hub xet_get inside vLLM download_weights_from_hf) and crash-looped 27B FP8
