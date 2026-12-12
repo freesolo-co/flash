@@ -10,18 +10,6 @@ class ModelPolicy:
     lambda_gpus: tuple[str, ...] | list[str] = ()
     # DeepSeek retains its smaller development pool; None uses max_capacity everywhere.
     dev_max_capacity: int | None = None
-    # Modal fallback cold-start knobs (main only; dev never holds idle GPUs). The defaults keep
-    # the shipped behaviour. Price before raising (approximate Modal list $/GPU-h: A10G 1.10,
-    # L40S 1.95, A100-80GB 2.50, H200 4.54): a warm floor of 1 bills ~730 h/month per model
-    # (0.8B on A10G ~$800, 9B on L40S ~$1,420); a deploy window of W s bills at most W/3600 h
-    # per deploy; each extra idle second bills only after a model's last request.
-    # Idle seconds before a Modal engine that is not being handed off to Lambda scales down.
-    modal_idle_seconds: int = 60
-    # Modal engines kept warm at all times while no Lambda worker serves the model.
-    modal_warm_floor: int = 0
-    # After a checkpoint deploy registers on Modal, keep one engine warm this long so the
-    # caller's first requests after "ready" do not cold-start a GPU.
-    deploy_warm_seconds: int = 0
 
     def __post_init__(self):
         if type(self.min_capacity) is not int or type(self.max_capacity) is not int:
@@ -38,13 +26,6 @@ class ModelPolicy:
                 raise ValueError(
                     "capacity requires integer 0 <= min_capacity <= max_capacity; max_capacity >= 1"
                 )
-        for name in ("modal_idle_seconds", "modal_warm_floor", "deploy_warm_seconds"):
-            if type(getattr(self, name)) is not int or getattr(self, name) < 0:
-                raise ValueError(f"capacity knob {name} must be a non-negative integer")
-        if self.modal_idle_seconds < 2 or self.modal_warm_floor > self.max_capacity:
-            raise ValueError(
-                "capacity requires modal_idle_seconds >= 2 and modal_warm_floor <= max_capacity"
-            )
         if not isinstance(self.lambda_gpus, (tuple, list)) or any(
             gpu not in {"H100", "H200", "B200"} for gpu in self.lambda_gpus
         ):
@@ -93,17 +74,6 @@ def minimum_for(model, environment):
         raise ValueError("Serving capacity requires the main or dev environment")
     policy = policy_for(model)
     return 0 if environment == "dev" else policy.min_capacity
-
-
-def modal_floor(model, environment, *, deploy_warm_until=None, now=0.0):
-    """Modal fallback engines held warm (``min_containers``) while Lambda serves nothing."""
-    if environment not in {"main", "dev"}:
-        raise ValueError("Serving capacity requires the main or dev environment")
-    if environment == "dev":
-        return 0
-    policy = policy_for(model)
-    deploying = deploy_warm_until is not None and now < deploy_warm_until
-    return max(policy.modal_warm_floor, int(deploying))
 
 
 def capacity_for(model, provider):

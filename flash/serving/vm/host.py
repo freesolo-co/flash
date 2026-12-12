@@ -368,23 +368,7 @@ class VmEnginePool:
                 return
             await pool.each_routable(lambda t: t.call("/register", body))
             return
-        # Open the window before dispatch so the engine this registration boots is held while it
-        # starts, then renew it so the full window follows readiness, not the cold boot.
-        warm = await self._note_deploy(base_model)
         await self._modal_engine(base_model).register.remote.aio(payload, generation)
-        warm = warm and await self._note_deploy(base_model)
-        if warm and self.active:
-            # Apply the warm floor now rather than at the next minute tick, which could come
-            # after the just-registered engine's idle window has already scaled it down.
-            await self.capacity.refresh(base_model)
-
-    async def _note_deploy(self, model):
-        """Start the model's post-deploy warm window before its registration boots an engine."""
-        try:
-            return await self.capacity.note_deploy(model)
-        except Exception:
-            logger.warning("Could not start the post-deploy warm window for %s", model)
-            return False
 
     async def unregister(self, base_model, org_id, model_id, expected_generation=None):
         gpu_for(base_model)
