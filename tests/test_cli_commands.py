@@ -1599,9 +1599,13 @@ def test_log_labels_previous_attempt_artifacts_after_the_live_attempt_log(
         in out
     )
     assert out.index(live_line) < out.index(previous_header)
-    # the dead attempt's heartbeat is still printed -- it explains why a retry exists -- but it
-    # carries its provenance inline, because a section heading does not survive
+    # raw heartbeat JSON is runtime noise by default (`worker: stage=...` lines carry it) ...
+    assert "HEARTBEAT" not in out
+    # ... and under `--raw` the dead attempt's heartbeat is still printed -- it explains why a retry
+    # exists -- but it carries its provenance inline, because a section heading does not survive
     # `grep HEARTBEAT | tail -1`.
+    assert _run(["runs", "log", "flash-1", "--raw"]) == 0
+    out = capsys.readouterr().out
     assert 'HEARTBEAT [superseded attempt=0; current attempt=1] {"stage":"rl_step"' in out
 
 
