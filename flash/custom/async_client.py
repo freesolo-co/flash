@@ -38,6 +38,10 @@ class AsyncTrainingClient:
         return self._client.model_version
 
     @property
+    def optimizer(self):
+        return self._client.optimizer
+
+    @property
     def session_id(self):
         return self._client.session_id
 

@@ -2,6 +2,7 @@
 
 from flash._internal.channel import CLI_NAME
 from flash.core.checkpoint_policy import is_spot_spec
+from flash.custom.optimizers import DEFAULT_OPTIMIZER, OPTIMIZERS
 from flash.custom.types import integer
 from flash.schema.fields import ConfigError, _require_environment_ref, _train_int
 
@@ -15,7 +16,14 @@ TRAIN_KEYS = {
     "init_from_adapter",
 }
 TRAIN_DEFAULTS = {"max_steps": 1000, "max_context_tokens": 2048, "lora_rank": 16, "save_every": 10}
-CUSTOM_KEYS = {"file", "resume_from", "idle_seconds", "max_wall_seconds", "controller_id"}
+CUSTOM_KEYS = {
+    "file",
+    "resume_from",
+    "idle_seconds",
+    "max_wall_seconds",
+    "controller_id",
+    "optimizer",
+}
 # A custom run's run-global deadline (gpu.max_wall_seconds). Queue time is not limited:
 # custom.max_wall_seconds caps GPU session time from when the worker serves, and the run waits for
 # a GPU until it gets one or is cancelled. This is only a backstop for a run nobody cancels.
@@ -41,6 +49,11 @@ def parse_custom_section(value, algorithm):
         or any(c not in "0123456789abcdef" for c in controller)
     ):
         raise ConfigError("invalid custom controller identity")
+    optimizer = value.get("optimizer", DEFAULT_OPTIMIZER)
+    if optimizer not in OPTIMIZERS:
+        raise ConfigError(
+            f"custom.optimizer must be one of: {', '.join(OPTIMIZERS)} (got {optimizer!r})"
+        )
     resume = value.get("resume_from", "")
     parsed = parse_checkpoint_ref(resume)
     if not isinstance(resume, str) or (resume and (parsed is None or parsed[1] is None)):
@@ -56,6 +69,8 @@ def parse_custom_section(value, algorithm):
         "max_wall_seconds": wall,
         "idle_seconds": idle,
         **({"controller_id": controller} if controller is not None else {}),
+        # the default is omitted so specs prepared before the key existed keep their digests.
+        **({"optimizer": optimizer} if optimizer != DEFAULT_OPTIMIZER else {}),
     }
 
 

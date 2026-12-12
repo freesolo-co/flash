@@ -11,15 +11,22 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from flash.custom.optimizers import DEFAULT_OPTIMIZER, build_optimizer, checkpoint_optimizer
 from flash.custom.validation import validate_operation
 
 
 class TorchBackend:
     def __init__(
-        self, model, tokenizer, *, checkpoint_dir, max_tokens=2048, max_batch=16, processor=None
+        self,
+        model,
+        tokenizer,
+        *,
+        checkpoint_dir,
+        max_tokens=2048,
+        max_batch=16,
+        processor=None,
+        optimizer=DEFAULT_OPTIMIZER,
     ):
-        import torch
-
         self.model = model
         self.tokenizer = tokenizer
         # an image-capable model's processor; None keeps the session text-only.
@@ -27,10 +34,13 @@ class TorchBackend:
         # eval disables dropout while retaining autograd: two-pass custom losses must see the same function.
         self.model.eval()
         self.checkpointing = _enable_checkpointing(model)
-        self.parameters = [p for p in model.parameters() if p.requires_grad]
+        named = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+        self.parameters = [p for _, p in named]
         if not self.parameters:
             raise ValueError("model has no trainable parameters")
-        self.optimizer = torch.optim.AdamW(self.parameters, lr=1e-4, weight_decay=0.0)
+        # fixed for the session (like the base model): checkpoints record it and refuse another.
+        self.optimizer_name = optimizer
+        self.optimizer = build_optimizer(optimizer, named)
         self.pending_backward = 0
         self.algorithm_state = {}
         self.checkpoints = None
@@ -49,6 +59,7 @@ class TorchBackend:
             "max_batch": self.max_batch,
             "pending_backward": self.pending_backward,
             "images": self.processor is not None,
+            "optimizer": self.optimizer_name,
         }
 
     def validate(self, operation, arguments):
@@ -336,6 +347,13 @@ class TorchBackend:
         metadata = json.loads((source / "metadata.json").read_text())
         if any(metadata.get(key) != self.info().get(key) for key in ("model", "model_revision")):
             raise ValueError("checkpoint base model or immutable revision differs")
+        trained_with = checkpoint_optimizer(metadata)
+        if trained_with != self.optimizer_name:
+            # optimizer state is only meaningful to the optimizer that wrote it.
+            raise ValueError(
+                f"checkpoint was trained with optimizer = {trained_with!r} but this session uses "
+                f"{self.optimizer_name!r}; set [custom] optimizer = {trained_with!r} to resume it"
+            )
         state = torch.load(source / "state.pt", map_location="cpu", weights_only=True)
         trainable = {key: p for key, p in self.model.named_parameters() if p.requires_grad}
         if set(trainable) != set(state["parameters"]) or any(
@@ -434,6 +452,7 @@ def load_backend(
     max_tokens=2048,
     init_adapter=None,
     gpu_count=1,
+    optimizer=DEFAULT_OPTIMIZER,
 ):
     import torch
     from peft import LoraConfig, get_peft_model
@@ -509,6 +528,7 @@ def load_backend(
         checkpoint_dir=checkpoint_dir,
         max_tokens=max_tokens,
         processor=processor,
+        optimizer=optimizer,
     )
 
 
