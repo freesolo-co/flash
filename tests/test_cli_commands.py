@@ -629,6 +629,41 @@ def test_env_setup_scaffolds_the_github_form_on_a_self_hosted_plane(monkeypatch,
             assert placeholder not in written[name], f"{name} still contains {placeholder}"
 
 
+def _subparser_for(words: list[str]):
+    """The argparse parser `flash <words...>` dispatches to, or None if no such command."""
+    import argparse
+
+    parser = cli._build_parser()
+    for word in words:
+        choices = next(
+            (a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction)),
+            None,
+        )
+        if not choices or word not in choices:
+            return parser if word.startswith("-") or not choices else None
+        parser = choices[word]
+    return parser
+
+
+def test_scaffolded_configs_only_cite_commands_and_flags_that_exist(monkeypatch, tmp_path) -> None:
+    """rl.toml once pointed at `flash train --doc`, a flag `flash train` never had."""
+    import re
+    import shlex
+
+    for index, api_url in enumerate(("https://flash.freesolo.co", "https://plane.example.test")):
+        written = _scaffold(monkeypatch, tmp_path / f"case{index}", api_url)
+        for name in ("sft.toml", "rl.toml"):
+            for cited in re.findall(r"`flash ([^`]+)`", written[name]):
+                tokens = shlex.split(cited)
+                words = [t for t in tokens if not t.startswith("-")][:2]
+                parser = _subparser_for(words) or _subparser_for(words[:1])
+                assert parser is not None, f"{name} cites unknown command `flash {cited}`"
+                known = {opt for action in parser._actions for opt in action.option_strings}
+                for flag in (t.split("=", 1)[0] for t in tokens if t.startswith("--")):
+                    assert flag in known, f"{name} cites `flash {cited}`: no {flag} flag"
+    assert "flash train --doc" not in written["rl.toml"]
+
+
 def test_scaffolded_ref_is_a_placeholder_not_a_branch_name(monkeypatch, tmp_path) -> None:
     """The scaffolded ref must not name a branch that half of all repos do not have.
 
@@ -1599,9 +1634,13 @@ def test_log_labels_previous_attempt_artifacts_after_the_live_attempt_log(
         in out
     )
     assert out.index(live_line) < out.index(previous_header)
-    # the dead attempt's heartbeat is still printed -- it explains why a retry exists -- but it
-    # carries its provenance inline, because a section heading does not survive
+    # raw heartbeat JSON is runtime noise by default (`worker: stage=...` lines carry it) ...
+    assert "HEARTBEAT" not in out
+    # ... and under `--raw` the dead attempt's heartbeat is still printed -- it explains why a retry
+    # exists -- but it carries its provenance inline, because a section heading does not survive
     # `grep HEARTBEAT | tail -1`.
+    assert _run(["runs", "log", "flash-1", "--raw"]) == 0
+    out = capsys.readouterr().out
     assert 'HEARTBEAT [superseded attempt=0; current attempt=1] {"stage":"rl_step"' in out
 
 

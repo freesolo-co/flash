@@ -367,9 +367,83 @@ def test_unconfigured_lambda_pin_is_refused(monkeypatch):
     from flash.providers.core import allocator
 
     monkeypatch.setattr(allocator, "required_vram_gb", lambda *a, **k: 60)
-    monkeypatch.setattr(allocator, "available_providers", lambda: ("modal",))
-    with pytest.raises(UnsupportedGpuError, match="not configured"):
+    monkeypatch.setattr(allocator, "available_providers", lambda: ("modal", "spot"))
+    with pytest.raises(UnsupportedGpuError, match="not configured") as refused:
         allocator.allocate("Qwen/Qwen3.5-9B-Base", "sft", provider="lambda")
+    # the refusal names what the plane DOES have, Spot included though it is pin-only
+    assert "(configured training providers: modal, spot)" in str(refused.value)
+
+
+def test_submit_refuses_an_unconfigured_lambda_pin_naming_the_configured_ones(monkeypatch):
+    """Managed Flash has no Lambda credentials; the refusal must say what it does offer."""
+    from flash.providers.core import registry
+
+    monkeypatch.setattr(registry, "available_providers", lambda: ("modal", "spot"))
+    assert registry.provider_not_configured("lambda") == (
+        "requested gpu.provider 'lambda' is not configured on this plane "
+        "(configured training providers: modal, spot)"
+    )
+
+
+def _gpus_tip(monkeypatch, capsys, api_url, health=None):
+    from flash.cli.commands.ops import catalog
+    from flash.cli.ui import render
+    from flash.client import ApiClient
+
+    monkeypatch.setattr(render, "styled", lambda: False)
+    monkeypatch.setattr("flash.client.config.load_credentials", lambda: (api_url, "key"))
+    asked = []
+
+    def fake_request(self, method, path, *args, **kwargs):
+        asked.append(path)
+        if health is None:
+            raise OSError("unreachable")
+        return health
+
+    monkeypatch.setattr(ApiClient, "_request", fake_request)
+    assert catalog.cmd_gpus(SimpleNamespace(json=False)) == 0
+    return capsys.readouterr().out, asked
+
+
+def test_gpus_does_not_offer_lambda_on_managed_flash(monkeypatch, capsys):
+    out, asked = _gpus_tip(monkeypatch, capsys, "https://flash.freesolo.co")
+    assert 'provider = "lambda"' not in out
+    assert asked == [], "managed Flash is answered without a network call"
+
+
+@pytest.mark.parametrize(
+    ("health", "offered"),
+    [
+        ({"training_providers": ["modal", "lambda"]}, True),
+        ({"training_providers": ["modal"]}, False),
+        ({"ok": True}, True),  # a plane too old to say keeps the self-hosting hint
+        (None, True),
+    ],
+)
+def test_gpus_offers_lambda_only_where_the_self_hosted_plane_has_it(
+    monkeypatch, capsys, health, offered
+):
+    out, asked = _gpus_tip(monkeypatch, capsys, "https://plane.example.test", health)
+    assert ('provider = "lambda"' in out) is offered
+    assert asked == ["/v1/health"]
+
+
+def test_health_reports_the_planes_training_providers(monkeypatch):
+    import asyncio
+
+    from flash.server.routes import meta
+
+    meta._training_providers.cache_clear()
+    monkeypatch.setattr(
+        "flash.providers.core.registry.available_providers", lambda: ("modal", "spot")
+    )
+    state = SimpleNamespace(plane_draining=False, plane_standby=False)
+    monkeypatch.setattr(meta.plane_lease, "held", lambda: True)
+    try:
+        body = asyncio.run(meta.health(SimpleNamespace(app=SimpleNamespace(state=state))))
+    finally:
+        meta._training_providers.cache_clear()
+    assert body["training_providers"] == ["modal", "spot"]
 
 
 def test_offline_lambda_quote_uses_static_prices_and_lambda_classes():

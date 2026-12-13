@@ -161,6 +161,31 @@ def test_reattached_poll_does_not_narrate_a_finished_cold_start(clock):
     assert lines == []
 
 
+def test_a_first_step_heartbeat_ends_the_image_pull_narration(clock):
+    """Regression: "starting: still ... pulling the worker image" kept printing after the worker
+    reached rl_step, because a step-0 heartbeat (first rollout under way) proved no startup stage
+    and the poll had missed the brief setup heartbeats in between."""
+    _save_run()
+    lines: list[str] = []
+    tracker = StartupTracker(
+        run_id=RUN_ID, instance_id="bid", attempt=0, launch_ts=LAUNCH_TS, say=lines.append
+    )
+    tracker.observe_instance("running", running=True, dead=False)
+    assert tracker.stage == "starting_worker"
+
+    tracker.observe_heartbeat(("rl_step", 0, LAUNCH_TS + 300, 0))
+    clock[0] += 10 * 60
+    tracker.tick()
+
+    assert tracker.active, "step 0 is not training yet; the first completed step ends startup"
+    assert tracker.stage == "initializing_training"
+    after = lines[lines.index(next(x for x in lines if "worker stage=rl_step" in x)) :]
+    assert not any("pulling the worker image" in line for line in after), lines
+    assert runner_status.get_status(RUN_ID).to_dict()["startup"]["stage"] == (
+        "initializing_training"
+    )
+
+
 def test_user_cancel_is_reported_as_cancel_not_preemption(clock):
     _save_run(state="cancelled")
     log = io.StringIO()

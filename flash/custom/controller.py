@@ -10,6 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
+from flash._internal.diagnostics import sanitize_diagnostic
 from flash.client import client_from_config
 from flash.client.http import ApiError, ClientError, RequestTimeoutError, ServiceUnreachableError
 from flash.client.specs import spec_payload
@@ -182,6 +183,40 @@ def replacement_session(api, run_id, previous, *, timeout, connect=connect):
     return client
 
 
+def _may_be_session_loss(error):
+    """Whether a failure of ``main(client)`` could be the Spot session going away.
+
+    Only a failed call to the session can be: a transport error or a non-rejection API error. An
+    exception from the script's own code (a KeyError, an assertion, a rejected argument) cannot,
+    so it must not print "session lost" or wait for a replacement attempt that will never come.
+    """
+    if isinstance(error, ApiError):
+        return error.code != "custom_rejected"
+    return isinstance(error, ClientError)
+
+
+def _end_run_after_error(api, run_id, client, error):
+    """End the run after the controller gave up: FAILED with the script's error when it can.
+
+    A script error aborts the session, so the worker fails the run with that error ($0, like
+    every failed run). Only when there is no session to tell -- interrupted before one attached,
+    Ctrl-C, or a worker that predates aborts -- is the run cancelled instead.
+    """
+    abort = getattr(client, "abort", None)
+    if (
+        isinstance(error, Exception)
+        and callable(abort)
+        and abort(sanitize_diagnostic(error, limit=2000)) is True
+    ):
+        print(
+            f"custom algorithm raised; run {run_id} ends as failed with its error",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
+    api.cancel_run(run_id)
+
+
 def _run_entry(entry, client):
     if inspect.iscoroutinefunction(entry):
         asyncio.run(_run_async(entry, client))
@@ -250,6 +285,7 @@ def run_custom(args, spec, authored_train_keys):
             "Ctrl-C cancels the run and preserves completed checkpoints.",
             file=sys.stderr,
         )
+        client = None
         try:
             client = connect(api, run_id, timeout=first_connect_timeout(spec))
             client.config = spec.to_dict()
@@ -261,10 +297,16 @@ def run_custom(args, spec, authored_train_keys):
                     break
                 except Exception as error:
                     remaining = spec.gpu.max_wall_seconds - (time.monotonic() - started)
-                    if not spec.gpu.spot or reconnects >= MAX_SPOT_RECONNECTS or remaining <= 0:
+                    if (
+                        not spec.gpu.spot
+                        or not _may_be_session_loss(error)
+                        or reconnects >= MAX_SPOT_RECONNECTS
+                        or remaining <= 0
+                    ):
                         raise
                     print(
-                        f"custom session lost ({error}); waiting for a replacement Spot attempt",
+                        f"custom session call failed ({error}); checking for a replacement "
+                        "Spot attempt",
                         file=sys.stderr,
                         flush=True,
                     )
@@ -280,9 +322,10 @@ def run_custom(args, spec, authored_train_keys):
                         flush=True,
                     )
                     client = replacement
-        except BaseException:
-            # a local exception is a cancelled run, never a falsely successful worker close.
-            api.cancel_run(run_id)
+        except BaseException as error:
+            # never a falsely successful worker close: a script error fails the run, an interrupt
+            # (or a session nobody can reach) cancels it.
+            _end_run_after_error(api, run_id, client, error)
             raise
         from flash.cli.commands.ops.runs import _follow_run
 

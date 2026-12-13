@@ -5169,6 +5169,43 @@ def test_chat_forwards_trained_stop_sequences(api, monkeypatch):
     assert seen["stop"] == ["</answer>"]
 
 
+def test_chat_on_an_undeployed_checkpoint_says_to_deploy_it(api, monkeypatch):
+    """Chat on a never-deployed checkpoint said it "has not passed a successful deployment smoke",
+    which reads as a broken deployment; the fix is `flash models deploy`, so say that."""
+    from flash.server.routes.serving_revisions import _not_servable_detail
+
+    key = _new_user_token()
+    run_id = api.post(
+        "/v1/runs", json={"spec": SPEC, "dry_run": True}, headers=_bearer(key)
+    ).json()["run_id"]
+    status = runner_status.get_status(run_id)
+    status.state = "done"
+    runner_state._save_status(status)
+    monkeypatch.setattr(serving_deploy, "chat", lambda **_: pytest.fail("must not serve"))
+
+    revision = f"{run_id}/final"
+    resp = api.post(
+        f"/v1/runs/{run_id}/chat",
+        json={"messages": [{"role": "user", "content": "hello"}], "checkpoint_id": revision},
+        headers=_bearer(key),
+    )
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert detail == (
+        f"checkpoint {revision} is not deployed; deploy it first with "
+        f"`flash models deploy {revision} --wait`"
+    )
+
+    undeployed = {"checkpoint_id": revision, "state": "undeployed"}
+    assert "is not deployed" in _not_servable_detail(revision, undeployed)
+    deploying = {"checkpoint_id": revision, "state": "deploying"}
+    assert "is still deploying" in _not_servable_detail(revision, deploying)
+    failed = {"checkpoint_id": revision, "state": "failed"}
+    assert _not_servable_detail(revision, failed) == (
+        f"checkpoint {revision} has not passed a successful deployment smoke"
+    )
+
+
 def test_chat_sends_no_stop_when_run_configured_none(api, monkeypatch):
     """A run that never configured a delimiter must not receive one."""
 

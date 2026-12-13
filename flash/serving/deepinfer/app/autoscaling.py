@@ -55,20 +55,49 @@ def pool_load(container_ids, samples, now):
     return active, complete
 
 
-def next_floor(current, active, complete, state, now, maximum):
-    """Missing telemetry can increase capacity, but can never reduce it."""
-    desired = required_containers(active, maximum)
+def warm_replicas(container_ids, samples, now):
+    """Replicas that became ready within the last scale-down window.
+
+    A cold start takes 15-21 minutes, longer than the client that triggered it waits, so a
+    replica usually becomes ready with no request in flight. Modal measures idleness from the
+    last input the pool received -- the request that started it, now long gone -- so nothing
+    protected the new replica: one was drained 48 s after it became ready, and every retry hit a
+    cold pool again. Holding these replicas on the floor keeps a warm start usable for a retry.
+    """
+    warm = 0
+    for container_id in container_ids:
+        sample = samples.get(container_id)
+        ready_at = sample.get("ready_at") if isinstance(sample, dict) else None
+        if (
+            isinstance(ready_at, (int, float))
+            and not isinstance(ready_at, bool)
+            and math.isfinite(ready_at)
+            and 0 <= now - ready_at < SCALEDOWN_SECONDS
+        ):
+            warm += 1
+    return warm
+
+
+def next_floor(current, active, complete, state, now, maximum, warm=0):
+    """Missing telemetry can increase capacity, but can never reduce it.
+
+    ``warm`` newly ready replicas hold the floor for one scale-down window from readiness; that
+    window also counts as their quiet period, so an unused warm start costs ~10 minutes, not 20.
+    """
+    demand = required_containers(active, maximum)
+    warm = min(warm, maximum)
+    desired = max(demand, warm)
     below_since = state.get("below_since")
     if desired > current:
-        return desired, None
-    if not complete or desired >= current:
+        return desired, (now if complete and demand < desired else None)
+    if not complete or demand >= current:
         return current, None
     if (
         not isinstance(below_since, (int, float))
         or not 0 <= now - below_since <= SCALEDOWN_SECONDS * 2
     ):
         below_since = now
-    if now - below_since >= SCALEDOWN_SECONDS:
+    if now - below_since >= SCALEDOWN_SECONDS and warm < current:
         return desired, None
     return current, below_since
 
@@ -106,7 +135,8 @@ def update_pool_capacity(server, store, *, now=None, deployment_id=""):
     # A controller interruption or floor change breaks the continuous quiet period.
     if not 0 <= now - state.get("at", 0) <= POOL_SAMPLE_MAX_AGE or state.get("floor") != current:
         state = {}
-    floor, below_since = next_floor(current, active, complete, state, now, maximum)
+    warm = warm_replicas(container_ids, samples, now)
+    floor, below_since = next_floor(current, active, complete, state, now, maximum, warm)
     if floor != current:
         server.autoscaler.update(min_containers=floor)
         logger.warning(
@@ -129,18 +159,26 @@ def update_pool_capacity(server, store, *, now=None, deployment_id=""):
 
 
 def report_load(process, store, container_id):
-    """Publish counts off the inference event loop; a failed report expires safely."""
+    """Publish counts off the inference event loop; a failed report expires safely.
+
+    ``ready_at`` is when this replica first answered healthy, so the floor controller can hold a
+    fresh warm start (see ``warm_replicas``).
+    """
+    ready_at = None
     while process.poll() is None:
         try:
             with urlopen(f"http://127.0.0.1:{PORT}/health", timeout=2) as response:
                 health = json.load(response)
             if health["status"] == "ok":
+                now = time.time()
+                ready_at = now if ready_at is None else ready_at
                 store.put(
                     container_id,
                     {
-                        "at": time.time(),
+                        "at": now,
                         "active": health["active_http_requests"],
                         "deployment_id": health.get("deployment_id", ""),
+                        "ready_at": ready_at,
                     },
                 )
         except Exception:

@@ -56,7 +56,7 @@ def namespace_for(key: dict) -> str:
     if not slug:
         raise EnvPublishError(
             "authenticated Freesolo key must include an org slug (used to derive the hub namespace) — "
-            "publish with a key created at https://freesolo.co/sign-in (`flash login`)"
+            "publish with a key from https://gym.freesolo.co, Settings > API Keys (`flash login`)"
         )
     if not _NAMESPACE_RE.fullmatch(slug):
         raise EnvPublishError("authenticated Freesolo key has an invalid org slug")

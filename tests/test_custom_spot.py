@@ -377,3 +377,189 @@ def test_unattached_attempt_bills_only_earlier_attempts(monkeypatch, tmp_path):
     assert session_charge(status, spec) == 0
     status.last_heartbeat["session_seconds_prior"] = wall / 2
     assert session_charge(status, spec) == pytest.approx(5.0)
+
+
+# --- a script error fails the run; it is not a lost session or a cancel -----------------------
+
+
+def _run_failing_script(tmp_path, monkeypatch, body, *, abort=True):
+    """Run `flash train` on a Spot custom config whose main(client) raises; return the mocks."""
+    from flash.cli.commands.ops.train import cmd_train
+    from flash.custom import controller
+
+    (tmp_path / "algorithm.py").write_text(f"def main(client):\n    {body}\n")
+    config = tmp_path / "run.toml"
+    config.write_text(
+        'project = "11111111-1111-4111-8111-111111111111"\n'
+        'model = "Qwen/Qwen3.5-9B"\nalgorithm = "custom"\n'
+        '[environment]\nid = "acme/support/answers"\n[custom]\nfile = "algorithm.py"\n'
+        "[gpu]\nspot = true\n"
+    )
+    api = Mock(timeout=60)
+    api.create_run.return_value = {"run_id": "custom-run"}
+    api.health.return_value = {"capabilities": ["custom_training_v1"]}
+    client = Mock(session_id="s1")
+    client.abort.return_value = abort
+    connects = []
+    monkeypatch.setattr(controller, "client_from_config", lambda: api)
+    monkeypatch.setattr(controller, "connect", lambda *a, **k: connects.append(1) or client)
+    args = SimpleNamespace(
+        config=str(config),
+        cost=False,
+        dry_run=False,
+        background=False,
+        overrides=[],
+        extra_configs=[],
+    )
+    return cmd_train, args, api, client, connects
+
+
+def test_a_script_error_fails_the_run_instead_of_waiting_or_cancelling(
+    tmp_path, monkeypatch, capsys
+):
+    """Regression: a KeyError in main(client) printed "custom session lost ...; waiting for a
+    replacement Spot attempt", then cancelled the run ("cancelled by user request", billed)."""
+    cmd_train, args, api, client, connects = _run_failing_script(
+        tmp_path, monkeypatch, "raise KeyError('reward')"
+    )
+    with pytest.raises(KeyError):
+        cmd_train(args)
+
+    err = capsys.readouterr().err
+    assert "waiting for a replacement" not in err
+    assert "session lost" not in err
+    assert connects == [1], "a script error must not wait for a replacement attempt"
+    client.abort.assert_called_once()
+    assert "KeyError" in client.abort.call_args.args[0]
+    api.cancel_run.assert_not_called()
+    assert "ends as failed" in err
+
+
+def test_a_worker_that_cannot_take_the_abort_still_gets_cancelled(tmp_path, monkeypatch):
+    cmd_train, args, api, _, _ = _run_failing_script(
+        tmp_path, monkeypatch, "raise ValueError('bad batch')", abort=False
+    )
+    with pytest.raises(ValueError, match="bad batch"):
+        cmd_train(args)
+    api.cancel_run.assert_called_once_with("custom-run")
+
+
+def test_ctrl_c_still_cancels_the_run(tmp_path, monkeypatch):
+    cmd_train, args, api, client, _ = _run_failing_script(
+        tmp_path, monkeypatch, "raise KeyboardInterrupt"
+    )
+    with pytest.raises(KeyboardInterrupt):
+        cmd_train(args)
+    client.abort.assert_not_called()
+    api.cancel_run.assert_called_once_with("custom-run")
+
+
+def test_only_a_failed_session_call_can_be_a_lost_spot_session():
+    from flash.client.http import ApiError
+    from flash.custom.controller import _may_be_session_loss
+
+    assert _may_be_session_loss(ClientError("connection reset"))
+    assert _may_be_session_loss(ApiError(502, "bad gateway"))
+    rejected = ApiError(400, "bad", detail={"code": "custom_rejected", "message": "bad"})
+    assert not _may_be_session_loss(rejected)
+    assert not _may_be_session_loss(KeyError("reward"))
+    assert not _may_be_session_loss(RuntimeError("my bug"))
+
+
+def test_an_aborted_session_fails_the_run_with_the_script_error(tmp_path):
+    """The worker ends an aborted session as a plain (non-retried) failure carrying the error."""
+    from flash.custom.session import SessionConflict, TrainingSession
+    from flash.custom.worker import save_unfinished_session, unfinished_session_error
+    from flash.engine.worker.perf.lifecycle import RetriableInfraError
+
+    class Backend:
+        def info(self):
+            return {}
+
+        def validate(self, operation, arguments):
+            if operation != "optim_step":
+                raise ValueError("unknown custom training operation")
+            return arguments
+
+        def execute(self, operation, arguments):
+            return {"metrics": {}}
+
+    session = TrainingSession(Backend())
+    session.attach()
+
+    def envelope(operation, arguments, **changes):
+        return {
+            "session_id": session.id,
+            "sequence": session.sequence + 1,
+            "model_version": session.version,
+            "operation": operation,
+            "arguments": arguments,
+            **changes,
+        }
+
+    session.execute(envelope("optim_step", {}))
+    # the abort gets through even when the controller's view of the weights is stale
+    session.execute(envelope("abort", {"error": "KeyError: 'reward'"}, model_version=0))
+    assert session.aborted == "KeyError: 'reward'"
+    assert session.expired()
+    with pytest.raises(SessionConflict):
+        session.execute(envelope("optim_step", {}))
+    fresh = TrainingSession(Backend())
+    with pytest.raises(ValueError, match="string error"):
+        fresh.execute(
+            {
+                "session_id": fresh.id,
+                "sequence": 1,
+                "model_version": 0,
+                "operation": "abort",
+                "arguments": {"error": 1},
+            }
+        )
+    assert fresh.aborted is None
+
+    saved = save_unfinished_session(session, lambda: "run/step-1")
+    error = unfinished_session_error(session, "ended", saved)
+    assert not isinstance(error, RetriableInfraError)
+    assert str(error) == "custom algorithm raised: KeyError: 'reward'; saved checkpoint run/step-1"
+
+
+def test_training_client_abort_reports_whether_the_worker_took_it():
+    from flash.client.http import ApiError
+    from flash.custom.client import TrainingClient
+
+    class Http:
+        def __init__(self, state, fail=None):
+            self.state, self.fail, self.sent = state, fail, []
+
+        def _request(self, method, path, body=None, **kwargs):
+            if method == "GET":
+                return self.state
+            if self.fail:
+                raise self.fail
+            self.sent.append(body)
+            return self.state
+
+    def client(http):
+        made = TrainingClient.__new__(TrainingClient)
+        made._http, made._lock, made._pending = http, threading.RLock(), {"stale": 1}
+        made.session_id, made._state = "s1", dict(http.state)
+        return made
+
+    live = {"session_id": "s1", "sequence": 4, "model_version": 2, "failed": False}
+    http = Http(live)
+    assert client(http).abort("KeyError: 'reward'") is True
+    assert http.sent == [
+        {
+            "session_id": "s1",
+            "sequence": 5,
+            "model_version": 2,
+            "operation": "abort",
+            "arguments": {"error": "KeyError: 'reward'"},
+        }
+    ]
+    # the worker already failed the session itself: nothing to send, and nothing to cancel
+    assert client(Http({**live, "failed": True})).abort("x") is True
+    # an older worker rejects the operation: the caller falls back to cancelling
+    old = ApiError(400, "unknown", detail={"code": "custom_rejected", "message": "unknown"})
+    assert client(Http(live, fail=old)).abort("x") is False
+    assert client(Http({**live, "session_id": "s2"})).abort("x") is False

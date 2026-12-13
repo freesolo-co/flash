@@ -321,3 +321,56 @@ def test_redacted_args_hides_gym_secret_assignments():
         "B",
         "C=<redacted>",
     ]
+
+
+_FLOOD = """
+import sys
+from flash.cli.parsing import custom, main
+
+def flood(args):
+    for i in range(200_000):
+        print("row", i)
+    return 0
+
+custom.cmd_custom_init.__code__ = flood.__code__
+raise SystemExit(main.main(["custom", "init", "unused.py"]))
+"""
+
+
+def test_a_reader_closing_the_pipe_exits_quietly():
+    """`flash runs list | head`: the reader leaving early is not an error worth a traceback."""
+    env = os.environ.copy()
+    env.pop("FREESOLO_API_KEY", None)
+    child = subprocess.Popen(
+        [sys.executable, "-c", _FLOOD],
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert child.stdout is not None
+    assert child.stderr is not None
+    assert child.stdout.readline() == "row 0\n"
+    child.stdout.close()  # what `head -1` does once it has its line
+    stderr = child.stderr.read()
+    assert child.wait(timeout=30) == 141
+    assert "Traceback" not in stderr
+    assert "BrokenPipeError" not in stderr
+
+
+def test_api_key_links_point_at_the_live_app():
+    """`flash login` sent users to https://freesolo.co/sign-in, which is a 404; the app (and its
+    Settings > API Keys page) moved to gym.freesolo.co."""
+    import pathlib
+
+    stale = ("freesolo.co/sign-in", "platform.freesolo.co")
+    offenders = [
+        f"{path}: {needle}"
+        for path in pathlib.Path(ROOT, "flash").rglob("*.py")
+        for needle in stale
+        if needle in path.read_text(encoding="utf-8").replace("gym.freesolo.co/sign-in", "")
+    ]
+    assert offenders == []
+    result = _run(["login", "--help"])
+    assert "https://gym.freesolo.co under Settings > API Keys" in " ".join(result.stdout.split())

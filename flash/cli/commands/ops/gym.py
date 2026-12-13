@@ -79,17 +79,23 @@ def _read_prompt(args) -> str:
     return prompt
 
 
-def _environment_variables(pairs: list[str] | None) -> dict[str, str]:
-    """`--env-var KEY=VALUE`, or a bare `KEY` read from this shell so secrets stay off argv."""
+def _environment_variables(pairs: list[str] | None, label: str = "--env-var") -> dict[str, str]:
+    """`KEY=VALUE`, or a bare `KEY` read from this shell so secrets stay off argv.
+
+    `label` names the argument in errors: `--env-var` for `gym start`, "secret" for the
+    positional `KEY[=VALUE]` of `gym secrets set`, so the message names what was typed."""
     variables: dict[str, str] = {}
     for pair in pairs or []:
         key, sep, value = pair.partition("=")
         key = key.strip()
         if not key:
-            raise ClientError(f"--env-var needs KEY=VALUE or KEY, got {pair!r}")
+            raise ClientError(f"{label} needs KEY=VALUE or KEY, got {pair!r}")
         if not sep:
             if key not in os.environ:
-                raise ClientError(f"--env-var {key}: no {key} in this shell's environment")
+                raise ClientError(
+                    f"{label} {key}: no {key} in this shell's environment "
+                    f"(export it first, or pass {key}=VALUE)"
+                )
             value = os.environ[key]
         variables[key] = value
     return variables
@@ -373,7 +379,7 @@ def cmd_gym_logs(args) -> int:
 
 def cmd_gym_secrets_set(args) -> int:
     """Store secrets on a project; every later gym run there gets them as env variables."""
-    secrets = _environment_variables(args.pairs)
+    secrets = _environment_variables(args.pairs, label="secret")
     saved = set_project_secrets(project_id_arg(args.project), secrets, gym_api_key())
     if render.styled():
         print(render.ok(f"saved on the project: {', '.join(saved)}"))

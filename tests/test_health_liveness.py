@@ -41,7 +41,10 @@ def test_health_returns_ok():
     with TestClient(app) as client:
         resp = client.get("/v1/health")
     assert resp.status_code == 200
-    assert resp.json() == {
+    body = resp.json()
+    # which providers have credentials depends on the environment; the shape does not.
+    assert isinstance(body.pop("training_providers"), list)
+    assert body == {
         "ok": True,
         "service": "flash",
         "version": __version__,

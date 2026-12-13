@@ -215,3 +215,54 @@ def cmd_gym_deploy(args) -> int:
     if not args.dry_run and render.styled() and not getattr(args, "json", False):
         print(render.arrow("serving is billed per token; call it with the model id above"))
     return 0
+
+
+def _gym_job_for_run(run_id: str) -> str | None:
+    """The org's gym run that delivered a checkpoint of Flash run ``run_id``; best effort."""
+    from flash.cli.commands.ops.gym import delivered_checkpoint
+    from flash.client.gym import list_gym_runs
+
+    try:
+        jobs = list_gym_runs(gym_api_key(), limit=100)
+    except Exception:
+        return None  # a self-hosted plane, no login, or the backend is down: just explain
+    for job in jobs:
+        checkpoint = delivered_checkpoint(job) or ""
+        if checkpoint.split("/", 1)[0] == run_id and isinstance(job.get("jobId"), str):
+            return job["jobId"]
+    return None
+
+
+def explain_unknown_run(error: ClientError, target: str, command: str) -> ClientError:
+    """Turn Flash's "unknown run_id" for a gym run's checkpoint into what to do instead.
+
+    A gym (Agent Training) run trains on Freesolo's account on the org's behalf, so the user's
+    key cannot address that Flash run: `models chat`/`undeploy` answer "unknown run_id" even
+    though the checkpoint is theirs. `gym deploy` goes through the Freesolo backend instead, and
+    the deployed checkpoint is called on the OpenAI-compatible endpoint by its id. Any other
+    error is returned unchanged.
+    """
+    if not (isinstance(error, ApiError) and error.status == 404 and "unknown run_id" in str(error)):
+        return error
+    run_id = target.split("/", 1)[0]
+    job_id = _gym_job_for_run(run_id)
+    origin = (
+        f"{target} was delivered by gym run {job_id}, which trains"
+        if job_id
+        else f"If {target} came from a gym (Agent Training) run, it was trained"
+    )
+    job = job_id or "JOB_ID"
+    if command == "undeploy":
+        action = (
+            f"its deployment is managed through Freesolo (`{CLI_NAME} gym deploy {job}`), "
+            f"so `{CLI_NAME} models undeploy` cannot reach it"
+        )
+    else:
+        action = (
+            f"deploy it with `{CLI_NAME} gym deploy {job} --wait`, then call the "
+            f'OpenAI-compatible base URL it prints with model "{target}"'
+        )
+    return ClientError(
+        f"{error}. {origin} on Freesolo's account on your org's behalf, so your key cannot "
+        f"address that Flash run directly: {action}"
+    )

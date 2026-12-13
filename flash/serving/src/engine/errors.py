@@ -47,7 +47,9 @@ def engine_error_http(router: AdapterRouter, model_id: str, exc: Exception) -> H
     router.py's docstring, which is what lets the routing layer be unit-tested against a fake pool.
     """
     if isinstance(exc, (DeepInferError, WorkerError)):
-        return HTTPException(exc.status_code, str(exc))
+        retry_after = getattr(exc, "retry_after", None)
+        headers = {"Retry-After": str(retry_after)} if retry_after else None
+        return HTTPException(exc.status_code, str(exc), headers=headers)
     if isinstance(exc, ValueError):
         return value_error_http(router, model_id, exc)
     from modal.exception import Error as ModalError

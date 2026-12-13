@@ -9,12 +9,30 @@ from typing import Any
 from flash.content.image_descriptors import MAX_IMAGES_PER_CONVERSATION
 
 ALGORITHMS = ("sft", "grpo")
+# Every `algorithm =` a run config accepts: the built-in recipes plus a `[custom]` script. Built-in
+# recipes alone (ALGORITHMS) is what model rows and `env eval` offer; the config accepts this set.
+ACCEPTED_ALGORITHMS = (*ALGORITHMS, "custom")
 
 # algorithms whose training step samples on-policy student completions, unlike fixed-dataset sft.
 # import ``samples_on_policy`` instead of hand-rolling algorithm tuples at each call site.
 _ON_POLICY_ALGORITHMS = frozenset({"grpo"})
 _IMAGE_TRAINING_MODELS = frozenset(
     {
+        "Qwen/Qwen3.5-9B",
+        "Qwen/Qwen3.5-9B-Base",
+        "Qwen/Qwen3.8-27B",
+        "Qwen/Qwen3.6-35B-A3B",
+    }
+)
+# Checkpoints whose architecture carries a vision tower (Qwen3_5[Moe]ForConditionalGeneration), so
+# the vllm rollout engine loads and profiles it whether or not the run trains on images. This is an
+# architecture fact, deliberately separate from the image-training product gate above: the 0.8B and
+# 4B are text-only for training but still pay the vision engine's runtime memory.
+_VISION_TOWER_MODELS = frozenset(
+    {
+        "Qwen/Qwen3.5-0.8B",
+        "Qwen/Qwen3.5-0.8B-Base",
+        "Qwen/Qwen3.5-4B",
         "Qwen/Qwen3.5-9B",
         "Qwen/Qwen3.5-9B-Base",
         "Qwen/Qwen3.8-27B",
@@ -42,6 +60,12 @@ def supports_image_training(model: str | ModelInfo | None) -> bool:
     """Return whether a curated model supports image-bearing SFT and GRPO."""
     model_id = model.id if isinstance(model, ModelInfo) else model
     return bool(model_id and model_id in _IMAGE_TRAINING_MODELS)
+
+
+def loads_vision_tower(model: str | ModelInfo | None) -> bool:
+    """Return whether a curated model's vllm engine loads a vision tower (any training mode)."""
+    model_id = model.id if isinstance(model, ModelInfo) else model
+    return bool(model_id and model_id in _VISION_TOWER_MODELS)
 
 
 def samples_on_policy(algorithm: str) -> bool:
@@ -78,8 +102,8 @@ def normalize_algorithm(value: str) -> str:
         # escapes the callers' ValueError/ConfigError guards -> uncaught 500. Raise ValueError instead.
         raise ValueError(f"algorithm must be a string, got {type(value).__name__}")
     value = value.lower()
-    if value not in (*ALGORITHMS, "custom"):
-        raise ValueError(f"unsupported algorithm: {value}; known: {', '.join(ALGORITHMS)}")
+    if value not in ACCEPTED_ALGORITHMS:
+        raise ValueError(f"unsupported algorithm: {value}; known: {', '.join(ACCEPTED_ALGORITHMS)}")
     return value
 
 

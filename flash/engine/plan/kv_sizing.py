@@ -23,13 +23,16 @@ _KV_FRAGMENTATION_MARGIN = 1.25
 # once the kv pool is carved out, so a budget that prices under it is not a smaller engine but a
 # broken one. the parameter-based estimate and multi-rank shard path both bottom out here.
 _MIN_ENGINE_UTIL = 0.10
-# vision-language rollout engines (catalog image-training models, e.g. Qwen3.5) need runtime memory
-# beyond their bf16 weights before any kv page: vllm profiles the vision encoder on a maximum-size
-# dummy image, reserves the encoder cache, and captures cuda graphs. measured lower bound: on an
-# 80 GB H100, Qwen3.5-9B-Base GRPO at gpu_memory_utilization=0.3939 (31.5 GB budget, 19.3 GB weights)
-# died with "No available memory for the cache blocks", so that non-kv runtime is >= 12.2 GB. 14 GB
-# holds it with margin; it is charged to the engine before the kv pool in both the planner and the
-# worker, so they size the same engine.
+# vision-language rollout engines (every catalog checkpoint with a vision tower, e.g. all Qwen3.5
+# sizes) need runtime memory beyond their bf16 weights before any kv page: vllm profiles the vision
+# encoder on a maximum-size dummy image, reserves the encoder cache, and captures cuda graphs. the
+# cost is ABSOLUTE -- it does not shrink with the model -- and is paid even when the run is text-only.
+# measured lower bounds: on an 80 GB H100, Qwen3.5-9B-Base GRPO at gpu_memory_utilization=0.3939
+# (31.5 GB budget, 19.3 GB weights) died with "No available memory for the cache blocks", so that
+# non-kv runtime is >= 12.2 GB; Qwen3.5-0.8B-Base GRPO (flash-1797060501-322be5a4) died the same way
+# on RTX Pro 6000 and H200 with a 13.7 GB budget holding 1.8 GB of weights and adapter (>= 11.9 GB).
+# 14 GB holds both with margin; it is charged to the engine before the kv pool in both the planner
+# and the worker, so they size the same engine.
 _VLM_ENGINE_RESERVE_GB = 14.0
 # ceiling for a single-gpu sleep-mode vision engine whose reserve does not fit under the 0.45 cap.
 # the trainer's resident bf16 copy (same size as the engine's weights) plus 10 GB of trainer headroom
@@ -39,10 +42,14 @@ _TRAINER_HEADROOM_GB = 10.0
 
 
 def vision_engine_reserve_gb(model_id: str) -> float:
-    """Non-kv runtime reserve for a vision-language rollout engine; 0 for text-only models."""
-    from flash.core.catalog import supports_image_training
+    """Non-kv runtime reserve for a rollout engine that loads a vision tower; 0 for text-only ones.
 
-    return _VLM_ENGINE_RESERVE_GB if supports_image_training(model_id) else 0.0
+    keyed on the architecture, not on image-training support: a text-only run of a vision-language
+    checkpoint still loads and profiles the encoder, so it needs the same reserve.
+    """
+    from flash.core.catalog import loads_vision_tower
+
+    return _VLM_ENGINE_RESERVE_GB if loads_vision_tower(model_id) else 0.0
 
 
 def _round_up(value: int, multiple: int) -> int:

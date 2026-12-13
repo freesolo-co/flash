@@ -10,6 +10,7 @@ from flash.core.checkpoint_policy import is_spot_spec
 from flash.custom.backend import load_backend
 from flash.custom.billing import PRIOR_SESSION_SECONDS_ENV
 from flash.custom.checkpoints import RunCheckpoints
+from flash.custom.optimizers import DEFAULT_OPTIMIZER
 from flash.custom.server import serve_session
 from flash.custom.session import TrainingSession
 from flash.engine.worker.io import artifacts as hf
@@ -125,7 +126,7 @@ def unfinished_session_error(session, reason, saved):
     """The worker error for a session that ended without the controller closing it.
 
     A controller that attached and then stopped reaching the session for idle_seconds is
-    infrastructure, not the algorithm: a controller whose algorithm fails cancels its run, so
+    infrastructure, not the algorithm: a controller whose algorithm fails aborts its session, so
     silence means its process, its network path or the control plane it attaches through was
     lost (a control-plane restart silences every controller at once). Flag it retriable so a Spot
     run resumes from its newest checkpoint and the controller reattaches to the replacement
@@ -135,6 +136,11 @@ def unfinished_session_error(session, reason, saved):
     from flash.engine.worker.perf.lifecycle import RetriableInfraError
 
     kept = f"; saved checkpoint {saved}" if saved else ""
+    aborted = getattr(session, "aborted", None)
+    if aborted:
+        # the user's script raised and its controller ended the session: a failed run carrying the
+        # script's error. Never retried (the same script would raise again) and never a cancel.
+        return RuntimeError(f"custom algorithm raised: {aborted}{kept}")
     if reason == "wall":
         return RuntimeError(
             f"custom session reached its wall-clock cap{kept}; resume from the last durable checkpoint"
@@ -243,6 +249,7 @@ def run(*, context):
             max_tokens=spec.train.max_context_tokens,
             gpu_count=spec.gpu.count,
             init_adapter=init_adapter,
+            optimizer=spec.custom.get("optimizer", DEFAULT_OPTIMIZER),
         )
     backend.checkpoints = checkpoints
     session = TrainingSession(

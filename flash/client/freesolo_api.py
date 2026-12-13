@@ -51,7 +51,8 @@ def verify_freesolo_key(api_key: str, base_url: str | None = None) -> None:
                 f"{displayable_url(base)} rejected this API key: check that this is the right "
                 "service for the key (a stale --freesolo-url or FREESOLO_BASE_URL rejects a "
                 "perfectly valid key), then create or copy a valid key at "
-                f"https://freesolo.co/sign-in and pass it with `{CLI_NAME} login --api-key` "
+                "https://gym.freesolo.co under Settings > API Keys and pass it with "
+                f"`{CLI_NAME} login --api-key` "
                 "(or FREESOLO_API_KEY)"
             ) from exc
         raise _api_error(exc) from exc

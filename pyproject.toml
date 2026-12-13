@@ -1,6 +1,6 @@
 [project]
 name = "freesolo-flash"
-version = "1.5.48"
+version = "1.5.55"
 description ="Flash — managed LoRA post-training (SFT/GRPO) for Freesolo environments, driven by the `flash` CLI"
 # The training and serving stack is validated on Python 3.11 and 3.12.
 requires-python = ">=3.11,<3.13"
@@ -25,6 +25,11 @@ dependencies = []
 [project.optional-dependencies]
 # local custom-loss autograd; provider and artifact dependencies stay on the server.
 custom = ["torch==2.10.0"]
+# `flash env test`/`env eval` load the user's environment.py, which imports the `freesolo` SDK, in
+# the CLI's own interpreter: `pipx/uv tool install 'freesolo-flash[env]'` gets a working env test.
+# Not a base dependency although there is no cycle (`freesolo` needs only httpx, openai and
+# typing-extensions): the base install stays zero-dependency, and `serve-runtime` relies on that.
+env = ["freesolo>=0.4.2"]
 # heavy deps for running the fine-tuning worker locally (the deployed gpu worker installs its exact
 # stack in Dockerfile.worker, with the fallback verl venv mirrored in capabilities.py).
 gpu = [
@@ -63,10 +68,10 @@ server = [
     "fastapi>=0.136,<1",
     # fastapi 0.165 calls opentelemetry._logs.get_logger with the pre-1.46 signature from its
     # built-in telemetry, so opentelemetry-api 1.46.0 makes every request (health included) 500.
-    "opentelemetry-api>=1.44,<1.46",
+    "opentelemetry-api>=1.44,<1.47",
     "uvicorn>=0.52,<1",
     # customer-owned modal lifecycle mutations execute in the control plane.
-    "modal==1.6.4",
+    "modal==1.7.0",
     "httpx>=0.27",
     # Shared Hub error classification also recognizes requests transport errors.
     "requests>=2.32,<3",
@@ -108,12 +113,12 @@ serving = [
     "fastapi>=0.136,<1",
     # fastapi 0.165 calls opentelemetry._logs.get_logger with the pre-1.46 signature from its
     # built-in telemetry, so opentelemetry-api 1.46.0 makes every request (health included) 500.
-    "opentelemetry-api>=1.44,<1.46",
+    "opentelemetry-api>=1.44,<1.47",
     # the same exact pin as `server`, deliberately. both extras drive the same modal lifecycle, and
     # this one is what the serving image installs ALONE -- so a range here lets the container
     # resolve a different modal than the control plane was validated against, on a rebuild that
     # changed nothing else. one policy per package.
-    "modal==1.6.4",
+    "modal==1.7.0",
     "orjson>=3.10.0",
     # `src/multimodal.py` decodes and normalizes inbound images at module scope. the `gpu` extra
     # gets Pillow transitively via vllm, but this extra deliberately excludes vllm, so it has to
@@ -149,7 +154,7 @@ serve-runtime = [
 # CI compatibility: some workflows use `uv sync --extra dev` rather than `--group dev`.
 dev = [
     "cryptography>=46",
-    "modal==1.6.4",
+    "modal==1.7.0",
     "orjson>=3.10",
     "pydantic-settings>=2.7",
     "cloudpickle>=3.0",
@@ -166,7 +171,7 @@ dev = [
     "fastapi>=0.136,<1",
     # fastapi 0.165 calls opentelemetry._logs.get_logger with the pre-1.46 signature from its
     # built-in telemetry, so opentelemetry-api 1.46.0 makes every request (health included) 500.
-    "opentelemetry-api>=1.44,<1.46",
+    "opentelemetry-api>=1.44,<1.47",
     "uvicorn>=0.52,<1",
     "httpx>=0.27",
     # Shared Hub error classification also recognizes requests transport errors.
@@ -219,7 +224,7 @@ artifacts = ["flash/py.typed"]
 # auto-published by .github/workflows/publish-dev.yml: a push to `dev` whose version isn't yet on
 # PyPI publishes it; pushes that don't change it find it already published and no-op. So cutting a
 # dev-channel release = bump this (and [project].version) and merge to `dev`.
-version = "1.5.48"
+version = "1.5.55"
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

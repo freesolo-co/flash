@@ -16,7 +16,8 @@ LAMBDA_SCALE_POLL_SECONDS = 60
 LAMBDA_STARTUP_TIMEOUT_SECONDS = CAPACITY_WAIT_SECONDS + STARTUP_TIMEOUT_SECONDS
 
 # LoRA Functions can wait for cold startup. DeepInfer Servers reject requests
-# until ready, so their 55-minute request budget does not include model startup.
+# until ready (callers get a "DeepSeek is starting" 503 with Retry-After), so their
+# 55-minute request budget does not include model startup.
 ROUTER_TIMEOUT_SECONDS = max(
     LAMBDA_STARTUP_TIMEOUT_SECONDS + REQUEST_TIMEOUT_SECONDS,
     DEEPINFER_REQUEST_SECONDS,
