@@ -96,7 +96,10 @@ def run(algorithm, argv=None):
     if algorithm == "grpo":
         from flash.engine.worker.train.rl.child.metrics import stream_metrics
 
-        with stream_metrics(os.environ["VERL_FILE_LOGGER_PATH"]):
+        with stream_metrics(
+            os.environ["VERL_FILE_LOGGER_PATH"],
+            max_response_length=config.data.get("max_response_length"),
+        ):
             return run_rl(config)
     return run_rl(config)
 
