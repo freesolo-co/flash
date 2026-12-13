@@ -25,13 +25,24 @@ _METRIC_KEYS = (
 )
 
 
-def _metric_line(record: dict) -> str:
+def _metric_line(record: dict, max_response_length: int | None = None) -> str:
     step, data = record["step"], record["data"]
     if isinstance(step, bool) or not isinstance(step, int) or not isinstance(data, dict):
         raise ValueError("invalid GRPO metric journal record")
     if data.get("actor/entropy") is None and data.get("actor/entropy_loss") is not None:
         # bypass mode measures entropy during the update rather than an old-log-prob pass.
         data = {**data, "actor/entropy": data["actor/entropy_loss"]}
+    longest = data.get("response_length/max")
+    if (
+        max_response_length
+        and isinstance(longest, (int, float))
+        and not isinstance(longest, bool)
+        and longest < max_response_length
+    ):
+        # verl counts a response as clipped when its length equals the padded batch width, and
+        # the rollout pads to the batch's longest response: a batch whose responses all share one
+        # length read 100% truncated. Nothing reached the limit, so nothing was truncated.
+        data = {**data, "response_length/clip_ratio": 0.0}
     fields = [f"step:{step}"]
     fields.extend(
         f"{key}:{value!r}"
@@ -42,7 +53,9 @@ def _metric_line(record: dict) -> str:
     return " - ".join(fields)
 
 
-def _forward_metrics(handle, stopped: threading.Event, emit) -> None:
+def _forward_metrics(
+    handle, stopped: threading.Event, emit, max_response_length: int | None = None
+) -> None:
     pending = b""
     while True:
         # Observe completion before reading. A writer can append and stop between
@@ -53,7 +66,7 @@ def _forward_metrics(handle, stopped: threading.Event, emit) -> None:
             pending += chunk
             while b"\n" in pending:
                 line, pending = pending.split(b"\n", 1)
-                emit(_metric_line(json.loads(line)))
+                emit(_metric_line(json.loads(line), max_response_length))
         elif draining:
             if pending:
                 raise ValueError("truncated GRPO metric journal record")
@@ -63,7 +76,7 @@ def _forward_metrics(handle, stopped: threading.Event, emit) -> None:
 
 
 @contextmanager
-def stream_metrics(path: str, *, emit=None):
+def stream_metrics(path: str, *, emit=None, max_response_length: int | None = None):
     """Stream during training and drain every committed record before the driver exits.
 
     Ray's asynchronous actor-log forwarding may discard its final backlog when the driver
@@ -91,7 +104,7 @@ def stream_metrics(path: str, *, emit=None):
     def forward():
         try:
             with journal.open("rb") as handle:
-                _forward_metrics(handle, stopped, emit)
+                _forward_metrics(handle, stopped, emit, max_response_length)
         except BaseException as exc:
             errors.append(exc)
 
