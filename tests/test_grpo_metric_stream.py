@@ -227,3 +227,49 @@ def test_shutdown_between_empty_read_and_stop_check_still_drains(payload):
         else:
             with pytest.raises(ValueError, match=r"Expecting value|truncated GRPO metric journal"):
                 _forward_metrics(handle, stopped, received.append)
+
+
+def test_same_length_batch_is_not_reported_as_truncated():
+    """verl compares each response with the padded batch width, so a batch of equal-length
+    responses read clip_ratio 1.0 (seen live: gspo step 1, every response 9 of 256 tokens)."""
+    from flash.engine.worker.train.rl.child.metrics import _metric_line
+
+    record = {
+        "step": 1,
+        "data": {
+            "response_length/mean": 9.0,
+            "response_length/max": 9,
+            "response_length/clip_ratio": 1.0,
+        },
+    }
+    assert "response_length/clip_ratio:0.0" in _metric_line(record, 256)
+    # without a known limit the journal value passes through unchanged
+    assert "response_length/clip_ratio:1.0" in _metric_line(record)
+
+
+def test_batch_reaching_the_limit_keeps_verls_truncation_rate():
+    from flash.engine.worker.train.rl.child.metrics import _metric_line
+
+    record = {
+        "step": 2,
+        "data": {"response_length/max": 256, "response_length/clip_ratio": 0.25},
+    }
+    assert "response_length/clip_ratio:0.25" in _metric_line(record, 256)
+
+
+def test_stream_applies_the_configured_response_limit(tmp_path):
+    import json as _json
+
+    journal = tmp_path / "metrics.jsonl"
+    lines = []
+    with stream_metrics(str(journal), emit=lines.append, max_response_length=256):
+        journal.write_text(
+            _json.dumps(
+                {
+                    "step": 1,
+                    "data": {"response_length/max": 9, "response_length/clip_ratio": 1.0},
+                }
+            )
+            + "\n"
+        )
+    assert lines == ["step:1 - response_length/clip_ratio:0.0"]
