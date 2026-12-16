@@ -81,11 +81,13 @@ _VERL_STEP_GATE_RE = re.compile(_VERL_STEP_LEFT_EDGE + r"step:(\d+)(?:\s|$)")
 # line carrying no metrics at all cannot open a row.
 _VERL_STEP_RE = re.compile(_VERL_STEP_LEFT_EDGE + r"step:(\d+) - ")
 
-# verl metric key -> flash `metrics_last` field. verl has no counterpart for trl's
-# frac_reward_zero_std (an advantage-collapse fraction trl computes per group), so that column is
-# simply absent for verl runs rather than faked; the renderer skips fields it does not find.
+# verl metric key -> flash `metrics_last` field. frac_reward_zero_std (trl's advantage-collapse
+# fraction) comes from the GRPO trainer's own count of groups whose advantages are all zero
+# (rl/child/inert_groups.py); for single-turn rewards that is exactly the zero-reward-std fraction.
+# a key a run does not report is simply absent; the renderer skips fields it does not find.
 _VERL_METRIC_FIELDS = (
     ("critic/rewards/mean", "reward"),
+    ("flash/zero_adv_frac", "frac_reward_zero_std"),
     ("actor/grad_norm", "grad_norm"),
     ("actor/kl_loss", "kl"),
     ("actor/entropy", "entropy"),
