@@ -120,8 +120,11 @@ class _LoraEngineImpl(TextPromptTokenizer):
         # vLLM's own loggers stay off (DISABLE_LOG_STATS); this one only keeps the latest
         # scheduler stats for /health (KV-cache use, queue, prefix cache, preemptions).
         self.engine_stats = EngineStats()
-        self.engine = AsyncLLMEngine.from_engine_args(
-            AsyncEngineArgs(**kwargs), stat_loggers=[self.engine_stats.factory]
+        from flash.serving.src.engine.weight_loading import start_engine
+
+        # a configured fast weight loader that fails retries once with vLLM's default loader.
+        self.engine, kwargs = start_engine(
+            AsyncEngineArgs, AsyncLLMEngine, kwargs, stat_loggers=[self.engine_stats.factory]
         )
         from flash.serving.src.engine.warmup import warmup, warmup_images
 

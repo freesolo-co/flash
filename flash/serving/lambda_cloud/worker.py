@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from flash.serving.app.timeouts import REQUEST_TIMEOUT_SECONDS
 from flash.serving.src.engine.lora_engine import _LoraEngineImpl
 from flash.serving.src.engine.model_config import engine_overrides_for
+from flash.serving.src.engine.weight_loading import with_platform_load_format
 
 from .config import PORT, WORKER_KEEPALIVE_SECONDS, validate_gpu
 from .leases import GenerationLeases
@@ -29,7 +30,9 @@ class LambdaWorker(_LoraEngineImpl):
             torch.cuda.get_device_properties(0).total_memory,
             torch.cuda.device_count(),
         )
-        self.engine_overrides = engine_profile(self.base_model, self.pinned_gpu)
+        self.engine_overrides = with_platform_load_format(
+            engine_profile(self.base_model, self.pinned_gpu), "lambda"
+        )
         await super()._load()
 
     def _self_heal_if_dead(self, reason):
