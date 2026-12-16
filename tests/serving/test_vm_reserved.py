@@ -8,8 +8,8 @@ from typing import ClassVar
 import pytest
 
 from flash.serving.lambda_cloud.api import LambdaAPIError
+from flash.serving.vm import affinity, reserved
 from flash.serving.vm import host as host_module
-from flash.serving.vm import reserved
 from flash.serving.vm.lambda_pool import LambdaPool, Replica
 
 REV = "b" * 40
@@ -302,7 +302,7 @@ def test_checkpoint_stays_on_its_first_slot_until_the_floor_then_spills():
     router = reserved.Router()
     replicas = [slot_replica(s) for s in reserved.SLOTS]
     first = reserved.affinity_order("org/ckpt", reserved.SLOTS)[0]
-    for _ in range(reserved.LOAD_FLOOR):
+    for _ in range(affinity.LOAD_FLOOR):
         chosen = router.pick(replicas, 64, key="org/ckpt")
         assert chosen.reserved_slot == first
         chosen.in_flight += 1
