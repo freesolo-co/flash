@@ -11,6 +11,7 @@ import contextlib
 import http.client
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -32,6 +33,31 @@ from flash.engine.worker.train.core.child.glue import (
 # immediately truncate a turn that was never really sampled. carried over from the retired trl
 # driver's token budget, which reserved the same slack for the same reason.
 _NEXT_TURN_SLACK = 8
+
+_REWARD_EXECUTOR = None
+_REWARD_EXECUTOR_LOCK = threading.Lock()
+
+
+def reward_executor():
+    """A dedicated pool for reward-bridge calls, or None for the loop's default executor.
+
+    Set only when the parent's relative judge holds each reward call until the rollout's whole
+    group is scored: those calls must not queue behind their own waiting siblings in the loop's
+    default executor (min(32, cpus + 4) threads, shared with everything else), or a group whose
+    last members never get a thread deadlocks. Threads start lazily, so idle capacity is free.
+    """
+    global _REWARD_EXECUTOR
+    threads = int(os.environ.get("FLASH_VERL_REWARD_THREADS") or 0)
+    if threads <= 0:
+        return None
+    with _REWARD_EXECUTOR_LOCK:
+        if _REWARD_EXECUTOR is None:
+            from concurrent.futures import ThreadPoolExecutor
+
+            _REWARD_EXECUTOR = ThreadPoolExecutor(
+                max_workers=threads, thread_name_prefix="flash-reward"
+            )
+        return _REWARD_EXECUTOR
 
 
 def post_json(url: str, path: str, payload: dict, *, error_style: str = "multi-turn") -> dict:
@@ -303,6 +329,7 @@ async def _score_episode(self, bridge_post, bridge_url, session_id, episode, ide
                 **context_fields,
             },
         ),
+        executor=reward_executor(),
     )
     return float(score_payload["score"]), _episode_turn_rewards(score_payload, episode.turn_spans)
 

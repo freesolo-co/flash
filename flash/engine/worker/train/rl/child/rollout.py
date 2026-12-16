@@ -1,6 +1,8 @@
 """Flash agent policies dispatched by upstream's unmodified TransferQueue workers."""
 
 import asyncio
+import contextvars
+import functools
 import os
 
 from verl.experimental.agent_loop.agent_loop import AgentLoopBase, AgentLoopOutput, register
@@ -15,6 +17,7 @@ from flash.engine.worker.train.rl.child.identity import _identity_from_trajector
 from flash.engine.worker.train.rl.child.multiturn import (
     build_flash_grpo_multi_turn_agent_loop,
     post_json,
+    reward_executor,
 )
 from flash.engine.worker.train.rl.child.reward import compute_score
 
@@ -84,12 +87,18 @@ class FlashGrpoPolicy:
             output = await super().run(params, **kwargs)
             if output.reward_score is None:
                 extra["flash_rollout_context"] = self.observations.reward_context()
-                output.reward_score = await asyncio.to_thread(
-                    compute_score,
-                    kwargs.get("data_source"),
-                    self.tokenizer.decode(output.response_ids, skip_special_tokens=True),
-                    (kwargs.get("reward_model") or {}).get("ground_truth"),
-                    extra,
+                # asyncio.to_thread semantics (context copied into the thread), on the dedicated
+                # reward pool when the relative judge holds reward calls for a whole group.
+                output.reward_score = await asyncio.get_running_loop().run_in_executor(
+                    reward_executor(),
+                    functools.partial(
+                        contextvars.copy_context().run,
+                        compute_score,
+                        kwargs.get("data_source"),
+                        self.tokenizer.decode(output.response_ids, skip_special_tokens=True),
+                        (kwargs.get("reward_model") or {}).get("ground_truth"),
+                        extra,
+                    ),
                 )
             if (
                 runtime.mask_truncated_completions
