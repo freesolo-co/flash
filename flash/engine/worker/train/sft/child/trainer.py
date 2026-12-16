@@ -9,7 +9,7 @@ from verl.trainer.sft_trainer import SFTTrainer
 from verl.utils.checkpoint import CheckpointHandler
 from verl.utils.dataset.dataset_utils import SFTTensorCollator
 
-from flash.engine.worker.train.core.child import checkpoint_schedule
+from flash.engine.worker.train.core.child import checkpoint_schedule, preemption
 from flash.engine.worker.train.core.child.options import RuntimeOptions
 from flash.engine.worker.train.core.lifecycle.timing import checkpoint_phase
 from flash.engine.worker.train.sft.child.dataset import FlashTokenizedSFTDataset
@@ -19,6 +19,7 @@ from flash.engine.worker.train.sft.child.loop import fit_sft
 class FlashCheckpointHandler(CheckpointHandler):
     def __init__(self, *, runtime, **kwargs):
         self.runtime = runtime
+        self.last_saved_step = None
         super().__init__(**kwargs)
 
     def save_checkpoint(self, step):
@@ -35,10 +36,41 @@ class FlashCheckpointHandler(CheckpointHandler):
                 self._wait_for_publication(step)
             with checkpoint_phase(step, "capture"):
                 result = super().save_checkpoint(step)
+            self.last_saved_step = step
             if adaptive:
                 checkpoint_schedule.saved(self)
             return result
         return None
+
+    def emergency_checkpoint(self, step) -> bool:
+        """Collective: save ``step`` for a preemption notice; return whether it is on disk.
+
+        Rank 0 decides for every rank, so all ranks enter (or skip) the same collective save.
+        The save is skipped, keeping the last durable checkpoint as the resume point, when it
+        would no longer start inside the notice's window, or when an earlier required step is
+        still unpublished: verl keeps one local checkpoint, so saving now would rotate that
+        required step away, and resume refuses to continue past an unpublished required save.
+        """
+        already = self.last_saved_step == step
+        decision = already or (
+            preemption.save_allowed(preemption.notice_path()) and self._required_published(step)
+        )
+        if not preemption.broadcast_decision(decision):
+            print(f"[ckpt] preemption notice: no emergency save at step {step}", flush=True)
+            return False
+        if not already:
+            with checkpoint_phase(step, "emergency_capture"):
+                super().save_checkpoint(step)
+            self.last_saved_step = step
+        print(f"[ckpt] preemption notice: emergency checkpoint at step {step}", flush=True)
+        return True
+
+    def _required_published(self, step) -> bool:
+        return all(
+            os.path.isfile(os.path.join(self.runtime.checkpoint_published_dir, f"step-{previous}"))
+            for previous in self.runtime.save_at_steps
+            if previous < step
+        )
 
     def _wait_for_publication(self, step):
         for previous in sorted(self.runtime.save_at_steps):
@@ -121,6 +153,11 @@ class FlashSFTTrainer(SFTTrainer):
             num_workers=num_workers,
             pin_memory=False,
             drop_last=False,
+            worker_init_fn=(
+                preemption.ignore_sigterm_in_data_worker
+                if num_workers > 0 and preemption.notice_path()
+                else None
+            ),
             **({"persistent_workers": True, "prefetch_factor": 2} if num_workers > 0 else {}),
         )
         self.val_dataloader = None
