@@ -40,6 +40,10 @@ class FlashFSDPEngine(FSDPEngineWithLMHead):
                 install_vision_input_grads(module)
         if options.gdn_model_type:
             configure_gdn(module, options.gdn_model_type)
+        if options.chalk_kernels:
+            from flash.engine.worker.train.core.child.kernels import install_chalk
+
+            install_chalk(module)
         return module
 
     def _build_lora_module(self, module):
@@ -94,6 +98,10 @@ class FlashFSDPEngine(FSDPEngineWithLMHead):
     def save_checkpoint(self, local_path, *args, **kwargs):
         from flash.engine.worker.train.core.child.compact_checkpoint import saving
 
+        if self.runtime.chalk_kernels:
+            from flash.engine.worker.train.core.child.kernels import report_fallbacks
+
+            report_fallbacks()
         with saving(self.checkpoint_manager, local_path):
             return super().save_checkpoint(local_path, *args, **kwargs)
 

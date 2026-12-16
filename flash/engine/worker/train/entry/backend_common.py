@@ -72,6 +72,19 @@ FLA_REQUIREMENT = (
 # the pinned FLA dispatcher selects FlashQLA only when its native hardware and shape
 # verifier accepts the request; Flash does not replace the model's kernel callable.
 FLASH_QLA_REQUIREMENT = "flash-qla==0.1.2"
+# chalk's fused Triton RMSNorm / SwiGLU / RoPE / QK-norm+RoPE epilogue, applied inside the training
+# engine (core/child/kernels.py). it trains in THIS interpreter, so it is installed here and nowhere
+# else; every chalk installer self-tests on the gpu and keeps the eager module when it declines.
+CHALK_REQUIREMENT = "freesolo-chalk==0.5.7"
+# the dense qwen3.5 classes chalk's enabled kernels patch. other architectures (qwen3.5-moe included,
+# whose norm/mlp classes live in a different module) train on the eager kernels, as before.
+CHALK_MODEL_TYPES = frozenset({"qwen3_5"})
+
+
+def chalk_kernels_for(model_type: str | None) -> bool:
+    return model_type in CHALK_MODEL_TYPES
+
+
 CAUSAL_CONV1D_REQUIREMENT = "causal-conv1d==1.6.2.post1"
 
 # the SAME transformers range the main interpreter and Dockerfile.worker's verl-venv layer use.
@@ -115,7 +128,7 @@ VERL_VENV_BUILD_REPAIRS = "libcudart-stub-neutralized-v1"
 # digest instead of letting it match forever and reuse an install that was never re-verified.
 VERL_VENV_STAMP = (
     f"{VERL_REQUIREMENT}\n{FLASH_ATTN_INSTALL_SPEC}\n{FLA_REQUIREMENT}\n{FLASH_QLA_REQUIREMENT}\n"
-    f"{CAUSAL_CONV1D_REQUIREMENT}\n{TRANSFORMERS_INSTALL_REQUIREMENT}\n"
+    f"{CAUSAL_CONV1D_REQUIREMENT}\n{TRANSFORMERS_INSTALL_REQUIREMENT}\n{CHALK_REQUIREMENT}\n"
     + "\n".join(VERL_FLASHINFER_REQUIREMENTS)
     + "\nvllm-native-structured-dependencies-v1\n"
     + VERL_VENV_BUILD_REPAIRS

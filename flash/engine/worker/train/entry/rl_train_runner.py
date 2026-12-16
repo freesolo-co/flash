@@ -43,6 +43,7 @@ from flash.engine.worker.train.entry.backend_common import (
     VerlChildSilenceWatchdog,
     _ChildExitWatchdog,
     adopt_orphaned_descendants,
+    chalk_kernels_for,
     export_peft_adapter,
     kill_process_group,
     latest_global_step_dir,
@@ -393,6 +394,7 @@ def _write_rl_launch_config(inp, files, *, gdn_reset_arch: str | None, loggers) 
             get_model(inp["model_id"]).lora_language_prefix if targeting.exclude_modules else ""
         ),
         "gdn_model_type": gdn_reset_arch,
+        "chalk_kernels": chalk_kernels_for(gdn_reset_arch),
         "wandb": "wandb" in loggers,
     }
     expected = ("runtime-ready",)

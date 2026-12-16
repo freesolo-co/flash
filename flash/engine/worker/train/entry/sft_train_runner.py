@@ -27,6 +27,7 @@ from flash.engine.plan.steps import sft_data_parallel_cards
 from flash.engine.worker.io.heartbeat import append_step_metrics
 from flash.engine.worker.runtime.state import WorkerContext
 from flash.engine.worker.train.entry import sft_train as _sft_train
+from flash.engine.worker.train.entry.backend_common import chalk_kernels_for
 from flash.engine.worker.train.entry.sft_token_budget import sft_token_budget_multiplier
 from flash.engine.worker.verl.parallelism import ULYSSES_SEQUENCE_PARALLEL_SIZE
 
@@ -595,6 +596,7 @@ def _write_sft_launch(
             ),
             "multimodal": bool(multimodal),
             "gdn_model_type": gdn_reset_arch,
+            "chalk_kernels": chalk_kernels_for(gdn_reset_arch),
             "wandb": "wandb" in loggers,
         },
         sort_keys=True,

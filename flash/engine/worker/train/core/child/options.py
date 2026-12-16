@@ -17,6 +17,7 @@ class RuntimeOptions:
     lora_language_prefix: str = ""
     multimodal: bool = False
     gdn_model_type: str | None = None
+    chalk_kernels: bool = False
     wandb: bool = False
     dp_cards: int = 1
     per_turn_credit: bool = False

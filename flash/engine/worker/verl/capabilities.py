@@ -19,6 +19,7 @@ from collections.abc import Sequence
 
 from flash.engine.worker.train.entry.backend_common import (
     CAUSAL_CONV1D_REQUIREMENT,
+    CHALK_REQUIREMENT,
     FLA_REQUIREMENT,
     FLASH_QLA_REQUIREMENT,
     TRANSFORMERS_INSTALL_REQUIREMENT,
@@ -459,6 +460,8 @@ def resolve_verl_python(workdir: str, *, install_wandb: bool = False) -> str:
                 FLASH_QLA_REQUIREMENT,
                 "tilelang==0.1.9",
                 "apache-tvm-ffi==0.1.9",
+                # chalk's training kernels, lockstep with Dockerfile.worker's verl-venv layer.
+                CHALK_REQUIREMENT,
             ],
             check=True,
         )
