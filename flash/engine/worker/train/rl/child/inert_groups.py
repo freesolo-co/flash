@@ -9,14 +9,17 @@ any later advantage edit alike; it never looks at a rollout's age, so APRIL's pa
 (off-policy) groups are kept whenever they carry signal. Dropping stale groups instead would bias
 training toward the short responses that finish first (Tinker's async RL notes).
 
-"Zero" allows float32 rounding: verl subtracts a group mean it sums in float32, so eight equal
-rewards of 0.7 can leave advantages of ~1e-8 rather than 0. A group counts as inert when no
-trainable token's advantage exceeds ``ADVANTAGE_TOLERANCE`` times its largest reward magnitude
-(at least 1), far below any reward difference a task can mean.
+A group is inert when the values its advantages are centered on are exactly equal: the episode
+rewards (as stored, float32), or with per-turn credit every turn's reward across the rows that
+score that turn, mirroring ``credit.per_turn_advantages``. The advantages themselves are not
+thresholded: verl subtracts a group mean it sums in float32, so eight equal rewards of 0.7 can
+leave advantages of ~1e-8 rather than 0, while rewards of 1,000,000 and 1,000,001 (or 0 and 1e-6)
+are real signal at any scale. Deciding from the rewards separates the two exactly. A group whose
+rewards differ but whose every trainable token has an exactly zero advantage is inert as well.
 
 Two decisions, both made per step:
 
-* skip: no group in the batch carries signal, so the gradient is (up to rounding) 0. The update is skipped
+* skip: no group in the batch carries signal, so the gradient is 0 up to that rounding. The update is skipped
   and reported as grad norm 0, which the zero-signal guard and the publish check already read.
   Without the skip, AdamW would still move the adapter on its momentum alone.
 * drop: some groups carry signal. Inert groups leave the update only when the loss normalizer does
@@ -40,8 +43,6 @@ from flash.core.policy_loss import FLASH_IMPORTANCE_SAMPLING
 # Operator switches. The skip is exact; the drop is exact wherever ``drop_blocker`` allows it.
 SKIP_ALL_INERT_UPDATES = True
 DROP_INERT_GROUPS = True
-# relative bound on float32 rounding of a constant group's advantage (group size <= 16).
-ADVANTAGE_TOLERANCE = 1e-5
 
 # verl loss modes whose per-token term is advantage * f(ratio) with no batch-level statistics, so a
 # zero-advantage row has an exactly zero gradient AND its absence changes no other row's term.
@@ -66,9 +67,12 @@ class Row:
     uid: str
     padding: bool  # verl's synthetic no-op row (tag is_padding)
     peak: float  # largest |advantage| on a trainable token (0 when none is trainable)
-    score: float  # the row's reward, the scale the group's rounding is measured against
+    score: float  # the row's episode reward
     trainable: bool  # some token is trainable (response mask)
     seq_len: int
+    # per-turn credit metadata as ``credit.rows`` parses it: ((start, end) spans, turn rewards);
+    # None when the run has no per-turn credit or the row carries none.
+    turns: tuple[tuple[tuple[int, int], ...], tuple[float, ...]] | None = None
 
 
 @dataclass(frozen=True)
@@ -139,16 +143,45 @@ def drop_blocker(
     return f"loss_agg_mode {loss_agg_mode!r} normalizes by the rows present"
 
 
+def _turn_rewards_vary(members: Sequence[Row]) -> bool:
+    """Whether per-turn credit gives this group a nonzero advantage (``per_turn_advantages``)."""
+    turns = [row.turns for row in members]
+    total = max(len(rewards) for _, rewards in turns)
+    for index in range(total):
+        values = {
+            rewards[index]
+            for spans, rewards in turns
+            if index < len(rewards) and spans[index][1] > spans[index][0]
+        }
+        if len(values) > 1:
+            return True
+    return False
+
+
+def _rewards_vary(members: Sequence[Row]) -> bool:
+    if len(members) == 1:
+        # a lone rollout's GRPO advantage is its own reward (verl centers on 0, not on itself).
+        return True
+    if all(row.turns is not None for row in members):
+        # per-turn credit replaces the episode advantage with turn-reward deviations.
+        return _turn_rewards_vary(members)
+    return len({float(row.score) for row in members}) > 1
+
+
 def group_signal(rows: Sequence[Row]) -> dict[str, bool]:
-    """Whether each group (by uid, padding excluded) has an advantage beyond float rounding."""
-    peaks: dict[str, float] = {}
-    scales: dict[str, float] = {}
+    """Whether each group (by uid, padding excluded) carries a policy gradient.
+
+    Signal needs both a genuine reward difference and a trainable token whose advantage is not
+    exactly zero; equal rewards make any leftover advantage float32 rounding of the group mean.
+    """
+    groups: dict[str, list[Row]] = {}
     for row in rows:
-        if row.padding:
-            continue
-        peaks[row.uid] = max(peaks.get(row.uid, 0.0), abs(float(row.peak)))
-        scales[row.uid] = max(scales.get(row.uid, 1.0), abs(float(row.score)))
-    return {uid: peaks[uid] > ADVANTAGE_TOLERANCE * scales[uid] for uid in peaks}
+        if not row.padding:
+            groups.setdefault(row.uid, []).append(row)
+    return {
+        uid: _rewards_vary(members) and any(float(row.peak) != 0.0 for row in members)
+        for uid, members in groups.items()
+    }
 
 
 def plan_update(

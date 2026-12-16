@@ -19,6 +19,7 @@ from flash.engine.worker.train.rl.child.contract import (
     validate_queue_rollouts,
 )
 from flash.engine.worker.train.rl.child.credit import apply_per_turn_credit
+from flash.engine.worker.train.rl.child.credit import rows as credit_rows
 from flash.engine.worker.train.rl.child.inert_groups import (
     Row,
     drop_blocker,
@@ -80,7 +81,7 @@ class FlashGrpoPolicy:
         # rollout correction can reject the last trainable tokens after advantage calculation.
         require_trainable_responses(batch)
         skip_allowed, drop_allowed = inert_policy(self)
-        rows = queue_rows(batch)
+        rows = queue_rows(batch, per_turn=self.runtime.per_turn_credit)
         plan = plan_update(
             rows, skip_allowed=skip_allowed, drop_allowed=drop_allowed, dp_size=actor_dp_size(self)
         )
@@ -143,7 +144,7 @@ def inert_policy(trainer):
     return trainer._flash_inert_policy
 
 
-def queue_rows(batch):
+def queue_rows(batch, *, per_turn=False):
     """The step batch as ``Row``s, read from the queue the way verl's advantage step reads it."""
     data = tq.kv_batch_get(
         keys=batch.keys,
@@ -153,8 +154,10 @@ def queue_rows(batch):
     uids = [str(uid) for uid in data.pop("uid").tolist()]
     trainable = data["response_mask"] != 0
     peaks = (data["advantages"].abs() * trainable).amax(dim=-1).tolist()
-    scores = data["rm_scores"].float().sum(dim=-1).tolist()
+    # float64 sum of the stored float32 rewards: equal rewards stay equal, distinct ones distinct.
+    scores = data["rm_scores"].double().sum(dim=-1).tolist()
     trainable = trainable.any(dim=-1).tolist()
+    turns = queue_turns(batch) if per_turn else [None] * len(batch.keys)
     return [
         Row(
             uid=uids[index],
@@ -163,9 +166,28 @@ def queue_rows(batch):
             score=float(scores[index]),
             trainable=bool(trainable[index]),
             seq_len=int(tag.get("seq_len", 0)),
+            turns=turns[index],
         )
         for index, tag in enumerate(batch.tags)
     ]
+
+
+def queue_turns(batch):
+    """Per-turn credit metadata per row, parsed exactly as ``apply_queue_per_turn_credit`` does."""
+    fields = tq.kv_batch_get(
+        keys=batch.keys, partition_id=batch.partition_id, select_fields=["extra_fields"]
+    )
+    extras = list(fields["extra_fields"])
+    parsed = credit_rows(
+        {
+            "flash_turn_spans": _object_column([item.get("flash_turn_spans") for item in extras]),
+            "flash_turn_rewards": _object_column(
+                [item.get("flash_turn_rewards") for item in extras]
+            ),
+        },
+        len(extras),
+    )
+    return parsed if parsed is not None else [None] * len(extras)
 
 
 def actor_dp_size(trainer):

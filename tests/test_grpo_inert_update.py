@@ -70,7 +70,8 @@ class Queue:
     """rows of a step as verl's queue stores them: nested per-response tensors plus the uid."""
 
     def __init__(self, rows):
-        self.rows = rows  # key -> (uid, advantages list, mask list, score)
+        # key -> (uid, advantages list, mask list, score[, extra_fields dict])
+        self.rows = rows
 
     def kv_batch_get(self, keys, partition_id, select_fields):
         from tensordict import NonTensorStack, TensorDict
@@ -88,6 +89,9 @@ class Queue:
             "response_mask": nested(2),
             "rm_scores": torch.nested.nested_tensor(
                 [torch.tensor(score) for score in scores], layout=torch.jagged
+            ),
+            "extra_fields": NonTensorStack(
+                *[self.rows[key][4] if len(self.rows[key]) > 4 else {} for key in keys]
             ),
         }
         return TensorDict({name: fields[name] for name in select_fields}, batch_size=len(keys))
@@ -136,7 +140,14 @@ def recipe(monkeypatch):
         FlashSyncTrainer=UpstreamTrainer,
         FlashColocateAsyncTrainer=UpstreamTrainer,
     )
-    monkeypatch.delitem(sys.modules, "flash.engine.worker.train.rl.child.trainer", raising=False)
+    # import a stand-in-backed copy and make teardown remove it from sys.modules AND from its
+    # package attribute (restoring a real module if one was loaded), or a later test importing the
+    # real trainer would get this copy.
+    name = "flash.engine.worker.train.rl.child.trainer"
+    package = importlib.import_module("flash.engine.worker.train.rl.child")
+    monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    sys.modules.pop(name)
+    monkeypatch.setattr(package, "trainer", None, raising=False)
     return importlib.import_module("flash.engine.worker.train.rl.child.trainer")
 
 
@@ -249,6 +260,60 @@ def test_rounding_residue_of_a_fractional_constant_reward_counts_as_zero(recipe)
     assert metrics[UPDATE_SKIPPED] == 1.0
 
 
+@pytest.mark.parametrize("rewards", [(1_000_000.0, 1_000_001.0), (0.0, 1e-6), (-1e7, -1e7 + 1.0)])
+def test_distinct_rewards_at_any_scale_are_trained_on(recipe, rewards):
+    stored = [torch.tensor(value, dtype=torch.float32) for value in rewards]
+    mean = torch.stack(stored).mean()
+    rows = {
+        f"a_{index}": ("a", [float(value - mean)] * 2, [1, 1], float(value))
+        for index, value in enumerate(stored)
+    }
+    trainer = _trainer(recipe, rows, prompts=1)
+    metrics = {}
+    trainer._update_actor(_batch(rows), metrics)
+    assert metrics[UPDATE_SKIPPED] == 0.0
+    assert metrics[ZERO_ADVANTAGE_GROUP_FRACTION] == 0.0
+    assert len(trainer.actor_rollout_wg.sent) == 1
+
+
+@pytest.mark.parametrize("size", [2, 4, 8, 16])
+def test_equal_fractional_rewards_with_verl_rounding_skip(recipe, size):
+    # verl's compute_grpo_outcome_advantage without std: score - torch.mean(stacked scores).
+    scores = torch.full((size,), 0.7, dtype=torch.float32)
+    advantages = scores - torch.mean(torch.stack(list(scores)))
+    rows = {
+        f"a_{index}": ("a", [float(advantages[index])] * 3, [1, 1, 1], float(scores[index]))
+        for index in range(size)
+    }
+    trainer = _trainer(recipe, rows, prompts=1)
+    metrics = {}
+    trainer._update_actor(_batch(rows), metrics)
+    assert metrics[UPDATE_SKIPPED] == 1.0
+
+
+def test_detection_agrees_with_per_turn_credit_on_random_groups(recipe):
+    """the inert rule must call a group inert exactly when per_turn_advantages leaves it flat."""
+    import random
+
+    from flash.engine.worker.train.rl.child.credit import per_turn_advantages
+    from flash.engine.worker.train.rl.child.inert_groups import Row, group_signal
+
+    rng = random.Random(7)
+    for _ in range(500):
+        size = rng.choice([2, 4])
+        metadata = []
+        for _ in range(size):
+            took_second = rng.random() < 0.8
+            spans = ((0, 2), (2, 4) if took_second else (2, 2))
+            metadata.append((spans, tuple(float(rng.choice([0, 1])) for _ in range(2))))
+        flat = per_turn_advantages(metadata, ["g"] * size, torch.zeros(size, 4))
+        rows = [
+            Row("g", False, float(flat[i].abs().max()), 1.0, True, 10, turns=metadata[i])
+            for i in range(size)
+        ]
+        assert group_signal(rows)["g"] == bool(flat.abs().sum() > 0), metadata
+
+
 def test_per_turn_credit_signal_survives_a_constant_episode_reward(recipe):
     """multi-turn: equal episode rewards, different turn rewards -> per-turn advantages are live."""
     from flash.engine.worker.train.rl.child.credit import per_turn_advantages
@@ -258,11 +323,16 @@ def test_per_turn_credit_signal_survives_a_constant_episode_reward(recipe):
     episode = torch.zeros(2, 4)  # both episodes scored 1.0: group-centered episode advantage 0
     credit = per_turn_advantages(metadata, ["g", "g"], episode)
     assert credit.abs().sum() > 0
+
+    def turns(rewards):
+        return {"flash_turn_spans": [list(span) for span in spans], "flash_turn_rewards": rewards}
+
+    flat = per_turn_advantages([(spans, (0.7, 0.7))] * 2, ["f", "f"], episode)
     rows = {
-        "g_0": ("g", credit[0].tolist(), [1, 1, 1, 1], 1.0),
-        "g_1": ("g", credit[1].tolist(), [1, 1, 1, 1], 1.0),
-        "flat_0": ("flat", [0.0] * 4, [1] * 4, 1.0),
-        "flat_1": ("flat", [0.0] * 4, [1] * 4, 1.0),
+        "g_0": ("g", credit[0].tolist(), [1, 1, 1, 1], 1.0, turns([1.0, 0.0])),
+        "g_1": ("g", credit[1].tolist(), [1, 1, 1, 1], 1.0, turns([0.0, 1.0])),
+        "flat_0": ("flat", flat[0].tolist(), [1] * 4, 1.0, turns([0.7, 0.7])),
+        "flat_1": ("flat", flat[1].tolist(), [1] * 4, 1.0, turns([0.7, 0.7])),
     }
     trainer = _trainer(recipe, rows, loss_agg_mode="seq-mean-token-mean", prompts=2)
     trainer.runtime = RuntimeOptions("grpo", 4, "ready", per_turn_credit=True, multi_turn=True)

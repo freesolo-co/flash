@@ -18,14 +18,30 @@ from flash.engine.worker.train.rl.child.inert_groups import (
 )
 
 
-def _row(uid, peak=0.0, *, score=0.0, padding=False, trainable=True, seq_len=100):
+def _row(uid, peak=0.0, *, score=0.0, padding=False, trainable=True, seq_len=100, turns=None):
     return Row(
-        uid=uid, padding=padding, peak=peak, score=score, trainable=trainable, seq_len=seq_len
+        uid=uid,
+        padding=padding,
+        peak=peak,
+        score=score,
+        trainable=trainable,
+        seq_len=seq_len,
+        turns=turns,
     )
 
 
-def _group(uid, peaks, *, score=0.0, seq_len=100):
-    return [_row(uid, peak, score=score, seq_len=seq_len) for peak in peaks]
+def _group(uid, peaks, *, score=None, seq_len=100):
+    """rows of one group; a group with any nonzero advantage gets distinct rewards by default."""
+    if score is not None:
+        scores = [score] * len(peaks)
+    elif any(peaks):
+        scores = [float(index) for index in range(len(peaks))]
+    else:
+        scores = [0.0] * len(peaks)
+    return [
+        _row(uid, peak, score=value, seq_len=seq_len)
+        for peak, value in zip(peaks, scores, strict=True)
+    ]
 
 
 DEFAULT_TERMS = {"loss_mode": "vanilla", "use_kl_loss": False, "entropy_coeff": 0.0}
@@ -34,37 +50,114 @@ DEFAULT_TERMS = {"loss_mode": "vanilla", "use_kl_loss": False, "entropy_coeff": 
 # --- detection ------------------------------------------------------------------------------------
 
 
-def _float32_group_mean_residual(value: float, size: int) -> float:
-    """what verl's float32 group-mean subtraction leaves for ``size`` equal rewards."""
+def _f32(x):
     import struct
 
-    def f32(x):
-        return struct.unpack("f", struct.pack("f", x))[0]
+    return struct.unpack("f", struct.pack("f", x))[0]
 
+
+def _verl_float32_advantages(rewards):
+    """verl's Dr. GRPO advantage, reward - group mean, with the mean summed in float32."""
+    stored = [_f32(reward) for reward in rewards]
     total = 0.0
-    for _ in range(size):
-        total = f32(total + f32(value))
-    return abs(f32(value) - f32(total / size))
+    for value in stored:
+        total = _f32(total + value)
+    mean = _f32(total / len(stored))
+    return stored, [_f32(value - mean) for value in stored]
 
 
-def test_float32_rounding_of_a_constant_group_is_not_signal():
-    residual = max(_float32_group_mean_residual(0.7, n) for n in (2, 4, 8, 16))
-    assert residual > 0.0  # the rounding this tolerance exists for is real
-    rows = _group("a", [residual] * 8, score=0.7)
+def _rows_from_rewards(uid, rewards):
+    stored, advantages = _verl_float32_advantages(rewards)
+    return [
+        _row(uid, abs(advantage), score=score)
+        for score, advantage in zip(stored, advantages, strict=True)
+    ]
+
+
+@pytest.mark.parametrize("size", [2, 4, 8, 16])
+def test_float32_rounding_of_eight_equal_rewards_of_0_7_is_not_signal(size):
+    rows = _rows_from_rewards("a", [0.7] * size)
+    if size == 8:
+        # the residue this rule exists for: equal rewards, advantages ~1e-8 instead of 0.
+        assert 0.0 < max(row.peak for row in rows) < 1e-6
     assert group_signal(rows) == {"a": False}
 
 
-def test_large_constant_rewards_scale_the_tolerance():
-    residual = _float32_group_mean_residual(123.4, 16)
-    assert residual > inert_groups.ADVANTAGE_TOLERANCE  # an absolute bound would call this signal
-    assert group_signal(_group("a", [residual] * 16, score=123.4)) == {"a": False}
+@pytest.mark.parametrize("value", [0.7, 0.1, 1 / 3, 123.4, -42.42, 1e6 + 0.3])
+def test_equal_rewards_are_inert_at_any_scale(value):
+    assert group_signal(_rows_from_rewards("a", [value] * 16)) == {"a": False}
+
+
+@pytest.mark.parametrize(
+    "rewards",
+    [
+        [1_000_000.0, 1_000_001.0],  # Codex's example: advantages exactly +-0.5
+        [1_000_000.0] * 7 + [1_000_001.0],
+        [0.0, 1e-6],  # tiny rewards are signal too
+        [0.0] * 15 + [1e-6],
+        [-1e7, -1e7 + 1.0, -1e7, -1e7],
+    ],
+)
+def test_distinct_rewards_are_signal_at_any_scale(rewards):
+    rows = _rows_from_rewards("a", rewards)
+    assert any(row.peak > 0.0 for row in rows)
+    assert group_signal(rows) == {"a": True}
 
 
 def test_any_real_reward_difference_is_signal():
     # one rollout of eight solved a 0/1 task: advantages 7/8 and -1/8.
-    rows = [_row("a", 0.875, score=1.0)] + [_row("a", 0.125) for _ in range(7)]
+    assert group_signal(_rows_from_rewards("a", [1.0] + [0.0] * 7)) == {"a": True}
+
+
+def test_distinct_rewards_with_no_trainable_advantage_are_inert():
+    # the rows that differ were fully masked (e.g. truncated): no token carries the advantage.
+    rows = [_row("a", 0.0, score=1.0), _row("a", 0.0, score=0.0)]
+    assert group_signal(rows) == {"a": False}
+
+
+def test_a_lone_rollout_is_signal_when_its_advantage_is():
+    # verl centers a one-rollout group on 0, so its advantage is its reward.
+    assert group_signal([_row("a", 0.4, score=0.4)]) == {"a": True}
+    assert group_signal([_row("a", 0.0, score=0.0)]) == {"a": False}
+
+
+SPANS = ((0, 2), (2, 4))
+
+
+def test_per_turn_credit_with_a_constant_episode_reward_is_signal():
+    rows = [
+        _row("a", 0.5, score=1.0, turns=(SPANS, (1.0, 0.0))),
+        _row("a", 0.5, score=1.0, turns=(SPANS, (0.0, 1.0))),
+    ]
     assert group_signal(rows) == {"a": True}
-    assert group_signal(_group("b", [1e-3, 0.0], score=0.5)) == {"b": True}
+
+
+def test_per_turn_credit_with_constant_turns_is_inert_even_if_episodes_differ():
+    # per_turn_advantages zeroes the episode advantage when every row has turn metadata.
+    rows = [
+        _row("a", 1e-8, score=1.0, turns=(SPANS, (0.7, 0.7))),
+        _row("a", 1e-8, score=0.0, turns=(SPANS, (0.7, 0.7))),
+    ]
+    assert group_signal(rows) == {"a": False}
+
+
+def test_per_turn_credit_ignores_turns_a_row_did_not_take():
+    # row 1's second span is empty, so it does not score turn 2 and cannot vary it.
+    rows = [
+        _row("a", 1e-8, turns=(SPANS, (0.5, 2.0))),
+        _row("a", 1e-8, turns=(((0, 2), (2, 2)), (0.5, 9.0))),
+        _row("b", 0.5, turns=(SPANS, (0.5, 2.0))),
+        _row("b", 0.5, turns=(SPANS, (0.5, 3.0))),
+    ]
+    assert group_signal(rows) == {"a": False, "b": True}
+
+
+def test_partial_turn_metadata_falls_back_to_episode_rewards():
+    # credit leaves such a group on its episode advantage, so the episode rewards decide.
+    rows = [_row("a", 0.5, score=1.0, turns=(SPANS, (1.0, 1.0))), _row("a", 0.5, score=0.0)]
+    assert group_signal(rows) == {"a": True}
+    rows = [_row("a", 1e-8, score=1.0, turns=(SPANS, (1.0, 0.0))), _row("a", 1e-8, score=1.0)]
+    assert group_signal(rows) == {"a": False}
 
 
 def test_padding_rows_form_no_group():

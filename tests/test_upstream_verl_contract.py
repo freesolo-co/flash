@@ -170,12 +170,14 @@ def test_zero_advantage_groups_through_the_upstream_actor_update(monkeypatch, lo
     # prompt 0 has signal; every other prompt's group scored a constant reward.
     advantages = torch.zeros(rows, 3)
     advantages[0], advantages[1] = 0.5, -0.5
+    scores = torch.zeros(rows, 3)
+    scores[0, -1] = 1.0  # prompt 0's rollouts scored 1 and 0; every other group 0 and 0
     keys = [f"p{index // group}_{index % group}_0" for index in range(rows)]
     fields = TensorDict(
         {
             "uid": NonTensorStack(*[key.split("_")[0] for key in keys]),
             "response_mask": torch.ones(rows, 3, dtype=torch.int64),
-            "rm_scores": torch.zeros(rows, 3),
+            "rm_scores": scores,
             "advantages": advantages,
         },
         batch_size=rows,
