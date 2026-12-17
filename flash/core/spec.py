@@ -401,7 +401,7 @@ class TrainSpec:
     # (Dr. GRPO's "seq-mean-token-sum-norm" for most, "seq-mean-token-mean" for gspo/sapo).
     loss_agg_mode: str | None = field(default=None, metadata={"introduced_in": "1.5.48"})
     # grpo: what "seq-mean-token-sum-norm" divides by (core/policy_loss.py). None -> "micro_batch".
-    loss_horizon: str | None = field(default=None, metadata={"introduced_in": "1.5.67"})
+    loss_horizon: str | None = field(default=None, metadata={"introduced_in": "1.5.76"})
     # grpo: fail the run after this many optimizer steps with a zero actor gradient and no positive
     # one yet (every group's rewards identical, usually a reward function that always fails).
     # None -> the worker default; 0 disables the early stop, leaving only the publish refusal.

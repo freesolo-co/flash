@@ -179,7 +179,7 @@ def test_train_key_registry_is_derived_from_trainspec_metadata() -> None:
     assert TRAIN_KEY_MIN_VERSIONS["zero_signal_abort_steps"] == "1.4.56"
     assert TRAIN_KEY_MIN_VERSIONS["policy_loss"] == "1.5.48"
     assert TRAIN_KEY_MIN_VERSIONS["loss_agg_mode"] == "1.5.48"
-    assert TRAIN_KEY_MIN_VERSIONS["loss_horizon"] == "1.5.67"
+    assert TRAIN_KEY_MIN_VERSIONS["loss_horizon"] == "1.5.76"
     assert {
         value
         for key, value in TRAIN_KEY_MIN_VERSIONS.items()
@@ -599,6 +599,21 @@ def test_lora_rank_must_fit_default_serving_cap() -> None:
     # rank 129 exceeds the default 9b serving profile's rank-128 cap.
     with pytest.raises(ConfigError, match="serving max_lora_rank=128"):
         spec_from_dict(_raw(**{"train.lora_rank": 129}))
+
+
+@pytest.mark.parametrize("algorithm", ["sft", "grpo"])
+def test_9b_base_training_rank_is_capped_at_serving_rank_64(algorithm: str) -> None:
+    from flash.core.catalog import serving_lora_rank_cap
+
+    model = "Qwen/Qwen3.5-9B-Base"
+    assert serving_lora_rank_cap(model) == 64
+    raw = _raw(model=model, algorithm=algorithm, **{"train.lora_rank": 64})
+    assert spec_from_dict(raw).train.lora_rank == 64
+    with pytest.raises(
+        ConfigError,
+        match=r"train\.lora_rank=128 exceeds Qwen/Qwen3\.5-9B-Base's serving max_lora_rank=64",
+    ):
+        spec_from_dict(_raw(model=model, algorithm=algorithm, **{"train.lora_rank": 128}))
 
 
 @pytest.mark.parametrize("algorithm", ["sft", "grpo"])
