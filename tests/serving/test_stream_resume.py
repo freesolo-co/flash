@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 from flash.serving.lambda_cloud.transport import WorkerError, check_response
 from flash.serving.lambda_cloud.worker import Drain, create_app
 from flash.serving.src.io.schemas import internal_adapter_payload
-from flash.serving.vm import host as host_module
 from flash.serving.vm.resume import MAX_STREAM_RESUMES, StreamProgress
 from tests.serving import test_serve_structured_outputs as structured_helpers
 from tests.serving.test_lambda_worker import fake_engine
@@ -90,7 +89,7 @@ def test_resume_appends_sent_tokens_and_reports_one_generation(modal_app_module)
     final = events[-1]
     assert final["type"] == "final"
     assert final["choices"][0]["text"] == "abcde"
-    assert final["choices"][0]["token_ids"] == sent + [ord("d"), ord("e")]
+    assert final["choices"][0]["token_ids"] == [*sent, ord("d"), ord("e")]
     # usage is the whole generation: the original prompt once, every completion token
     assert final["prompt_tokens"] == 2
     assert final["completion_tokens"] == 5
@@ -99,7 +98,7 @@ def test_resume_appends_sent_tokens_and_reports_one_generation(modal_app_module)
 
 def test_resume_emits_text_the_failed_worker_held_back(modal_app_module):
     sent = [ord(c) for c in "abcd"]
-    eng = _resumed_engine(modal_app_module, [_batch([ord("e")], "e", "stop", prompt=[1] + sent)])
+    eng = _resumed_engine(modal_app_module, [_batch([ord("e")], "e", "stop", prompt=[1, *sent])])
     events = _stream(
         eng,
         {"model_id": "r1", "prompt": "x", "max_tokens": 10},
@@ -209,7 +208,14 @@ def test_stream_resumes_on_another_worker_after_output(tmp_path, failure):
         )
         second = _BreakingTransport(
             "b",
-            [[{"type": "ready"}, _delta("lo", [3]), {"type": "choice_finished"}, {"type": "final"}]],
+            [
+                [
+                    {"type": "ready"},
+                    _delta("lo", [3]),
+                    {"type": "choice_finished"},
+                    {"type": "final"},
+                ]
+            ],
         )
         lp = lambda_pool_with(pool, {"a": first, "b": second})
         lp.replicas["b"].in_flight = 1  # "a" is picked first
@@ -320,14 +326,16 @@ def test_a_draining_worker_refusal_is_retryable_and_migrated(kind):
     response = httpx.Response(503, json={"kind": kind})
     with pytest.raises(WorkerError) as raised:
         check_response(response)
-    assert raised.value.retryable and raised.value.migrated
+    assert raised.value.retryable
+    assert raised.value.migrated
 
 
 def test_migrated_survives_pickling():
     import pickle
 
     error = pickle.loads(pickle.dumps(WorkerError("x", 503, migrated=True)))
-    assert error.migrated and error.status_code == 503
+    assert error.migrated
+    assert error.status_code == 503
 
 
 # ---- worker drain ---------------------------------------------------------------------------------
@@ -354,7 +362,8 @@ def test_draining_worker_refuses_new_generations_but_renews_running_ones():
         drain.start(grace=60)
         assert client.get("/health", headers=headers).json()["draining"] is True
         refused = client.post("/lease", json={"generation_id": "new"}, headers=headers)
-        assert refused.status_code == 503 and refused.json() == {"kind": "draining"}
+        assert refused.status_code == 503
+        assert refused.json() == {"kind": "draining"}
         renewed = client.post("/lease", json={"generation_id": "old"}, headers=headers)
         assert renewed.json() == {"ok": True}
 
@@ -414,4 +423,5 @@ def test_migrating_worker_hands_back_buffered_generations():
         client.post("/lease", json={"generation_id": "g1"}, headers=headers)
         drain.migrating.set()
         response = client.post("/generate", json=BODY, headers=headers)
-    assert response.status_code == 503 and response.json() == {"kind": "migrate"}
+    assert response.status_code == 503
+    assert response.json() == {"kind": "migrate"}

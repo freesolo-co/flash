@@ -325,6 +325,7 @@ def draining_server(config, drain, *, grace=DRAIN_GRACE_SECONDS, settle=MIGRATE_
             drain.loop.call_soon_threadsafe(
                 drain.loop.call_later, grace + settle, lambda: exit_(sig, None)
             )
+            return None
 
     return DrainingServer(config)
 

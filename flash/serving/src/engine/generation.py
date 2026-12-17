@@ -236,7 +236,9 @@ def _usage_fields(
     fields = {
         "prompt_tokens": prompt_tokens,
         "completion_tokens": len(completion_token_ids),
-        "cached_tokens": cached_tokens if cached_tokens is None else min(cached_tokens, prompt_tokens),
+        "cached_tokens": cached_tokens
+        if cached_tokens is None
+        else min(cached_tokens, prompt_tokens),
         "cached_tokens_reported": _cached_tokens_reported(request_output),
         "inference_time_seconds": time.monotonic() - start,
         **(
@@ -499,7 +501,9 @@ class ResumeUnsupportedError(ValueError):
     """The generation cannot continue on this worker; the router reports the original failure."""
 
 
-def _resume_state(resume: dict[str, Any] | None, payload: OpenAIGenerateRequest) -> tuple[list[int], str]:
+def _resume_state(
+    resume: dict[str, Any] | None, payload: OpenAIGenerateRequest
+) -> tuple[list[int], str]:
     """Validated ``(completion token ids, visible text)`` an earlier worker already streamed."""
     if not resume:
         return [], ""
@@ -507,7 +511,10 @@ def _resume_state(resume: dict[str, Any] | None, payload: OpenAIGenerateRequest)
     if (
         not isinstance(token_ids, list)
         or not token_ids
-        or not all(isinstance(value, int) and not isinstance(value, bool) and value >= 0 for value in token_ids)
+        or not all(
+            isinstance(value, int) and not isinstance(value, bool) and value >= 0
+            for value in token_ids
+        )
         or not isinstance(text, str)
     ):
         raise ValueError("resume needs the streamed token ids and text")
@@ -530,7 +537,7 @@ def _held_back_text(owner: Any, token_ids: list[int], sent: str) -> str:
         return ""
     if not isinstance(full, str) or not full.startswith(sent):
         return ""
-    return full[len(sent):].rstrip("\ufffd")
+    return full[len(sent) :].rstrip("\ufffd")
 
 
 async def stream_generate(
@@ -661,7 +668,9 @@ async def stream_generate(
                 "text": held_back,
                 "logprobs": None,
                 "token_ids": [],
-                **_usage_fields(first_output, completion_ids, include_token_ids=False, **usage_kwargs),
+                **_usage_fields(
+                    first_output, completion_ids, include_token_ids=False, **usage_kwargs
+                ),
             }
         current = first_output
         last_output = first_output

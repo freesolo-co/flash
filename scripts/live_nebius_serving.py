@@ -12,6 +12,7 @@ id, worker TLS pin and token) is kept in ``--state`` so the steps can run separa
 
 import argparse
 import asyncio
+import itertools
 import json
 import re
 import time
@@ -23,14 +24,17 @@ import httpx
 
 from flash.providers.nebius import api
 from flash.providers.nebius.client import call
-from flash.providers.nebius.pricing import SPOT_GPUS
 from flash.providers.nebius.prices import URL as PRICES_URL
+from flash.providers.nebius.pricing import SPOT_GPUS
 from flash.serving.lambda_cloud.bootstrap import identity, user_data
 from flash.serving.lambda_cloud.transport import WorkerTransport
 
 MODEL = "Qwen/Qwen3.5-9B-Base"
 CAP_USD = Decimal("2.00")
-MOUNT_WAIT = re.compile(r"for attempt in \$\(seq 1 60\); do\n    mountpoint.*?\nmountpoint -q /data/hosting-cache\n", re.S)
+MOUNT_WAIT = re.compile(
+    r"for attempt in \$\(seq 1 60\); do\n    mountpoint.*?\nmountpoint -q /data/hosting-cache\n",
+    re.S,
+)
 
 
 def live_price(region, platform):
@@ -71,17 +75,27 @@ def launch(args, state):
     gpu = SPOT_GPUS[args.gpu]
     platform = gpu.platform_in(args.region)
     price = live_price(args.region, platform)
-    bid = min(CAP_USD, (price * Decimal("1.2") / Decimal("0.06")).to_integral_value(ROUND_CEILING) * Decimal("0.06"))
+    bid = min(
+        CAP_USD,
+        (price * Decimal("1.2") / Decimal("0.06")).to_integral_value(ROUND_CEILING)
+        * Decimal("0.06"),
+    )
     print(f"live {platform} {args.region}: ${price}/h, bid ${bid}")
     if price > CAP_USD:
         raise SystemExit("live price above the cap")
     tls = identity()
     policy = api.pricing_policy(
-        args.gpu, args.project, region=args.region, deadline_at=time.time() + 120,
-        profile=args.profile, max_price=bid,
+        args.gpu,
+        args.project,
+        region=args.region,
+        deadline_at=time.time() + 120,
+        profile=args.profile,
+        max_price=bid,
     )
     name = f"flash-serving-test-{uuid.uuid4().hex[:12]}"
-    config = type("C", (), {"project_id": args.project, "subnet_id": args.subnet, "image_id": args.image})
+    config = type(
+        "C", (), {"project_id": args.project, "subnet_id": args.subnet, "image_id": args.image}
+    )
     body = api._instance_body(
         name=name,
         labels={"flash-owner": "flash-serving-test", "flash-environment": "dev"},
@@ -98,17 +112,36 @@ def launch(args, state):
     instance_id = result.get("resource_id") or result.get("metadata", {}).get("id")
     if not instance_id:
         # the CLI returns the operation; find the VM by name
-        rows = call("compute", "instance", "get-by-name", "--parent-id", args.project, "--name", name, profile=args.profile)
+        rows = call(
+            "compute",
+            "instance",
+            "get-by-name",
+            "--parent-id",
+            args.project,
+            "--name",
+            name,
+            profile=args.profile,
+        )
         instance_id = rows["metadata"]["id"]
     state.update(
-        instance_id=instance_id, name=name, tls=tls, profile=args.profile, project=args.project,
-        region=args.region, gpu=args.gpu, bid=str(bid), live=str(price), created=started,
+        instance_id=instance_id,
+        name=name,
+        tls=tls,
+        profile=args.profile,
+        project=args.project,
+        region=args.region,
+        gpu=args.gpu,
+        bid=str(bid),
+        live=str(price),
+        created=started,
     )
     print(f"created {name} {instance_id} in {time.time() - started:.0f}s")
 
 
 def instance(state):
-    return call("compute", "instance", "get", "--id", state["instance_id"], profile=state["profile"])
+    return call(
+        "compute", "instance", "get", "--id", state["instance_id"], profile=state["profile"]
+    )
 
 
 def address(item):
@@ -139,7 +172,9 @@ async def wait(args, state):
                     print(f"READY after {state['ready_s']:.0f}s")
                     return
             except Exception as exc:
-                print(f"{time.time() - state['created']:.0f}s {vm_state} health: {type(exc).__name__}: {str(exc)[:120]}")
+                print(
+                    f"{time.time() - state['created']:.0f}s {vm_state} health: {type(exc).__name__}: {str(exc)[:120]}"
+                )
         else:
             print(f"{time.time() - state['created']:.0f}s VM {vm_state}")
         await asyncio.sleep(20)
@@ -157,8 +192,12 @@ def request(prompt, max_tokens, *, stream=False):
             "temperature": 0.7,
         },
         "record": {
-            "model_id": MODEL, "repo_id": MODEL, "base_model": MODEL,
-            "serve_base_model": True, "thinking": False, "status": "ready",
+            "model_id": MODEL,
+            "repo_id": MODEL,
+            "base_model": MODEL,
+            "serve_base_model": True,
+            "thinking": False,
+            "status": "ready",
         },
         "expected_checkpoint": None,
         "generation_id": generation_id,
@@ -171,16 +210,22 @@ async def probe(args, state):
     print("health", json.dumps(health)[:400])
     started = time.perf_counter()
     result = await transport.call("/generate", request("The capital of France is", 32))
-    print(f"generate {time.perf_counter() - started:.2f}s: {result.get('text')!r} "
-          f"tokens={result.get('completion_tokens')}")
+    print(
+        f"generate {time.perf_counter() - started:.2f}s: {result.get('text')!r} "
+        f"tokens={result.get('completion_tokens')}"
+    )
     started, first, count, text = time.perf_counter(), None, 0, ""
-    async for event in transport.stream(request("Write a short story about a lighthouse keeper.", 256)):
+    async for event in transport.stream(
+        request("Write a short story about a lighthouse keeper.", 256)
+    ):
         if event.get("type") == "delta":
             first = first or time.perf_counter() - started
             count += len(event.get("token_ids", []))
             text += event.get("text", "")
     total = time.perf_counter() - started
-    print(f"stream ttft {first:.3f}s, {count} tokens in {total:.2f}s ({count / (total - first):.0f} tok/s)")
+    print(
+        f"stream ttft {first:.3f}s, {count} tokens in {total:.2f}s ({count / (total - first):.0f} tok/s)"
+    )
     print(f"text: {text[:200]!r}")
     await transport.aclose()
 
@@ -195,14 +240,24 @@ async def preempt(args, state):
         await asyncio.sleep(args.after)
         stop_at = time.perf_counter() - started
         print(f"{stop_at:.1f}s: stopping VM (preemption path: ACPI shutdown)")
-        await asyncio.to_thread(call, "compute", "instance", "stop", "--id", state["instance_id"],
-                                timeout_s=300, profile=state["profile"])
+        await asyncio.to_thread(
+            call,
+            "compute",
+            "instance",
+            "stop",
+            "--id",
+            state["instance_id"],
+            timeout_s=300,
+            profile=state["profile"],
+        )
         print(f"{time.perf_counter() - started:.1f}s: stop returned")
 
     stopper = asyncio.create_task(stop_vm())
     tokens = 0
     try:
-        async for event in transport.stream(request("Write a very long, detailed history of the Roman Empire.", 4000)):
+        async for event in transport.stream(
+            request("Write a very long, detailed history of the Roman Empire.", 4000)
+        ):
             if event.get("type") == "delta":
                 tokens += len(event.get("token_ids", []))
             events.append((round(time.perf_counter() - started, 2), event.get("type")))
@@ -228,9 +283,12 @@ async def resume(args, states):
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(message)s")
     first, second = states
     pool = host_module.VmEnginePool(
-        environment="dev", revision="0" * 40, credentials={},
+        environment="dev",
+        revision="0" * 40,
+        credentials={},
         database_path=f"/tmp/nst/router-{uuid.uuid4().hex[:6]}.db",
-        lambda_control=False, deepseek_scaler=False,
+        lambda_control=False,
+        deepseek_scaler=False,
         modal_engine=lambda model: (_ for _ in ()).throw(RuntimeError("no Modal in this test")),
         deepinfer=SimpleNamespace(aclose=lambda: None),
     )
@@ -261,8 +319,16 @@ async def resume(args, states):
         replicas["B"].in_flight = 0
         stop_at = stamp()
         print(f"{stop_at}s: stopping A (Nebius stop = ACPI shutdown, the preemption path)")
-        await asyncio.to_thread(call, "compute", "instance", "stop", "--id", first["instance_id"],
-                                timeout_s=300, profile=first["profile"])
+        await asyncio.to_thread(
+            call,
+            "compute",
+            "instance",
+            "stop",
+            "--id",
+            first["instance_id"],
+            timeout_s=300,
+            profile=first["profile"],
+        )
         print(f"{stamp()}s: A stop returned")
 
     async def watch_first():
@@ -279,7 +345,9 @@ async def resume(args, states):
     preempt, watch = asyncio.create_task(preempt_first()), asyncio.create_task(watch_first())
     events, outcome, owners_text = [], "completed", {"before": "", "after": ""}
     try:
-        async for event in pool.stream_generate(MODEL, SimpleNamespace(generation_id=body["generation_id"]), None):
+        async for event in pool.stream_generate(
+            MODEL, SimpleNamespace(generation_id=body["generation_id"]), None
+        ):
             events.append((stamp(), event))
             if event.get("type") == "delta":
                 owners_text["before" if stop_at is None else "after"] += event.get("text", "")
@@ -289,34 +357,52 @@ async def resume(args, states):
     await preempt
     kinds = [e.get("type") for _, e in events]
     deltas = [(t, e) for t, e in events if e.get("type") == "delta"]
-    gaps = [round(b[0] - a[0], 1) for a, b in zip(deltas, deltas[1:])]
+    gaps = [round(b[0] - a[0], 1) for a, b in itertools.pairwise(deltas)]
     final = events[-1][1] if events else {}
     text = "".join(e.get("text", "") for _, e in deltas)
     transitions = [h for i, h in enumerate(health_log) if i == 0 or h[1] != health_log[i - 1][1]]
     print(f"client outcome: {outcome}")
-    print(f"events: {len(events)} ({kinds.count('ready')} ready, {kinds.count('delta')} delta, "
-          f"final={kinds[-1:] == ['final']})")
+    print(
+        f"events: {len(events)} ({kinds.count('ready')} ready, {kinds.count('delta')} delta, "
+        f"final={kinds[-1:] == ['final']})"
+    )
     print(f"A /health transitions: {transitions}")
-    print(f"largest pause between deltas: {max(gaps) if gaps else None}s at "
-          f"{deltas[gaps.index(max(gaps)) + 1][0] if gaps else None}s")
-    print(f"final: finish={final.get('choices', [{}])[0].get('finish_reason')} prompt_tokens="
-          f"{final.get('prompt_tokens')} completion_tokens={final.get('completion_tokens')} "
-          f"delta tokens={sum(len(e.get('token_ids') or []) for _, e in deltas)}")
+    print(
+        f"largest pause between deltas: {max(gaps) if gaps else None}s at "
+        f"{deltas[gaps.index(max(gaps)) + 1][0] if gaps else None}s"
+    )
+    print(
+        f"final: finish={final.get('choices', [{}])[0].get('finish_reason')} prompt_tokens="
+        f"{final.get('prompt_tokens')} completion_tokens={final.get('completion_tokens')} "
+        f"delta tokens={sum(len(e.get('token_ids') or []) for _, e in deltas)}"
+    )
     print(f"final text == streamed text: {final.get('choices', [{}])[0].get('text') == text}")
     seam = len(owners_text["before"])
-    print(f"text around the stop request: ...{text[max(0, seam - 150):seam]!r} || {text[seam:seam + 150]!r}...")
+    print(
+        f"text around the stop request: ...{text[max(0, seam - 150) : seam]!r} || {text[seam : seam + 150]!r}..."
+    )
     for replica in replicas.values():
         await replica.transport.aclose()
 
 
 def delete(args, state):
-    call("compute", "instance", "delete", "--id", state["instance_id"], timeout_s=300, profile=state["profile"])
+    call(
+        "compute",
+        "instance",
+        "delete",
+        "--id",
+        state["instance_id"],
+        timeout_s=300,
+        profile=state["profile"],
+    )
     print("deleted", state["instance_id"])
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("step", choices=["launch", "wait", "probe", "preempt", "resume", "delete", "show"])
+    parser.add_argument(
+        "step", choices=["launch", "wait", "probe", "preempt", "resume", "delete", "show"]
+    )
     parser.add_argument("--second", default="")
     parser.add_argument("--max-tokens", type=int, default=12000)
     parser.add_argument("--state", required=True)
