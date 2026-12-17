@@ -39,6 +39,7 @@ from flash.serving.src.engine.model_config import (
     tool_parser_for,
 )
 from flash.serving.src.engine.reasoning_usage import reasoning_token_ids
+from flash.serving.src.engine.restore_guard import watch_restored_replica
 from flash.serving.src.engine.support import (
     _adapter_cache_path,
     _adapter_cache_ready,
@@ -96,6 +97,8 @@ class _LoraEngineImpl(TextPromptTokenizer):
 
         self._replica_id = uuid.uuid4().hex
         self._replica_in_flight_requests = 0
+        self._replica_inputs_seen = 0
+        self._replica_generations_finished = 0
         self._replica_first_request_pending = True
         self._replica_boot_duration_seconds = None
         self.settings = Settings()
@@ -206,11 +209,27 @@ class _LoraEngineImpl(TextPromptTokenizer):
         await self.engine.wake_up()
         await self._prove_generation()
         self._start_serving(time.monotonic() - started)
+        self._restored_at = time.monotonic()
+        self._restore_guard_task = asyncio.create_task(watch_restored_replica(self))
         print(
             f"serving: {self.base_model} woke from memory snapshot in "
             f"{self._replica_boot_duration_seconds:.1f}s",
             flush=True,
         )
+
+    def _note_input(self) -> None:
+        """Count an input reaching this replica; log how long the first took after a restore."""
+        seen = getattr(self, "_replica_inputs_seen", 0)
+        self._replica_inputs_seen = seen + 1
+        restored_at = getattr(self, "_restored_at", None)
+        if seen == 0 and restored_at is not None:
+            import time
+
+            print(
+                f"serving: first input reached restored {self.base_model} replica "
+                f"{time.monotonic() - restored_at:.1f}s after wake",
+                flush=True,
+            )
 
     async def _prove_generation(self) -> None:
         """One greedy base-model token: CUDA graphs, weights and KV must all work after wake."""
@@ -234,11 +253,12 @@ class _LoraEngineImpl(TextPromptTokenizer):
 
     async def _shutdown(self) -> None:
         """Finish background tasks on their serving loop before Modal closes it."""
-        monitor = getattr(self, "_liveness_task", None)
-        if monitor is not None:
-            monitor.cancel()
-            await asyncio.wait_for(asyncio.gather(monitor, return_exceptions=True), timeout=5.0)
-            self._liveness_task = None
+        for name in ("_liveness_task", "_restore_guard_task"):
+            task = getattr(self, name, None)
+            if task is not None:
+                task.cancel()
+                await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=5.0)
+                setattr(self, name, None)
         engine = getattr(self, "engine", None)
         if engine is None:
             return
@@ -285,6 +305,9 @@ class _LoraEngineImpl(TextPromptTokenizer):
                 return
             requests = int(self._replica_in_flight_requests) - 1
             self._replica_in_flight_requests = max(0, requests)
+            self._replica_generations_finished = (
+                getattr(self, "_replica_generations_finished", 0) + 1
+            )
         except Exception:
             # a broken counter must not replace a successful generation with an error.
             self._replica_in_flight_requests = 0

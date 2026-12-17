@@ -306,6 +306,7 @@ def engine_class(
             record_dict: dict[str, Any],
             deployment_generation: str | None = None,
         ) -> dict[str, Any]:
+            self._note_input()
             return await self._register(record_dict, deployment_generation)
 
         @modal.method()
@@ -316,6 +317,7 @@ def engine_class(
             expected_checkpoint: str | None = None,
             generation_id: str | None = None,
         ) -> dict[str, Any]:
+            self._note_input()
             return await self._generate(
                 payload_dict, record_dict, expected_checkpoint, generation_id
             )
@@ -333,6 +335,7 @@ def engine_class(
         ) -> dict[str, Any]:
             from flash.serving.src.stream_channel.engine import stream_generate_call
 
+            self._note_input()
             # A regular async invocation avoids Modal's generator-output drain on
             # disconnect, which can time out and kill a shared GPU replica.
             return await stream_generate_call(
@@ -353,10 +356,12 @@ def engine_class(
             model_id: str,
             expected_generation: str | None = None,
         ) -> dict[str, Any]:
+            self._note_input()
             return await self._unregister(org_id, model_id, expected_generation)
 
         @modal.method()
         async def health(self) -> dict[str, Any]:
+            self._note_input()
             result = self._health()
             return await result if hasattr(result, "__await__") else result
 

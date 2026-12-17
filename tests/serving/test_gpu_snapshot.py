@@ -174,9 +174,16 @@ def test_snapshot_boot_sleeps_and_restore_rebuilds_replica_state(
             assert engine._replica_first_request_pending is True
             assert engine._replica_boot_duration_seconds >= 0
             assert not engine._liveness_task.done()
+            # Restored replicas are on probation until they serve (restore_guard).
+            assert not engine._restore_guard_task.done()
+            assert engine._replica_inputs_seen == 0
+            engine._note_input()
+            assert engine._replica_inputs_seen == 1
         finally:
-            engine._liveness_task.cancel()
-            await asyncio.gather(engine._liveness_task, return_exceptions=True)
+            engine.engine = None  # the fake vLLM has no shutdown(); stop only the replica tasks
+            await engine._shutdown()
+            assert engine._liveness_task is None
+            assert engine._restore_guard_task is None
 
     asyncio.run(scenario())
 
