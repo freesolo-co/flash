@@ -196,7 +196,6 @@ class _LoraEngineImpl(TextPromptTokenizer):
         self._self_heal_triggered = False
         self._liveness_task = asyncio.create_task(self._liveness_monitor())
         self._replica_boot_duration_seconds = time.monotonic() - started
-        self._restored_at = time.monotonic()
         self._restore_guard_task = asyncio.create_task(watch_restored_replica(self))
         print(
             f"serving: {self.base_model} woke from memory snapshot in "
@@ -206,15 +205,6 @@ class _LoraEngineImpl(TextPromptTokenizer):
 
     def _note_input(self) -> None:
         self._replica_inputs_seen = getattr(self, "_replica_inputs_seen", 0) + 1
-        restored_at = getattr(self, "_restored_at", None)
-        if self._replica_inputs_seen == 1 and restored_at is not None:
-            import time
-
-            print(
-                f"serving: first input reached restored {self.base_model} replica "
-                f"{time.monotonic() - restored_at:.1f}s after wake",
-                flush=True,
-            )
 
     async def _prove_generation(self) -> None:
         """One greedy token: weights, CUDA graphs and KV cache must all work after wake."""
