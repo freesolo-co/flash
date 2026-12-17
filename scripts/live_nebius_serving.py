@@ -418,7 +418,8 @@ async def fleet(args, state):
     ledger = SqliteLedger(
         open_database(f"/tmp/nst/fleet-{uuid.uuid4().hex[:6]}.db"), "nebius_leases"
     )
-    spot = NebiusFleet(settings, ledger, "dev")
+    # Its own owner label: the test's reap sees only its VM, and deployed hosts never see it.
+    spot = NebiusFleet(settings, ledger, "dev", owner_label="flash-serving-test")
     candidates = await spot._candidates(MODEL)
     print(
         "candidates:",

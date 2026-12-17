@@ -164,10 +164,16 @@ class StormGuard:
 class NebiusFleet:
     provider = "nebius"
 
-    def __init__(self, settings, ledger, environment, *, cli=None, clock=time.time):
+    def __init__(
+        self, settings, ledger, environment, *, cli=None, clock=time.time, owner_label=OWNER_LABEL
+    ):
         if environment not in {"main", "dev"}:
             raise ValueError("Nebius fleet must use the main or dev environment")
+        if not owner_label.startswith(OWNER_LABEL):
+            raise ValueError("Nebius serving owner label must start with flash-serving")
         self.settings, self.ledger, self.environment = settings, ledger, environment
+        # A test fleet passes its own label: it then neither reaps nor is reaped by deployed hosts.
+        self.owner_label = owner_label
         self.cli = cli or NebiusCli()
         self.clock = clock
         self.sites = {site.key: site for site in settings.sites}
@@ -184,7 +190,7 @@ class NebiusFleet:
 
     def labels(self, owner):
         return {
-            "flash-owner": OWNER_LABEL,
+            "flash-owner": self.owner_label,
             "flash-environment": self.environment,
             "flash-replica": owner,
         }
@@ -198,7 +204,7 @@ class NebiusFleet:
     def _ours(self, item):
         labels = _labels(item)
         return (
-            labels.get("flash-owner") == OWNER_LABEL
+            labels.get("flash-owner") == self.owner_label
             and labels.get("flash-environment") == self.environment
         )
 
@@ -211,7 +217,7 @@ class NebiusFleet:
         return prices
 
     async def _site_usage(self, site):
-        """(preemptible VMs, public IPs, this environment's serving VMs) the site holds now."""
+        """(preemptible VMs, public IPs, Flash serving VMs) the site holds now."""
         rows = await self.cli.items(
             "compute", "instance", "list", "--parent-id", site.project_id, profile=site.profile
         )
@@ -220,7 +226,10 @@ class NebiusFleet:
             1 for row in live if (row.get("spec") or {}).get("preemptible") is not None
         )
         public = sum(1 for row in live if _has_public_ip(row))
-        serving = sum(1 for row in live if _labels(row).get("flash-owner") == OWNER_LABEL)
+        # Every Flash serving VM (any environment or test) counts toward the site's serving cap.
+        serving = sum(
+            1 for row in live if str(_labels(row).get("flash-owner", "")).startswith(OWNER_LABEL)
+        )
         return preemptible, public, serving
 
     async def _candidates(self, model):

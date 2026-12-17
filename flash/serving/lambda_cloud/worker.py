@@ -158,7 +158,6 @@ def create_app(engine, token, *, canary_lane=None, drain=None):
             await engine._shutdown()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-
     app.state.generation_leases = leases
     app.state.drain = drain
 
@@ -203,8 +202,8 @@ def create_app(engine, token, *, canary_lane=None, drain=None):
     async def renew_lease(request: Request):
         body = await request.json()
         generation_id = body.get("generation_id")
-        # Renewals of running generations continue while draining; new ones go elsewhere.
-        if drain.draining and generation_id not in active and generation_id not in leases.entries:
+        known = generation_id in active or generation_id in leases.entries
+        if drain.draining and not known:  # running generations renew; new ones go elsewhere
             return JSONResponse({"kind": "draining"}, status_code=503)
         leases.renew(generation_id)
         return {"ok": True}
@@ -251,21 +250,7 @@ def create_app(engine, token, *, canary_lane=None, drain=None):
     async def generate(request: Request):
         body = await request.json()
         async with admission(body) as args:
-            task = asyncio.create_task(engine._generate(*args))
-            try:
-                while not task.done():
-                    if await request.is_disconnected():
-                        raise asyncio.CancelledError
-                    if drain.migrate_now:
-                        # Nothing reached the client: the router runs it again elsewhere.
-                        return JSONResponse({"kind": "migrate"}, status_code=503)
-                    await asyncio.wait({task}, timeout=0.25)
-                return await task
-            finally:
-                if not task.done():
-                    task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await task
+            return await _buffered(engine._generate(*args), request, drain)
 
     @app.post("/stream")
     async def stream(request: Request):
@@ -301,6 +286,25 @@ def create_app(engine, token, *, canary_lane=None, drain=None):
         return StreamingResponse(events(), media_type="application/x-ndjson")
 
     return app
+
+
+async def _buffered(call, request, drain):
+    """Run a buffered generation until it finishes, the client leaves, or the drain hands it back
+    (nothing reached the client, so the router runs it again elsewhere)."""
+    task = asyncio.create_task(call)
+    try:
+        while not task.done():
+            if await request.is_disconnected():
+                raise asyncio.CancelledError
+            if drain.migrate_now:
+                return JSONResponse({"kind": "migrate"}, status_code=503)
+            await asyncio.wait({task}, timeout=0.25)
+        return await task
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
 
 def _resume_kwargs(body):

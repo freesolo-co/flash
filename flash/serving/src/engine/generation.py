@@ -522,7 +522,56 @@ def _resume_state(
         raise ResumeUnsupportedError("resume supports single-choice generations only")
     if len(token_ids) >= payload.max_tokens:
         raise ResumeUnsupportedError("resume has no tokens left to generate")
+    if payload.frequency_penalty or payload.presence_penalty:
+        # vLLM applies these to output tokens only; the resumed tokens would be in the prompt.
+        raise ResumeUnsupportedError("resume is not supported with frequency or presence penalty")
     return [int(value) for value in token_ids], text
+
+
+def _resume_prompt(
+    owner: Any, prompt_input: dict[str, Any], resume_ids: list[int]
+) -> dict[str, Any]:
+    """The rendered prompt continued by the resumed tokens (a new dict and list: the rendered ids
+    may be a cached object)."""
+    if "prompt_token_ids" not in prompt_input:
+        owner._close_prompt_images(prompt_input)
+        raise ResumeUnsupportedError("resume is not supported for image prompts")
+    return {**prompt_input, "prompt_token_ids": [*prompt_input["prompt_token_ids"], *resume_ids]}
+
+
+def _seed_resume(
+    owner: Any,
+    payload: OpenAIGenerateRequest,
+    resume_ids: list[int],
+    resume_text: str,
+    choice_state: dict[int, _ChoiceState],
+    completion_ids: list[int],
+    reasoning_counter: Any,
+    tool_parsers: dict[int, Any],
+) -> str:
+    """Continue as the earlier worker would have: its tokens count as completion tokens, and the
+    tool parser and reasoning counter have seen them. Returns the text it had not released yet."""
+    if not resume_ids:
+        return ""
+    tokenizer = getattr(owner, "tokenizer", None)
+    if payload.stop:
+        generated = (
+            tokenizer.decode(resume_ids, skip_special_tokens=True)
+            if tokenizer is not None
+            else None
+        )
+        if not isinstance(generated, str) or _stop_may_span(generated, payload.stop):
+            raise ResumeUnsupportedError("a stop sequence may span the resume point")
+    completion_ids.extend(resume_ids)
+    choice_state[0]["token_ids"].extend(resume_ids)
+    choice_state[0]["text"] = resume_text
+    reasoning_counter.consume(0, resume_ids)
+    if 0 not in tool_parsers:
+        return _held_back_text(owner, resume_ids, resume_text)
+    if tokenizer is None:
+        raise ResumeUnsupportedError("resume with tools needs the engine tokenizer")
+    tool_parsers[0].feed(tokenizer.decode(resume_ids, skip_special_tokens=True))
+    return ""
 
 
 def _held_back_text(owner: Any, token_ids: list[int], sent: str) -> str:
@@ -546,6 +595,29 @@ def _stop_may_span(text: str, stop: str | list[str] | None) -> bool:
     earlier generation, so only a proper prefix at the end matters."""
     stops = [stop] if isinstance(stop, str) else list(stop or [])
     return any(text.endswith(value[:k]) for value in stops for k in range(1, len(value)))
+
+
+def _stream_tool_parsers(payload: OpenAIGenerateRequest) -> dict[int, Any]:
+    active_tools = _active_tools(payload)
+    if active_tools is None:
+        return {}
+    parallel = payload.parallel_tool_calls is not False
+    return {
+        index: ToolCallStreamParser(active_tools, parallel=parallel) for index in range(payload.n)
+    }
+
+
+def _hand_back(
+    migrate_check: Callable[[], bool] | None, choice_state: dict[int, _ChoiceState]
+) -> bool:
+    """Whether to hand the generation to another worker now. Checked between native batches only,
+    so every token produced so far was sent, and never once a choice finished, so its terminal
+    events always go out."""
+    return bool(
+        migrate_check is not None
+        and migrate_check()
+        and all(state["finish_reason"] is None for state in choice_state.values())
+    )
 
 
 async def stream_generate(
@@ -583,14 +655,7 @@ async def stream_generate(
     start = time.monotonic()
     prompt_input = await owner._prepare_prompt_input(payload, thinking)
     if resume_ids:
-        if "prompt_token_ids" not in prompt_input:
-            owner._close_prompt_images(prompt_input)
-            raise ResumeUnsupportedError("resume is not supported for image prompts")
-        # A new dict and list: the rendered prompt ids may be a cached object.
-        prompt_input = {
-            **prompt_input,
-            "prompt_token_ids": [*prompt_input["prompt_token_ids"], *resume_ids],
-        }
+        prompt_input = _resume_prompt(owner, prompt_input, resume_ids)
         sampling.max_tokens = payload.max_tokens - len(resume_ids)
     if payload._cache_namespace is not None:
         prompt_input["cache_salt"] = payload._cache_namespace
@@ -601,42 +666,9 @@ async def stream_generate(
     choice_state: dict[int, _ChoiceState] = {
         index: {"text": "", "token_ids": [], "finish_reason": None} for index in range(payload.n)
     }
-    active_tools = _active_tools(payload)
-    tool_parsers = (
-        {
-            index: ToolCallStreamParser(
-                active_tools, parallel=payload.parallel_tool_calls is not False
-            )
-            for index in range(payload.n)
-        }
-        if active_tools is not None
-        else {}
-    )
-    held_back = ""
-    if resume_ids and payload.stop:
-        tokenizer = getattr(owner, "tokenizer", None)
-        generated = (
-            tokenizer.decode(resume_ids, skip_special_tokens=True)
-            if tokenizer is not None
-            else None
-        )
-        if not isinstance(generated, str) or _stop_may_span(generated, payload.stop):
-            owner._close_prompt_images(prompt_input)
-            raise ResumeUnsupportedError("a stop sequence may span the resume point")
-    if resume_ids:
-        # Continue as the earlier worker would have: its tokens count as completion tokens, the
-        # tool parser and reasoning counter have seen them, and nothing it streamed is repeated.
-        completion_ids.extend(resume_ids)
-        choice_state[0]["token_ids"].extend(resume_ids)
-        choice_state[0]["text"] = resume_text
-        reasoning_counter.consume(0, resume_ids)
-        if 0 in tool_parsers:
-            tokenizer = getattr(owner, "tokenizer", None)
-            if tokenizer is None:
-                raise ResumeUnsupportedError("resume with tools needs the engine tokenizer")
-            tool_parsers[0].feed(tokenizer.decode(resume_ids, skip_special_tokens=True))
-        else:
-            held_back = _held_back_text(owner, resume_ids, resume_text)
+    tool_parsers = _stream_tool_parsers(payload)
+    seeded = (choice_state, completion_ids, reasoning_counter, tool_parsers)
+    held_back = _seed_resume(owner, payload, resume_ids, resume_text, *seeded)
     usage_kwargs = {
         "start": start,
         "time_to_first_token_seconds": None,
@@ -681,15 +713,16 @@ async def stream_generate(
         }
         if held_back:
             choice_state[0]["text"] += held_back
+            usage = _usage_fields(
+                first_output, completion_ids, include_token_ids=False, **usage_kwargs
+            )
             yield {
                 "type": "delta",
                 "index": 0,
                 "text": held_back,
                 "logprobs": None,
                 "token_ids": [],
-                **_usage_fields(
-                    first_output, completion_ids, include_token_ids=False, **usage_kwargs
-                ),
+                **usage,
             }
         current = first_output
         last_output = first_output
@@ -700,15 +733,8 @@ async def stream_generate(
                     current, payload, choice_state, completion_ids, tool_parsers, usage_kwargs
                 ):
                     yield event
-                if (
-                    migrate_check is not None
-                    and migrate_check()
-                    and all(state["finish_reason"] is None for state in choice_state.values())
-                ):
-                    # Hand the generation back between native batches, never inside one: every
-                    # token produced so far was sent, and a finished choice always reaches its
-                    # terminal events. Closing the output stream (finally) aborts the request.
-                    yield {"type": "migrate"}
+                if _hand_back(migrate_check, choice_state):
+                    yield {"type": "migrate"}  # closing the output stream aborts the request
                     return
                 try:
                     current = await anext(output_stream)

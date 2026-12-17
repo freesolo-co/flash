@@ -122,6 +122,8 @@ def test_resume_emits_text_the_failed_worker_held_back(modal_app_module):
             {"token_ids": [1], "text": ""},
             "structured",
         ),
+        ({"frequency_penalty": 0.5}, {"token_ids": [1], "text": ""}, "penalty"),
+        ({"presence_penalty": -0.5}, {"token_ids": [1], "text": ""}, "penalty"),
     ],
 )
 def test_unsupported_resumes_are_refused(modal_app_module, payload, resume, match):

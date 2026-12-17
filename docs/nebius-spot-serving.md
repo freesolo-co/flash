@@ -187,7 +187,8 @@ error** for a preempted generation.
   earlier worker generated but had not released yet (partial UTF-8) is emitted first, so the
   client's text is complete.
 - **Refused (the client gets the original failure):** structured outputs and forced tool choice
-  (the grammar would restart), image prompts, `n > 1`, no tokens left, and a resume point that may
+  (the grammar would restart), frequency or presence penalties (vLLM applies them to output
+  tokens only), image prompts, `n > 1`, no tokens left, and a resume point that may
   sit inside a stop sequence (the generated text ends with a proper prefix of a stop string: vLLM
   matches stops only against its own output).
 - Seeded sampling: the continuation is a valid sample, not bit-identical to an uninterrupted run.

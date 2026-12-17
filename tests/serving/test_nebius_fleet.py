@@ -127,9 +127,9 @@ class FakeCli:
         raise NebiusApiError(code="NotFound")
 
 
-def make_fleet(tmp_path, cli, spot=None, environment="main"):
+def make_fleet(tmp_path, cli, spot=None, environment="main", **kwargs):
     ledger = SqliteLedger(open_database(str(tmp_path / "s.db")), "nebius_leases")
-    return NebiusFleet(spot or settings(), ledger, environment, cli=cli)
+    return NebiusFleet(spot or settings(), ledger, environment, cli=cli, **kwargs)
 
 
 def render(site_):
@@ -396,6 +396,7 @@ def test_reap_deletes_preempted_and_unrecorded_vms_but_never_training_or_other_e
         row(US.project_id, "flash-main-orphan", serving, rid="orphan"),
         row(US.project_id, "train", {"flash-owner": "flash-training"}, "STOPPED", rid="train"),
         row(US.project_id, "devvm", {**serving, "flash-environment": "dev"}, rid="dev"),
+        row(US.project_id, "test", {**serving, "flash-owner": "flash-serving-test"}, rid="test"),
     ]
     result = run(fleet.reap())
     assert sorted(cli.deleted) == sorted([vm["metadata"]["id"], "orphan"])
@@ -978,5 +979,35 @@ def test_shadows_do_not_hold_the_scale_down_floor(monkeypatch):
         await pool.tick()
         assert not production.retiring  # the only routable worker stays at the floor
         assert not shadow.retiring
+
+    run(go())
+
+
+def test_a_test_fleet_reaps_only_its_own_label(tmp_path):
+    cli = FakeCli({("us-central1", H100): "1.0"})
+    fleet = make_fleet(tmp_path, cli, settings(US), owner_label="flash-serving-test")
+    serving = {"flash-owner": "flash-serving", "flash-environment": "main"}
+    cli.instances[US.project_id] = [
+        row(US.project_id, "deployed", serving, rid="deployed"),
+        row(US.project_id, "test", {**serving, "flash-owner": "flash-serving-test"}, rid="test"),
+    ]
+    run(fleet.reap())
+    assert cli.deleted == ["test"]  # the unrecorded test VM; never the deployed worker
+    with pytest.raises(ValueError, match="flash-serving"):
+        make_fleet(tmp_path, cli, settings(US), owner_label="flash-training")
+
+
+def test_an_adopted_surge_still_replaces_a_lambda_worker(monkeypatch):
+    async def go():
+        pool = LambdaPool(BASE, SpotHost())
+        _capture_starts(pool, monkeypatch)
+        await PrimaryPool(pool).update_autoscaler.aio(min_containers=1, max_containers=2)
+        # After a host restart: a full pool plus a ready Spot surge, all flags lost.
+        lambdas = [_ready(pool, "l1", in_flight=1), _ready(pool, "l2")]
+        _ready(pool, "spot", provider="nebius")
+        await pool.tick()
+        assert [r.owner for r in lambdas if r.retiring] == ["l2"]
+        await pool.tick()
+        assert [r.owner for r in lambdas if r.retiring] == ["l2"]  # one, not more
 
     run(go())

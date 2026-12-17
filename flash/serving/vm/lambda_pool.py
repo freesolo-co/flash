@@ -320,7 +320,15 @@ class LambdaPool:
         self.start(replica)
 
     def _finish_rebalance(self, current):
-        for spot in [r for r in current if r.rebalance and r.ready]:
+        finishing = [r for r in current if r.rebalance and r.ready]
+        if not any(r.rebalance for r in current):
+            # A surge adopted after a host restart has lost its flag: a ready Spot worker in a
+            # pool over its limit still replaces a Lambda one.
+            active = [r for r in current if not r.retiring]
+            spot = [r for r in active if r.provider == "nebius" and r.ready]
+            if spot and len(active) > self.maximum:
+                finishing = spot[:1]
+        for spot in finishing:
             spot.rebalance = False
             lambdas = [r for r in current if r.provider == "lambda" and r.ready and not r.retiring]
             if not lambdas:
