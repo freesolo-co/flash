@@ -9,8 +9,6 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
-from flash.engine.worker.train.rl.child.inert_groups import ZERO_ADVANTAGE_GROUP_FRACTION
-
 # Every scalar consumed by the parent's step accounting. The complete record stays in
 # step_metrics.jsonl; only this bounded record crosses stdout alongside Ray's other writers.
 _METRIC_KEYS = (
@@ -24,7 +22,7 @@ _METRIC_KEYS = (
     "response_length/mean",
     "response_length/clip_ratio",
     "timing_s/step",
-    ZERO_ADVANTAGE_GROUP_FRACTION,
+    "flash/zero_adv_frac",
 )
 
 

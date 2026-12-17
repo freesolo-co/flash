@@ -29,15 +29,10 @@ LOSS_AGG_MODES = (
     "seq-mean-token-sum",
 )
 
-# ``[train] loss_horizon``: the length every response's token sum is divided by under
-# "seq-mean-token-sum-norm". "micro_batch" (default, the pinned verl's behaviour when
-# actor.loss_scale_factor is unset) uses the longest response of each update micro-batch, so a
-# row's weight depends on which rows share its micro-batch. "max_response" pins it to the run's
-# response cap -- Dr. GRPO's constant -- so every row of every step gets the same weight, and
-# zero-advantage groups can leave the update without changing anyone else's gradient.
+# ``[train] loss_horizon``: what "seq-mean-token-sum-norm" divides by. "micro_batch" (verl's
+# default) is each micro-batch's longest response; "max_response" is the response cap (Dr. GRPO).
 LOSS_HORIZONS = ("micro_batch", "max_response")
 DEFAULT_LOSS_HORIZON = "micro_batch"
-_HORIZON_AGG_MODE = "seq-mean-token-sum-norm"
 
 DEFAULT_POLICY_LOSS = "ppo"
 # Registered by flash/engine/worker/train/rl/child/policy_losses.py in the actor process.
@@ -110,23 +105,18 @@ def normalize_loss_agg_mode(value: object) -> str | None:
     return _normalized_choice(value, LOSS_AGG_MODES, "loss_agg_mode")
 
 
-def normalize_loss_horizon(value: object) -> str | None:
-    """Canonical loss horizon, None when unset; ValueError names the accepted values."""
-    return _normalized_choice(value, LOSS_HORIZONS, "loss_horizon")
-
-
-def validate_loss_horizon(
-    policy_loss: str | None, loss_agg_mode: str | None, loss_horizon: str | None
-) -> None:
-    """Reject a horizon the effective aggregation would silently ignore."""
-    if loss_horizon is None or loss_horizon == DEFAULT_LOSS_HORIZON:
-        return
-    _, _, effective = resolve_policy_loss(policy_loss, loss_agg_mode)
-    if effective != _HORIZON_AGG_MODE:
+def normalize_loss_horizon(
+    value: object, policy_loss: str | None, loss_agg_mode: str | None
+) -> str | None:
+    """Canonical loss horizon, None when unset; rejects one the aggregation would ignore."""
+    horizon = _normalized_choice(value, LOSS_HORIZONS, "loss_horizon")
+    agg = resolve_policy_loss(policy_loss, loss_agg_mode)[2]
+    if horizon not in (None, DEFAULT_LOSS_HORIZON) and agg != "seq-mean-token-sum-norm":
         raise ValueError(
-            f'train.loss_horizon = "{loss_horizon}" only applies to loss_agg_mode '
-            f'"{_HORIZON_AGG_MODE}"; this run aggregates "{effective}"'
+            f'train.loss_horizon = "{horizon}" only applies to loss_agg_mode '
+            f'"seq-mean-token-sum-norm"; this run aggregates "{agg}"'
         )
+    return horizon
 
 
 def validate_policy_loss_pair(policy_loss: str | None, loss_agg_mode: str | None) -> None:

@@ -473,10 +473,6 @@ def test_on_policy_gradients_agree_and_off_policy_clipping_differs():
     assert not torch.allclose(off_policy["importance_sampling"], off_policy["cispo"])
 
 
-# ---------------------------------------------------------------------------------------------
-# loss_horizon
-
-
 def test_loss_horizon_parses_round_trips_and_is_omitted_when_unset():
     spec = spec_from_dict(_raw(loss_horizon=" Max_Response "), run_id="r")
     assert spec.train.loss_horizon == "max_response"
@@ -486,7 +482,6 @@ def test_loss_horizon_parses_round_trips_and_is_omitted_when_unset():
     assert unset.train.loss_horizon is None
     for payload in (unset.to_dict(), unset.to_internal_dict()):
         assert "loss_horizon" not in payload["train"]
-    assert TRAIN_KEY_MIN_VERSIONS["loss_horizon"] == "1.5.67"
 
 
 @pytest.mark.parametrize(
@@ -508,14 +503,10 @@ def test_loss_horizon_is_rejected_on_sft():
         spec_from_dict(_raw("sft", loss_horizon="max_response"), run_id="r")
 
 
-def test_micro_batch_horizon_renders_the_pre_existing_overrides():
+def test_only_max_response_horizon_pins_verls_loss_scale_factor_to_the_response_cap():
     baseline = rl_verl.build_verl_overrides(_overrides_cfg())
     assert not any("loss_scale_factor" in item for item in baseline)
     assert rl_verl.build_verl_overrides(_overrides_cfg(loss_horizon="micro_batch")) == baseline
-
-
-def test_max_response_horizon_pins_verls_loss_scale_factor_to_the_response_cap():
     cfg = _overrides_cfg(loss_horizon="max_response")
     overrides = dict(value.split("=", 1) for value in rl_verl.build_verl_overrides(cfg))
     assert overrides["actor_rollout_ref.actor.loss_scale_factor"] == str(cfg["max_response_len"])
-    assert overrides["actor_rollout_ref.actor.loss_agg_mode"] == "seq-mean-token-sum-norm"

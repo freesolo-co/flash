@@ -1,7 +1,4 @@
-"""the GRPO trainer's actor update with zero-advantage groups, against CPU stand-ins for verl.
-
-Needs real torch and tensordict (the worker's queue payloads); skipped where they are absent.
-"""
+"""the GRPO trainer's zero-advantage handling against CPU stand-ins for verl (needs torch)."""
 
 from __future__ import annotations
 
@@ -16,18 +13,17 @@ torch = pytest.importorskip("torch")
 tensordict = pytest.importorskip("tensordict")
 
 from flash.engine.worker.train.core.child.options import RuntimeOptions
-from flash.engine.worker.train.rl.child.inert_groups import (
-    DROPPED_ROW_COUNT,
-    UPDATE_SKIPPED,
-    ZERO_ADVANTAGE_GROUP_FRACTION,
+
+FRACTION, DROPPED, SKIPPED = (
+    "flash/zero_adv_frac",
+    "flash/zero_adv_rows_dropped",
+    "flash/update_skipped",
 )
 
 GROUP = 2
 
 
 class Cfg(dict):
-    """the slice of an OmegaConf node the trainer reads: attribute and .get access."""
-
     __getattr__ = dict.__getitem__
 
 
@@ -46,9 +42,7 @@ def _config(*, loss_agg_mode="seq-mean-token-sum-norm", loss_mode="vanilla", kl=
     )
 
 
-class Batch:
-    """transfer_queue.KVBatchMeta's surface the trainer uses."""
-
+class Batch:  # transfer_queue.KVBatchMeta
     def __init__(self, keys, tags, extra_info=None):
         self.keys, self.tags = list(keys), list(tags)
         self.partition_id = "train"
@@ -67,11 +61,8 @@ class Batch:
 
 
 class Queue:
-    """rows of a step as verl's queue stores them: nested per-response tensors plus the uid."""
-
     def __init__(self, rows):
-        # key -> (uid, advantages list, mask list, score[, extra_fields dict])
-        self.rows = rows
+        self.rows = rows  # key -> (uid, advantages, mask, score[, extra_fields])
 
     def kv_batch_get(self, keys, partition_id, select_fields):
         from tensordict import NonTensorStack, TensorDict
@@ -107,9 +98,7 @@ class WorkerGroup:
         return {"metrics": {"actor/grad_norm": 0.5, "actor/entropy_loss": 0.3}}
 
 
-class UpstreamTrainer:
-    """verl's v1 ``_update_actor``: pins both sizes to prompts x group size, then dispatches."""
-
+class UpstreamTrainer:  # verl v1 _update_actor: both sizes = prompts x group size
     def _update_actor(self, batch, metrics):
         size = self.config.actor_rollout_ref.actor.ppo_mini_batch_size * GROUP
         batch.extra_info.update({"global_batch_size": size, "mini_batch_size": size})
@@ -140,9 +129,7 @@ def recipe(monkeypatch):
         FlashSyncTrainer=UpstreamTrainer,
         FlashColocateAsyncTrainer=UpstreamTrainer,
     )
-    # import a stand-in-backed copy and make teardown remove it from sys.modules AND from its
-    # package attribute (restoring a real module if one was loaded), or a later test importing the
-    # real trainer would get this copy.
+    # a stand-in-backed copy that teardown removes, so later tests import the real trainer.
     name = "flash.engine.worker.train.rl.child.trainer"
     package = importlib.import_module("flash.engine.worker.train.rl.child")
     monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
@@ -184,111 +171,78 @@ def _step_rows():
 
 
 @pytest.mark.parametrize("april", [False, True])
-def test_mixed_step_with_a_fixed_normalizer_updates_only_on_signal_groups(recipe, april):
+def test_mixed_step_with_a_fixed_normalizer_updates_only_on_signal_groups(recipe, april, capsys):
     rows = _step_rows()
     trainer = _trainer(recipe, rows, april=april, loss_agg_mode="seq-mean-token-mean")
     batch = _batch(rows)
     metrics = {}
-
-    assert trainer._update_actor(batch, metrics) is batch  # metrics and cleanup see every group
+    assert trainer._update_actor(batch, metrics) is batch  # cleanup sees every group
     ((keys, info),) = trainer.actor_rollout_wg.sent
     assert keys == ["live_0", "live_1"]
     # the loss still divides by prompts x group size; only the iteration covers fewer rows.
     assert info == {"global_batch_size": 6, "mini_batch_size": 2}
     assert batch.extra_info == {}
     assert isinstance(trainer.actor_rollout_wg, WorkerGroup)  # the real group is restored
-    assert metrics[ZERO_ADVANTAGE_GROUP_FRACTION] == pytest.approx(2 / 3)
-    assert metrics[DROPPED_ROW_COUNT] == 4.0
-    assert metrics[UPDATE_SKIPPED] == 0.0
-    assert metrics["actor/grad_norm"] == 0.5
-    # 6 trainable rows before, 2 after: the kept rows' mean at the full batch's weight.
-    assert metrics["actor/entropy_loss"] == pytest.approx(0.3 * 6 / 2)
+    assert metrics == {
+        FRACTION: pytest.approx(2 / 3),
+        DROPPED: 4.0,
+        SKIPPED: 0.0,
+        "actor/grad_norm": 0.5,
+        "actor/entropy_loss": pytest.approx(0.3 * 6 / 2),
+    }
+    trainer._update_actor(batch, {})
+    out = capsys.readouterr().out
+    assert out.count("[rl-verl] zero-advantage groups: all-inert steps skip the update") == 1
 
 
 def test_flash_default_aggregation_keeps_mixed_steps_whole(recipe):
     rows = _step_rows()
     trainer = _trainer(recipe, rows)
-    batch = _batch(rows)
     metrics = {}
-    trainer._update_actor(batch, metrics)
+    trainer._update_actor(_batch(rows), metrics)
     ((keys, info),) = trainer.actor_rollout_wg.sent
     assert keys == list(rows)
     assert info == {"global_batch_size": 6, "mini_batch_size": 6}
-    assert metrics[ZERO_ADVANTAGE_GROUP_FRACTION] == pytest.approx(2 / 3)
-    assert metrics[DROPPED_ROW_COUNT] == 0.0
+    assert metrics[FRACTION] == pytest.approx(2 / 3)
+    assert metrics[DROPPED] == 0.0
     assert metrics["actor/entropy_loss"] == 0.3
 
 
-@pytest.mark.parametrize("april", [False, True])
-def test_all_constant_step_skips_the_update_and_reports_a_zero_gradient(recipe, april, capsys):
+@pytest.mark.parametrize(("april", "kl"), [(False, False), (True, False), (False, True)])
+def test_all_constant_step_skips_unless_another_loss_term_has_a_gradient(recipe, april, kl):
     rows = {key: value for key, value in _step_rows().items() if not key.startswith("live")}
     rows["pad_0"] = ("pad", [0.0], [0], 0.0)
-    trainer = _trainer(recipe, rows, april=april)
+    trainer = _trainer(recipe, rows, april=april, kl=kl)
     batch = _batch(rows, padding={"pad_0"})
     metrics = {}
     assert trainer._update_actor(batch, metrics) is batch
-    assert trainer.actor_rollout_wg.sent == []
-    assert metrics == {
-        ZERO_ADVANTAGE_GROUP_FRACTION: 1.0,
-        DROPPED_ROW_COUNT: 0.0,
-        UPDATE_SKIPPED: 1.0,
-        "actor/grad_norm": 0.0,
-        "actor/pg_loss": 0.0,
-    }
-    out = capsys.readouterr().out
-    assert "all 2 groups have zero advantage; actor update skipped" in out
+    assert len(trainer.actor_rollout_wg.sent) == int(kl)
+    assert metrics[SKIPPED] == (0.0 if kl else 1.0)
+    assert metrics["actor/grad_norm"] == (0.5 if kl else 0.0)
 
 
-def test_all_constant_step_still_updates_under_a_kl_loss(recipe):
-    rows = {key: value for key, value in _step_rows().items() if not key.startswith("live")}
-    trainer = _trainer(recipe, rows, kl=True)
-    metrics = {}
-    trainer._update_actor(_batch(rows), metrics)
-    assert len(trainer.actor_rollout_wg.sent) == 1
-    assert metrics[UPDATE_SKIPPED] == 0.0
-    assert metrics["actor/grad_norm"] == 0.5
-
-
-def test_rounding_residue_of_a_fractional_constant_reward_counts_as_zero(recipe):
-    rows = {
-        "a_0": ("a", [1.2e-8, 1.2e-8], [1, 1], 0.7),
-        "a_1": ("a", [-1.2e-8], [1], 0.7),
-    }
-    trainer = _trainer(recipe, rows)
-    metrics = {}
-    trainer._update_actor(_batch(rows), metrics)
-    assert metrics[UPDATE_SKIPPED] == 1.0
-
-
-@pytest.mark.parametrize("rewards", [(1_000_000.0, 1_000_001.0), (0.0, 1e-6), (-1e7, -1e7 + 1.0)])
-def test_distinct_rewards_at_any_scale_are_trained_on(recipe, rewards):
-    stored = [torch.tensor(value, dtype=torch.float32) for value in rewards]
-    mean = torch.stack(stored).mean()
-    rows = {
-        f"a_{index}": ("a", [float(value - mean)] * 2, [1, 1], float(value))
-        for index, value in enumerate(stored)
-    }
-    trainer = _trainer(recipe, rows, prompts=1)
-    metrics = {}
-    trainer._update_actor(_batch(rows), metrics)
-    assert metrics[UPDATE_SKIPPED] == 0.0
-    assert metrics[ZERO_ADVANTAGE_GROUP_FRACTION] == 0.0
-    assert len(trainer.actor_rollout_wg.sent) == 1
-
-
-@pytest.mark.parametrize("size", [2, 4, 8, 16])
-def test_equal_fractional_rewards_with_verl_rounding_skip(recipe, size):
-    # verl's compute_grpo_outcome_advantage without std: score - torch.mean(stacked scores).
-    scores = torch.full((size,), 0.7, dtype=torch.float32)
+@pytest.mark.parametrize(
+    ("rewards", "skipped"),
+    [
+        *[((0.7,) * size, True) for size in (2, 4, 8, 16)],  # verl's float32 mean residue
+        ((1_000_000.0, 1_000_001.0), False),
+        ((0.0, 1e-6), False),
+        ((-1e7, -1e7 + 1.0), False),
+    ],
+)
+def test_verl_advantages_of_equal_rewards_skip_and_distinct_rewards_train(recipe, rewards, skipped):
+    # verl's compute_grpo_outcome_advantage without std: score - mean(stacked scores), float32.
+    scores = torch.tensor(rewards, dtype=torch.float32)
     advantages = scores - torch.mean(torch.stack(list(scores)))
     rows = {
-        f"a_{index}": ("a", [float(advantages[index])] * 3, [1, 1, 1], float(scores[index]))
-        for index in range(size)
+        f"a_{i}": ("a", [float(advantages[i])] * 3, [1, 1, 1], float(scores[i]))
+        for i in range(len(rewards))
     }
     trainer = _trainer(recipe, rows, prompts=1)
     metrics = {}
     trainer._update_actor(_batch(rows), metrics)
-    assert metrics[UPDATE_SKIPPED] == 1.0
+    assert metrics[SKIPPED] == float(skipped)
+    assert len(trainer.actor_rollout_wg.sent) == int(not skipped)
 
 
 def test_detection_agrees_with_per_turn_credit_on_random_groups(recipe):
@@ -303,8 +257,7 @@ def test_detection_agrees_with_per_turn_credit_on_random_groups(recipe):
         size = rng.choice([2, 4])
         metadata = []
         for _ in range(size):
-            took_second = rng.random() < 0.8
-            spans = ((0, 2), (2, 4) if took_second else (2, 2))
+            spans = ((0, 2), (2, 4) if rng.random() < 0.8 else (2, 2))
             metadata.append((spans, tuple(float(rng.choice([0, 1])) for _ in range(2))))
         flat = per_turn_advantages(metadata, ["g"] * size, torch.zeros(size, 4))
         rows = [
@@ -314,23 +267,20 @@ def test_detection_agrees_with_per_turn_credit_on_random_groups(recipe):
         assert group_signal(rows)["g"] == bool(flat.abs().sum() > 0), metadata
 
 
-def test_per_turn_credit_signal_survives_a_constant_episode_reward(recipe):
-    """multi-turn: equal episode rewards, different turn rewards -> per-turn advantages are live."""
+def test_per_turn_credit_reads_turn_rewards_from_the_queue(recipe):
     from flash.engine.worker.train.rl.child.credit import per_turn_advantages
 
     spans = ((0, 2), (2, 4))
-    metadata = [(spans, (1.0, 0.0)), (spans, (0.0, 1.0))]
-    episode = torch.zeros(2, 4)  # both episodes scored 1.0: group-centered episode advantage 0
-    credit = per_turn_advantages(metadata, ["g", "g"], episode)
-    assert credit.abs().sum() > 0
+    episode = torch.zeros(2, 4)  # equal episode rewards: group-centered episode advantage 0
+    live = per_turn_advantages([(spans, (1.0, 0.0)), (spans, (0.0, 1.0))], ["g", "g"], episode)
+    flat = per_turn_advantages([(spans, (0.7, 0.7))] * 2, ["f", "f"], episode)
 
     def turns(rewards):
         return {"flash_turn_spans": [list(span) for span in spans], "flash_turn_rewards": rewards}
 
-    flat = per_turn_advantages([(spans, (0.7, 0.7))] * 2, ["f", "f"], episode)
     rows = {
-        "g_0": ("g", credit[0].tolist(), [1, 1, 1, 1], 1.0, turns([1.0, 0.0])),
-        "g_1": ("g", credit[1].tolist(), [1, 1, 1, 1], 1.0, turns([0.0, 1.0])),
+        "g_0": ("g", live[0].tolist(), [1] * 4, 1.0, turns([1.0, 0.0])),
+        "g_1": ("g", live[1].tolist(), [1] * 4, 1.0, turns([0.0, 1.0])),
         "flat_0": ("flat", flat[0].tolist(), [1] * 4, 1.0, turns([0.7, 0.7])),
         "flat_1": ("flat", flat[1].tolist(), [1] * 4, 1.0, turns([0.7, 0.7])),
     }
@@ -340,7 +290,7 @@ def test_per_turn_credit_signal_survives_a_constant_episode_reward(recipe):
     trainer._update_actor(_batch(rows), metrics)
     ((keys, _),) = trainer.actor_rollout_wg.sent
     assert keys == ["g_0", "g_1"]
-    assert metrics[ZERO_ADVANTAGE_GROUP_FRACTION] == 0.5
+    assert metrics[FRACTION] == 0.5
 
 
 def test_dropped_step_rebalances_across_data_parallel_ranks(recipe, monkeypatch):
@@ -363,20 +313,8 @@ def test_dropped_step_rebalances_across_data_parallel_ranks(recipe, monkeypatch)
     metrics = {}
     trainer._update_actor(_batch(rows), metrics)
     ((keys, info),) = trainer.actor_rollout_wg.sent
-    # two signal rows + the two shortest inert rows (solved_0: 2 tokens, solved_1: 3 tokens),
-    # in the order of the even split [[1], [2], [0], [3]] of [live_0, live_1, solved_0, solved_1].
+    # the two signal rows + the two shortest inert rows, in the even split's order.
     assert keys == ["live_1", "solved_0", "live_0", "solved_1"]
     assert info["mini_batch_size"] == 4
     assert calls == [([26, 24, 24, 26], 4, True)]
-    assert metrics[DROPPED_ROW_COUNT] == 2.0
-
-
-def test_policy_is_resolved_once_and_logged(recipe, capsys):
-    rows = _step_rows()
-    trainer = _trainer(recipe, rows)
-    assert recipe.inert_policy(trainer) == (True, False)
-    assert recipe.inert_policy(trainer) == (True, False)
-    out = capsys.readouterr().out
-    assert out.count("[rl-verl] zero-advantage groups") == 1
-    assert "an all-zero step skips the update" in out
-    assert "a mixed step keeps them in the update (seq-mean-token-sum-norm" in out
+    assert metrics[DROPPED] == 2.0

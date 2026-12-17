@@ -191,7 +191,11 @@ def _algorithm_overrides(cfg: dict) -> list[str]:
         # scale_rewards=none + loss_type=dr_grpo.
         "algorithm.norm_adv_by_std_in_grpo=False",
         f"actor_rollout_ref.actor.loss_agg_mode={cfg['loss_agg_mode']}",
-        *_loss_horizon_overrides(cfg),
+        *(
+            [f"actor_rollout_ref.actor.loss_scale_factor={int(cfg['max_response_len'])}"]
+            if cfg.get("loss_horizon") == "max_response"
+            else []
+        ),
         *_policy_loss_overrides(cfg),
         "algorithm.use_kl_in_reward=False",
         # truncated importance sampling (token-level, cap 2.0): corrects the vllm-rollout vs
@@ -205,17 +209,6 @@ def _algorithm_overrides(cfg: dict) -> list[str]:
         "actor_rollout_ref.rollout.calculate_log_probs=True",
         *_bypass_old_log_prob_overrides(cfg),
     ]
-
-
-def _loss_horizon_overrides(cfg: dict) -> list[str]:
-    """pin seq-mean-token-sum-norm's horizon to the response cap when the run asks for it.
-
-    unset, verl divides each update micro-batch by its own longest response, so a row's weight
-    depends on its micro-batch neighbours; the default renders nothing, exactly as before the key.
-    """
-    if (cfg.get("loss_horizon") or DEFAULT_LOSS_HORIZON) != "max_response":
-        return []
-    return [f"actor_rollout_ref.actor.loss_scale_factor={int(cfg['max_response_len'])}"]
 
 
 def _policy_loss_overrides(cfg: dict) -> list[str]:

@@ -153,7 +153,6 @@ def test_grpo_rejects_mask_emptied_after_advantage_calculation(monkeypatch):
 
 @pytest.mark.parametrize("loss_agg_mode", [None, "seq-mean-token-mean"])
 def test_zero_advantage_groups_through_the_upstream_actor_update(monkeypatch, loss_agg_mode):
-    """production config: all-zero steps skip; mixed steps drop only where the loss allows it."""
     import torch
     from tensordict import NonTensorStack, TensorDict
     from transfer_queue import KVBatchMeta
@@ -167,11 +166,11 @@ def test_zero_advantage_groups_through_the_upstream_actor_update(monkeypatch, lo
     prompts = int(config.data.train_batch_size)
     group = int(config.actor_rollout_ref.rollout.n)
     rows = prompts * group
-    # prompt 0 has signal; every other prompt's group scored a constant reward.
+    # only prompt 0's group has distinct rewards (1, 0) and a nonzero advantage.
     advantages = torch.zeros(rows, 3)
     advantages[0], advantages[1] = 0.5, -0.5
     scores = torch.zeros(rows, 3)
-    scores[0, -1] = 1.0  # prompt 0's rollouts scored 1 and 0; every other group 0 and 0
+    scores[0, -1] = 1.0
     keys = [f"p{index // group}_{index % group}_0" for index in range(rows)]
     fields = TensorDict(
         {
@@ -203,14 +202,9 @@ def test_zero_advantage_groups_through_the_upstream_actor_update(monkeypatch, lo
     assert trainer._update_actor(batch, metrics) is batch
     ((sent_keys, info),) = sent
     assert info["global_batch_size"] == rows
-    if loss_agg_mode is None:  # Flash's default seq-mean-token-sum-norm keeps the batch whole
-        assert sent_keys == keys
-        assert info["mini_batch_size"] == rows
-        assert metrics["actor/entropy_loss"] == pytest.approx(0.2)
-    else:
-        assert sent_keys == keys[:group]
-        assert info["mini_batch_size"] == group
-        assert metrics["actor/entropy_loss"] == pytest.approx(0.2 * prompts)
+    kept = rows if loss_agg_mode is None else group  # default sum-norm keeps the batch whole
+    assert (sent_keys, info["mini_batch_size"]) == (keys[:kept], kept)
+    assert metrics["actor/entropy_loss"] == pytest.approx(0.2 * rows / kept)
     assert metrics["flash/zero_adv_frac"] == pytest.approx((prompts - 1) / prompts)
 
     advantages.zero_()
