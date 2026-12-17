@@ -242,7 +242,8 @@ class NebiusFleet:
         )
         return preemptible, public, serving
 
-    async def _candidates(self, model):
+    async def _priced(self, model):
+        """``[(price, site order, site, gpu)]`` at or under the cap, cheapest first."""
         gpus = gpus_for(model)
         if not gpus:
             raise NoCapacityError(f"no Spot class is approved for {model}")
@@ -252,22 +253,33 @@ class NebiusFleet:
             prices = await self._live_prices()
         except Exception as exc:
             raise NoCapacityError(f"Nebius Spot prices unavailable: {exc!r}") from None
-        order = {key: index for index, key in enumerate(self.sites)}
         priced = []
-        for site in self.sites.values():
+        for index, site in enumerate(self.sites.values()):
             if self.storm.site_blocked(site.key):
                 continue
             for gpu in gpus:
-                platform = SPOT_GPUS[gpu].platform_in(site.region)
-                price = prices.get((site.region, platform))
-                if price is None or price > self.settings.max_usd:
-                    continue
-                if (site.key, gpu) in self._refused:
-                    continue
-                priced.append((price, order[site.key], site, gpu))
+                price = prices.get((site.region, SPOT_GPUS[gpu].platform_in(site.region)))
+                if (
+                    price is not None
+                    and price <= self.settings.max_usd
+                    and (site.key, gpu) not in self._refused
+                ):
+                    priced.append((price, index, site, gpu))
+        return sorted(priced, key=lambda c: (c[0], c[1]))
+
+    async def quote(self, model):
+        """Cheapest Spot USD per GPU-hour under the cap for ``model`` now, or None."""
+        try:
+            priced = await self._priced(model)
+        except NoCapacityError:
+            return None
+        return priced[0][0] if priced else None
+
+    async def _candidates(self, model):
+        priced = await self._priced(model)
         usage = {}
         candidates = []
-        for price, index, site, gpu in sorted(priced, key=lambda c: (c[0], c[1])):
+        for price, index, site, gpu in priced:
             if site.key not in usage:
                 try:
                     usage[site.key] = await self._site_usage(site)

@@ -2,11 +2,19 @@
 
 import re
 import time
+from decimal import Decimal
 
 from flash.serving.app.inference_provider import capacity_for
 
 from .api import LambdaAPIError
-from .config import LEASE_SECONDS, SSH_KEY_NAME, NoCapacityError, placements, select_region
+from .config import (
+    LEASE_SECONDS,
+    SSH_KEY_NAME,
+    NoCapacityError,
+    offers,
+    placements,
+    select_region,
+)
 from .resources import cache_filesystem, firewall
 
 
@@ -30,6 +38,11 @@ class Fleet:
             and tags.get("flash-owner") == owner
             and tags.get("flash-environment") == self.environment
         )
+
+    async def quote(self, model):
+        """Cheapest USD per GPU-hour a launch for ``model`` could get now, or None."""
+        found = offers(await self.api.call("GET", "instance-types"), model)
+        return Decimal(min(found)[0]) / 100 if found else None
 
     async def launch(self, owner, model, user_data, revision, *, checked=False):
         """``checked``: the caller (``FleetChooser``) already ran the shared capacity check.

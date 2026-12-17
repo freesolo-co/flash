@@ -1,9 +1,9 @@
 """One fleet surface over Lambda on-demand and Nebius Spot workers (docs/nebius-spot-serving.md §1).
 
 ``FleetChooser`` stands in for ``lambda_cloud.fleet.Fleet`` wherever the host, ``LambdaPool`` and
-``SharedCapacity`` use one: counts are summed over both providers, a launch tries Nebius Spot first
-and Lambda on ``NoCapacityError``, and every other call goes to the fleet that holds the owner's
-lease. Each provider has its own lock, so a slow Nebius create (up to 300 s) never holds up Lambda
+``SharedCapacity`` use one: counts are summed over both providers, a launch tries the provider
+with the cheapest current USD per GPU-hour for the model first and the other on
+``NoCapacityError``, and every other call goes to the fleet that holds the owner's lease. Each provider has its own lock, so a slow Nebius create (up to 300 s) never holds up Lambda
 launches, releases or the capacity controller.
 """
 
@@ -79,6 +79,19 @@ class FleetChooser:
     def providers_for(self, model):
         return PROVIDERS if self.spot_serves(model) else ("lambda",)
 
+    async def cheapest_first(self, model):
+        """The providers ``model`` may launch on, by current USD per GPU-hour (Spot on a tie;
+        a provider without a quote goes last)."""
+        providers = self.providers_for(model)
+        quotes = {}
+        for name in providers:
+            try:
+                quotes[name] = await self.fleets[name].quote(model)
+            except Exception as exc:
+                logger.warning("%s price quote for %s failed: %r", name, model, exc)
+                quotes[name] = None
+        return sorted(providers, key=lambda n: (quotes[n] is None, quotes[n] or 0))
+
     async def provider_of(self, owner):
         for provider, fleet in self.fleets.items():
             if await fleet.ledger.get(owner) is not None:
@@ -102,11 +115,11 @@ class FleetChooser:
             raise NoCapacityError("model/release replica limit reached; pending cleanup")
 
     async def launch(self, owner, model, user_data, revision, *, rebalance=False):
-        """Launch through the first provider with capacity.
+        """Launch through the cheapest provider with capacity.
 
         ``user_data(site)`` renders the worker's cloud-init (``site`` None for Lambda). A
-        ``rebalance`` launch is Spot only and may surge one worker over the limit while it
-        replaces a Lambda worker.
+        ``rebalance`` launch is Spot only, only while Spot is the cheaper, and may surge one
+        worker over the limit while it replaces a Lambda worker.
         """
         provider, fleet = await self._fleet_of(owner)
         if provider is not None:  # an earlier (possibly ambiguous) launch: never a second VM
@@ -115,8 +128,11 @@ class FleetChooser:
             return {**result, "provider": provider}
         async with self.capacity_lock:
             await self._check_capacity(model, revision, surge=rebalance)
+        order = await self.cheapest_first(model)
+        if rebalance and order[:1] != ["nebius"]:
+            raise NoCapacityError("Spot is not cheaper than Lambda for this model now")
         failure = None
-        for name in ("nebius",) if rebalance else self.providers_for(model):
+        for name in order[:1] if rebalance else order:
             async with self.locks[name]:
                 try:
                     result = await self.fleets[name].launch(

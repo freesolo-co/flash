@@ -453,9 +453,13 @@ class FakeLambdaFleet:
     environment = "main"
     api = object()
 
-    def __init__(self, tmp_path, *, capacity=True):
+    def __init__(self, tmp_path, *, capacity=True, price=None):
         self.ledger = SqliteLedger(open_database(str(tmp_path / "s.db")), "leases")
         self.capacity, self.launched, self.shared_capacity = capacity, [], None
+        self.price = price
+
+    async def quote(self, model):
+        return None if self.price is None else Decimal(self.price)
 
     async def allocations(self, model, revision):
         return 0, 0
@@ -481,10 +485,12 @@ def bootstrap(site_):
     return f"nebius:{site_.key}" if site_ else "lambda"
 
 
-def chooser(tmp_path, cli, spot=None, *, lambda_capacity=True):
+def chooser(tmp_path, cli, spot=None, *, lambda_capacity=True, lambda_price=None):
     spot = spot or settings(US)
     return FleetChooser(
-        FakeLambdaFleet(tmp_path, capacity=lambda_capacity), make_fleet(tmp_path, cli, spot), spot
+        FakeLambdaFleet(tmp_path, capacity=lambda_capacity, price=lambda_price),
+        make_fleet(tmp_path, cli, spot),
+        spot,
     )
 
 
@@ -503,6 +509,24 @@ def test_spot_first_then_lambda_and_lease_routing(tmp_path):
     assert run(fleets.ledger.get("2" * 32))["provider"] == "lambda"
     assert run(fleets.allocated_count(BASE)) == 2  # one Spot + the fake Lambda's one
     assert run(fleets.reap())["expired_owners"] == 1
+
+
+def test_the_cheapest_provider_launches_first(tmp_path):
+    cli = FakeCli({("us-central1", H100): "1.9"})
+    fleets = chooser(tmp_path, cli, lambda_price="1.5")
+    assert run(fleets.cheapest_first(BASE)) == ["lambda", "nebius"]
+    assert run(fleets.launch(OWNER, BASE, bootstrap, REV))["provider"] == "lambda"
+    assert cli.created == []
+    fleets.fleets["lambda"].price = "3.79"
+    assert run(fleets.cheapest_first(BASE)) == ["nebius", "lambda"]
+    assert run(fleets.launch("2" * 32, BASE, bootstrap, REV))["provider"] == "nebius"
+
+
+def test_a_rebalance_needs_spot_to_be_cheaper(tmp_path):
+    fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "1.9"}), lambda_price="1.5")
+    with pytest.raises(NoCapacityError, match="not cheaper"):
+        run(fleets.launch(OWNER, BASE, bootstrap, REV, rebalance=True))
+    assert fleets.fleets["lambda"].launched == []
 
 
 def test_spot_is_skipped_unless_serving_the_model(tmp_path):

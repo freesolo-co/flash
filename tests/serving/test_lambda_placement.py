@@ -160,3 +160,23 @@ def test_rejected_offer_does_not_prevent_trying_other_available_shapes():
     }
     excluded = {("h100-pcie", "us-west-1")}
     assert select_region(catalog, model, excluded=excluded) == ("h100", "us-west-1")
+
+
+def test_a_lambda_quote_is_the_cheapest_approved_offer_with_capacity():
+    from decimal import Decimal
+
+    from flash.serving.lambda_cloud.fleet import Fleet
+
+    class Api:
+        async def call(self, method, path):
+            return {
+                "pcie": offer("H100 (80 GB PCIe)", 379, regions=()),  # no capacity
+                "sxm": offer("H100 (80 GB SXM5)", 489),
+                "a10": offer("A10 (24 GB PCIe)", 75),  # not rented on Lambda
+            }
+
+    fleet = Fleet.__new__(Fleet)
+    fleet.api = Api()
+    import asyncio
+
+    assert asyncio.run(fleet.quote(SMALL)) == Decimal("4.89")

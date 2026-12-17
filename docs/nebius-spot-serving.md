@@ -13,10 +13,12 @@ of Lambda on-demand VMs. Off unless `FLASH_VM_NEBIUS_SPOT=serve`. Reserved 9B Ba
 
 - **Same worker.** A Spot worker runs the Lambda worker (`lambda_cloud/worker.py`) with the same
   cloud-init, pinned image, TLS pin and bearer token. The router dials its public IPv4 on :8443.
-- **Launch order** (`nebius_cloud/chooser.py`): Spot first, Lambda when no Spot site has capacity,
-  then Modal as before. Idle Lambda workers retire before Spot ones. While a pool holds a ready
-  Lambda worker, one Spot worker is launched as a surge (one over the limit) and replaces it once
-  ready.
+- **Launch order** (`nebius_cloud/chooser.py`): the provider with the cheapest current price per
+  GPU-hour for the model first (the cheapest Spot site and class under the cap, against Lambda's
+  cheapest approved offer with capacity; Spot on a tie), the other when it has no capacity, then
+  Modal as before. Idle Lambda workers retire before Spot ones. While a pool holds a ready Lambda
+  worker and Spot is the cheaper, one Spot worker is launched as a surge (one over the limit) and
+  replaces it once ready.
 - **Placement** (`nebius_cloud/fleet.py`): every configured site and GPU class the model's Lambda
   placements allow (∩ {H100, H200}), at a live price ≤ `FLASH_VM_NEBIUS_MAX_USD`, with a free
   public IPv4, fewer than `serving_vm_limit` Flash serving VMs, and `training_reserve` preemptible
