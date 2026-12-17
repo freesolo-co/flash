@@ -13,8 +13,25 @@ from flash.serving.src.engine.lora_engine import _LoraEngineImpl
 _DEVICE_NAME_PATTERNS = {"A10G": r"\bA10G?\b"}
 
 # Engines booted from a Modal CPU+GPU memory snapshot (alpha; single-GPU tiers only). Add a model
-# only after a live restore canary on its tiers: 9B Base passed 42 dev restores on 2026-12-16.
-GPU_SNAPSHOT_BASE_MODELS = frozenset({"Qwen/Qwen3.5-9B-Base"})
+# only after a live restore canary on its tiers. Dev canary, 2026-12-16 (restores, failed requests,
+# median first completion after a restore vs a cold boot without a snapshot):
+#   0.8B       18 restores, 0 failed, 5.5 s (A10G; adapter traffic included)
+#   0.8B Base  16 restores, 0 failed, 4.9 s (A10G)
+#   4B         19 restores, 0 failed, 6.4 s (A10G)
+#   9B         15 restores, 0 failed, 8.6 s (L40S; adapter traffic included)
+#   9B Base    52 restores, 0 failed, 9.7-11 s (L40S, A100-80GB; adapter traffic included)
+#   35B-A3B    17 restores, 0 failed, 32 s (H200), vs 340-390 s
+# Qwen3.8-27B is never canaried and stays off.
+GPU_SNAPSHOT_BASE_MODELS = frozenset(
+    {
+        "Qwen/Qwen3.5-0.8B",
+        "Qwen/Qwen3.5-0.8B-Base",
+        "Qwen/Qwen3.5-4B",
+        "Qwen/Qwen3.5-9B",
+        "Qwen/Qwen3.5-9B-Base",
+        "Qwen/Qwen3.6-35B-A3B",
+    }
+)
 # Inherited by EngineCore. A restore may change the routable IP but not loopback, the ZMQ IPC path
 # stays fixed, and inductor's compile subprocesses are a documented snapshot failure source.
 SNAPSHOT_ENGINE_ENVIRONMENT = {

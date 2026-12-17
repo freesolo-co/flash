@@ -55,7 +55,7 @@ def test_only_allowlisted_engines_snapshot(modal_app_module) -> None:
     assert [c.kwargs for c in modal.enter.call_args_list] == [{}]
     assert "enable_memory_snapshot" not in app.cls.call_args.kwargs
 
-    assert {"Qwen/Qwen3.5-9B-Base"} == GPU_SNAPSHOT_BASE_MODELS
+    assert set(base_models()) - GPU_SNAPSHOT_BASE_MODELS == {"Qwen/Qwen3.8-27B"}
     for model in base_models():
         engine = modal_app_module.MODAL_FALLBACK_BY_MODEL[model]
         assert hasattr(engine, "restore") is (model in GPU_SNAPSHOT_BASE_MODELS)
