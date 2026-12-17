@@ -1312,7 +1312,7 @@ wheels = [
 
 [[package]]
 name = "freesolo-flash"
-version = "1.5.75"
+version = "1.5.81"
 source = { editable = "." }
 
 [package.optional-dependencies]
