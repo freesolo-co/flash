@@ -75,9 +75,10 @@ def shutdown_data_workers(loader) -> None:
     At interpreter exit multiprocessing terminates (SIGTERM) and then joins every daemon child, so a
     worker that ignores SIGTERM would keep the rank, torchrun and the Spot VM alive forever.
     """
-    iterator = getattr(loader, "_iterator", None)
-    if iterator is not None:
-        iterator._shutdown_workers()
+    # A single-process iterator (num_workers=0) has no workers and no _shutdown_workers.
+    shutdown = getattr(getattr(loader, "_iterator", None), "_shutdown_workers", None)
+    if shutdown is not None:
+        shutdown()
 
 
 def _collective(value: bool, *, broadcast: bool) -> bool:

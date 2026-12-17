@@ -452,3 +452,14 @@ def test_rank_with_sigterm_ignoring_data_workers_exits_after_fit(tmp_path, shutd
     assert shutdown, "without the shutdown the rank's exit is expected to hang"
     assert proc.returncode == 0
     assert out.strip() == "fit returned"
+
+
+def test_data_worker_shutdown_is_a_no_op_without_worker_processes():
+    """num_workers=0 keeps a single-process iterator with no _shutdown_workers."""
+    torchdata = pytest.importorskip("torchdata.stateful_dataloader")
+    from flash.engine.worker.train.core.child import preemption
+
+    loader = torchdata.StatefulDataLoader(list(range(8)), batch_size=4, num_workers=0)
+    assert len(list(loader)) == 2
+    preemption.shutdown_data_workers(loader)
+    preemption.shutdown_data_workers(object())
