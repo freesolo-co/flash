@@ -39,7 +39,7 @@ from flash.serving.src.engine.model_config import (
     tool_parser_for,
 )
 from flash.serving.src.engine.reasoning_usage import reasoning_token_ids
-from flash.serving.src.engine.restore_guard import watch_restored_replica
+from flash.serving.src.engine.snapshot import WORKER_EXTENSION, watch_restored_replica
 from flash.serving.src.engine.support import (
     _adapter_cache_path,
     _adapter_cache_ready,
@@ -50,15 +50,6 @@ from flash.serving.src.engine.support import (
     enforce_expected_checkpoint,
 )
 from flash.serving.src.engine.text_tokenizer import TextPromptTokenizer
-
-
-def _close_pooled_http_sessions() -> None:
-    """Drop keep-alive connections pooled before a memory snapshot; clients reconnect lazily."""
-    try:
-        from huggingface_hub.utils import close_session
-    except ImportError:  # older hub builds pool per call
-        return
-    close_session()
 
 
 class _LoraEngineImpl(TextPromptTokenizer):
@@ -85,12 +76,7 @@ class _LoraEngineImpl(TextPromptTokenizer):
         return replica_id
 
     def _init_replica_state(self) -> None:
-        """Create every per-replica object: identity, credentials, adapter state and locks.
-
-        A snapshot restore calls this again, so nothing tenant-scoped or process-unique survives
-        from the snapshotted boot: settings re-read the restored environment, and the registry,
-        locks, LoRA entries and prompt cache start empty.
-        """
+        """Fresh per-replica identity, settings and adapter state (re-run on every snapshot restore)."""
         from flash.serving.src.store import settings as cfg
         from flash.serving.src.store.registry import AdapterRegistry
         from flash.serving.src.store.settings import ADAPTER_CACHE_DIR, Settings
@@ -113,8 +99,7 @@ class _LoraEngineImpl(TextPromptTokenizer):
         self._prompt_cache_size = cfg.PROMPT_TOKEN_CACHE_SIZE
         ADAPTER_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-    async def _boot_engine(self, *, sleep_mode: bool = False) -> None:
-        """Start vLLM and run the startup warmup; ``sleep_mode`` lets it sleep for a snapshot."""
+    async def _load(self, *, snapshot: bool = False) -> None:
         # async so the engine's first use runs on the same event
         # loop that serves requests. A one-off asyncio.run() here would bind vLLM's AsyncLLMEngine
         # to a loop that's then closed, breaking generate() on the real serving loop.
@@ -123,17 +108,15 @@ class _LoraEngineImpl(TextPromptTokenizer):
         from flash.serving.src.engine.boot import load_engine_config
         from flash.serving.src.store import settings as cfg
 
+        self._init_replica_state()
         self.processor, self.tokenizer, _overrides, kwargs = load_engine_config(
             self.base_model,
             self.settings,
             cfg,
             overrides=getattr(self, "engine_overrides", None),
         )
-        if sleep_mode:
-            from flash.serving.src.engine.snapshot_worker import WORKER_EXTENSION
-
-            kwargs["enable_sleep_mode"] = True
-            kwargs["worker_extension_cls"] = WORKER_EXTENSION
+        if snapshot:
+            kwargs.update(enable_sleep_mode=True, worker_extension_cls=WORKER_EXTENSION)
         self._loaded_engine_overrides = _overrides
         # Cloning the Rust tokenizer can hold the GIL for seconds, even in a
         # worker thread. Finish it before readiness so the first request cannot
@@ -155,6 +138,11 @@ class _LoraEngineImpl(TextPromptTokenizer):
         await warmup(self.engine, self.tokenizer, int(kwargs.get("max_num_seqs", 8)))
         if supports_image_input(self.base_model) and getattr(self, "processor", None) is not None:
             await warmup_images(self)
+        if snapshot:
+            # Snapshot without KV cache: weights to host memory, KV and prefix cache dropped.
+            await self.engine.collective_rpc("flash_hybrid_kv_wake")
+            await self.engine.sleep(level=1)
+            return
         # No in-engine kernel-patching hook runs here (2026-07-05 35B outage post-mortem): under
         # vLLM V1 the model executes in a SEPARATE EngineCore process, so patching this process's
         # vLLM classes never reaches the running model — and a prior attempt's extra CUDA context +
@@ -163,9 +151,7 @@ class _LoraEngineImpl(TextPromptTokenizer):
         # first request. Any future in-engine kernel work must patch INSIDE EngineCore (a vLLM
         # plugin/worker extension) and be gated behind a real-GPU canary that runs a real generation,
         # not just engine warmup.
-
-    def _start_serving(self, boot_duration_seconds: float | None) -> None:
-        """Start the liveness monitor and record boot telemetry; the replica is then admitted."""
+        #
         # Self-healing liveness. vLLM V1 runs the model in a SEPARATE EngineCore worker process; if
         # that process dies (e.g. an OOM under load, or a bad build that first-request-OOMs), the
         # AsyncLLM in THIS process is permanently unusable — every later request raises
@@ -176,39 +162,26 @@ class _LoraEngineImpl(TextPromptTokenizer):
         # fresh engine instead of leaving a permanently dead container in rotation.
         self._self_heal_triggered = False
         self._liveness_task = asyncio.create_task(self._liveness_monitor())
-        self._replica_boot_duration_seconds = boot_duration_seconds
-
-    async def _load(self) -> None:
-        self._init_replica_state()
-        await self._boot_engine()
         try:
-            boot_duration = boot_elapsed_seconds()
+            self._replica_boot_duration_seconds = boot_elapsed_seconds()
         except Exception:
             # capacity telemetry is observational and must never make a healthy replica fail.
-            boot_duration = None
-        self._start_serving(boot_duration)
-
-    async def _load_for_snapshot(self) -> None:
-        """Boot and warm the engine, then sleep it so the memory snapshot holds no KV cache."""
-        from flash.serving.src.engine.snapshot_worker import HYBRID_KV_WAKE_RPC
-
-        self._init_replica_state()
-        await self._boot_engine(sleep_mode=True)
-        # Before sleeping: the wake path must handle the hybrid (GDN) KV cache layout.
-        await self.engine.collective_rpc(HYBRID_KV_WAKE_RPC)
-        # Level 1: weights to host memory, KV cache discarded, prefix cache cleared.
-        await self.engine.sleep(level=1)
+            self._replica_boot_duration_seconds = None
 
     async def _restore_from_snapshot(self) -> None:
-        """Make a restored (or just-snapshotted) replica servable with fresh per-replica state."""
+        """Wake a restored (or just-snapshotted) engine with fresh per-replica state."""
         import time
 
+        from huggingface_hub.utils import close_session
+
         started = time.monotonic()
-        _close_pooled_http_sessions()
+        close_session()  # keep-alive connections pooled before the snapshot are dead
         self._init_replica_state()
         await self.engine.wake_up()
         await self._prove_generation()
-        self._start_serving(time.monotonic() - started)
+        self._self_heal_triggered = False
+        self._liveness_task = asyncio.create_task(self._liveness_monitor())
+        self._replica_boot_duration_seconds = time.monotonic() - started
         self._restored_at = time.monotonic()
         self._restore_guard_task = asyncio.create_task(watch_restored_replica(self))
         print(
@@ -218,11 +191,9 @@ class _LoraEngineImpl(TextPromptTokenizer):
         )
 
     def _note_input(self) -> None:
-        """Count an input reaching this replica; log how long the first took after a restore."""
-        seen = getattr(self, "_replica_inputs_seen", 0)
-        self._replica_inputs_seen = seen + 1
+        self._replica_inputs_seen += 1
         restored_at = getattr(self, "_restored_at", None)
-        if seen == 0 and restored_at is not None:
+        if self._replica_inputs_seen == 1 and restored_at is not None:
             import time
 
             print(
@@ -232,14 +203,13 @@ class _LoraEngineImpl(TextPromptTokenizer):
             )
 
     async def _prove_generation(self) -> None:
-        """One greedy base-model token: CUDA graphs, weights and KV must all work after wake."""
+        """One greedy token: weights, CUDA graphs and KV cache must all work after wake."""
         from vllm import SamplingParams
 
         request_id = "restore-" + uuid.uuid4().hex
         prompt = {"prompt_token_ids": [self.tokenizer.eos_token_id or 0] * 8}
-        stream = self.engine.generate(
-            prompt, SamplingParams(temperature=0, max_tokens=1, ignore_eos=True), request_id
-        )
+        params = SamplingParams(temperature=0, max_tokens=1, ignore_eos=True)
+        stream = self.engine.generate(prompt, params, request_id)
         finished = False
         try:
             async for output in stream:
@@ -305,9 +275,7 @@ class _LoraEngineImpl(TextPromptTokenizer):
                 return
             requests = int(self._replica_in_flight_requests) - 1
             self._replica_in_flight_requests = max(0, requests)
-            self._replica_generations_finished = (
-                getattr(self, "_replica_generations_finished", 0) + 1
-            )
+            self._replica_generations_finished += 1
         except Exception:
             # a broken counter must not replace a successful generation with an error.
             self._replica_in_flight_requests = 0

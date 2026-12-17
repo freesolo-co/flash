@@ -3,7 +3,6 @@
 import os
 import re
 
-from flash.serving.app.gpu_snapshot import SNAPSHOT_ENGINE_ENVIRONMENT
 from flash.serving.lambda_cloud.profiles import engine_profile
 from flash.serving.src.engine.lora_engine import _LoraEngineImpl
 
@@ -13,10 +12,21 @@ from flash.serving.src.engine.lora_engine import _LoraEngineImpl
 # 0.8B request on 2026-12-12.
 _DEVICE_NAME_PATTERNS = {"A10G": r"\bA10G?\b"}
 
+# Engines booted from a Modal CPU+GPU memory snapshot (alpha; single-GPU tiers only). Add a model
+# only after a live restore canary on its tiers: 9B Base passed 42 dev restores on 2026-12-16.
+GPU_SNAPSHOT_BASE_MODELS = frozenset({"Qwen/Qwen3.5-9B-Base"})
+# Inherited by EngineCore. A restore may change the routable IP but not loopback, the ZMQ IPC path
+# stays fixed, and inductor's compile subprocesses are a documented snapshot failure source.
+SNAPSHOT_ENGINE_ENVIRONMENT = {
+    "VLLM_HOST_IP": "127.0.0.1",
+    "VLLM_RPC_BASE_PATH": "/tmp/flash-vllm-rpc",
+    "TORCHINDUCTOR_COMPILE_THREADS": "1",
+}
+
 
 def selected_gpu(options, name, memory_bytes, count):
     """Verify the scheduler's actual card before choosing hardware-specific FP8 settings."""
-    minimum_gib = {"A10G": 22, "L40S": 44, "A100-80GB": 75, "H100": 75, "H200": 130}
+    minimum_gib = {"A10G": 22, "L40S": 44, "A100-80GB": 75, "H200": 130}
     for gpu in options:
         pattern = _DEVICE_NAME_PATTERNS.get(gpu, rf"\b{gpu.split('-')[0]}\b")
         if (
@@ -34,7 +44,7 @@ def _per_gpu_cache(variable, default, gpu):
 
 
 class HostedModalEngine(_LoraEngineImpl):
-    def _prepare_hardware(self):
+    async def _load(self, *, snapshot=False):
         import torch
 
         self.pinned_gpu = selected_gpu(
@@ -51,15 +61,8 @@ class HostedModalEngine(_LoraEngineImpl):
         _per_gpu_cache("TRITON_CACHE_DIR", "/vol/hosting-cache/triton", self.pinned_gpu)
         gpu = "A10" if self.pinned_gpu == "A10G" else self.pinned_gpu
         self.engine_overrides = engine_profile(self.base_model, gpu)
-
-    async def _load(self):
-        self._prepare_hardware()
-        await super()._load()
-
-    async def _load_for_snapshot(self):
-        self._prepare_hardware()
-        # EngineCore is spawned by the boot below and inherits these (see gpu_snapshot).
-        os.environ.update(SNAPSHOT_ENGINE_ENVIRONMENT)
-        # vLLM binds its ZMQ IPC sockets inside this directory but never creates it.
-        os.makedirs(SNAPSHOT_ENGINE_ENVIRONMENT["VLLM_RPC_BASE_PATH"], exist_ok=True)
-        await super()._load_for_snapshot()
+        if snapshot:
+            os.environ.update(SNAPSHOT_ENGINE_ENVIRONMENT)
+            # vLLM binds its IPC sockets in this directory but never creates it.
+            os.makedirs(SNAPSHOT_ENGINE_ENVIRONMENT["VLLM_RPC_BASE_PATH"], exist_ok=True)
+        await super()._load(snapshot=snapshot)
