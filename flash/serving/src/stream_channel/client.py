@@ -295,8 +295,11 @@ class CancellableStreamChannel:
         dispatch_deadline_unix: float,
         invocation_nonce: str,
         queue_context: Callable[[], Any] | None = None,
+        resume: dict[str, Any] | None = None,
     ) -> None:
         self._spawn_method = spawn_method
+        # Sent only when set, so a resume never reaches an engine release that lacks the argument.
+        self._spawn_kwargs = {"resume": resume} if resume else {}
         self._payload_dict = payload_dict
         self._record_dict = record_dict
         self._expected_checkpoint = expected_checkpoint
@@ -371,6 +374,7 @@ class CancellableStreamChannel:
                         self._dispatch_deadline_unix,
                         queue.object_id,
                         self._invocation_nonce,
+                        **self._spawn_kwargs,
                     ),
                     cancel_spawned,
                     dispatch_deadline_unix=self._dispatch_deadline_unix,

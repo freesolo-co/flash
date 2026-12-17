@@ -311,6 +311,7 @@ def _build_engine(
             dispatch_deadline_unix: float,
             queue_id: str,
             invocation_nonce: str,
+            resume: dict[str, Any] | None = None,
         ) -> dict[str, Any]:
             from flash.serving.src.stream_channel.engine import stream_generate_call
 
@@ -325,6 +326,7 @@ def _build_engine(
                 dispatch_deadline_unix,
                 queue_id,
                 invocation_nonce,
+                **({"resume": resume} if resume else {}),
             )
 
         @modal.method()

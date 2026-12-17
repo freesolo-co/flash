@@ -654,6 +654,7 @@ class _LoraEngineImpl(TextPromptTokenizer):
         generation_id: str | None = None,
         *,
         pre_generate_check: Callable[[], Awaitable[None]] | None = None,
+        resume: dict[str, Any] | None = None,
     ):
         from flash.serving.src.engine.generation import stream_generate
 
@@ -666,6 +667,7 @@ class _LoraEngineImpl(TextPromptTokenizer):
             generation_id,
             capacity,
             pre_generate_check=pre_generate_check,
+            resume=resume,
         )
         try:
             async for event in stream:

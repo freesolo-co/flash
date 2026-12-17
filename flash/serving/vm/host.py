@@ -29,6 +29,7 @@ from flash.serving.src.engine.model_config import gpu_for
 from . import reserved
 from .lambda_pool import LambdaPool, PrimaryPool, Replica
 from .ledger import SqliteLedger, open_database
+from .resume import MAX_STREAM_RESUMES, RESUME_WAIT_SECONDS, ModalResumeError, StreamProgress
 
 logger = logging.getLogger(__name__)
 
@@ -340,21 +341,86 @@ class VmEnginePool:
 
     async def _lambda_stream(self, base_model, body, key=None):
         pool, deadline, avoid = self.pools[base_model], self._deadline(), None
-        for attempt in range(2):
+        progress = StreamProgress()
+        retried = False
+        while True:
             owner = None
             try:
+                if progress.resumes and not pool._others(avoid):
+                    # No other replica to continue on (a one-worker pool lost its worker): the
+                    # Modal engines run the same code and take the same ``resume``.
+                    owner = "modal"
+                    events = self._modal_resume_stream(base_model, body, progress)
+                    async with contextlib.aclosing(events) as stream:
+                        async for event in stream:
+                            if progress.forward(event):
+                                yield event
+                    return
                 async with pool.acquire(deadline, avoid, key) as replica:
                     owner = replica.owner
-                    async with contextlib.aclosing(replica.transport.stream(body)) as events:
+                    request = progress.request(body)
+                    async with contextlib.aclosing(replica.transport.stream(request)) as events:
                         async for event in events:
-                            yield event
+                            if progress.forward(event):
+                                yield event
                 return
             except WorkerError as exc:
-                # transport clears ``retryable`` once any event reached us: never run twice.
-                if attempt or not exc.retryable or owner is None or not pool._others(owner):
+                if not progress.started:
+                    # Nothing reached the client: run it once more elsewhere, as before.
+                    if retried or not exc.retryable or owner is None or not pool._others(owner):
+                        raise
+                    retried = True
+                    logger.warning("Lambda %s stream on %s failed; retrying once", base_model, owner)
+                    avoid = owner
+                    continue
+                if owner is None and progress.failure is not None:
+                    raise progress.failure from exc  # no replica took the resume in time
+                if owner == "modal" or not progress.can_resume():
                     raise
-                logger.warning("Lambda %s stream on %s failed; retrying once", base_model, owner)
-                avoid = owner
+                progress.failure = exc
+                progress.resumes += 1
+                avoid, deadline = owner, time.monotonic() + RESUME_WAIT_SECONDS
+                logger.warning(
+                    "Lambda %s stream on %s %s after %d tokens; resuming (%d/%d)",
+                    base_model,
+                    owner,
+                    "migrated" if exc.migrated else "failed",
+                    len(progress.token_ids),
+                    progress.resumes,
+                    MAX_STREAM_RESUMES,
+                )
+            except (ValueError, TimeoutError, ModalResumeError) as exc:
+                # A resume the target cannot take (structured output, image prompt, older
+                # engine) or no replica in time: the client gets the original failure.
+                if progress.failure is None:
+                    raise
+                logger.warning("Lambda %s stream resume failed: %r", base_model, exc)
+                raise progress.failure from exc
+
+    async def _modal_resume_stream(self, base_model, body, progress):
+        import uuid
+
+        from flash.serving.src.stream_channel.client import CancellableStreamChannel
+
+        engine = self._modal_engine(base_model)
+        channel = CancellableStreamChannel(
+            spawn_method=engine.stream_generate_call,
+            payload_dict=body["payload"],
+            record_dict=body["record"],
+            expected_checkpoint=body["expected_checkpoint"],
+            generation_id=body["generation_id"],
+            dispatch_deadline_unix=time.time() + ROUTER_TIMEOUT_SECONDS,
+            invocation_nonce=uuid.uuid4().hex,
+            resume=progress.resume() if progress.token_ids else None,
+        )
+        try:
+            async with contextlib.aclosing(channel) as events:
+                async for event in events:
+                    yield event
+        except (ValueError, WorkerError):
+            raise
+        except Exception as exc:
+            raise ModalResumeError(repr(exc)) from exc
 
     async def register(self, base_model, record):
         payload = self._record_payload(record)

@@ -46,17 +46,23 @@ class WorkerError(RuntimeError):
     ``retryable``: the request may run again on another worker (``reserved_retry``): it was never
     sent, or the worker failed it (HTTP 5xx other than 504, its engine failed, or the connection
     broke) before producing any output. Never set for timeouts, 4xx or after a streamed event.
+    ``migrated``: a draining (preempted) worker handed the generation back: a stream ended with a
+    ``migrate`` event after everything it produced, or a buffered call was refused with 503
+    ``migrate``/``draining``. The router resumes or reruns it on another replica.
     """
 
-    def __init__(self, message, status_code=502, connect_failed=False, retryable=False):
+    def __init__(
+        self, message, status_code=502, connect_failed=False, retryable=False, migrated=False
+    ):
         self.status_code = status_code
         self.connect_failed = connect_failed
         self.retryable = retryable or connect_failed
+        self.migrated = migrated
         super().__init__(message)
 
     def __reduce__(self):
         # Explicit, so the kind and status survive pickling across the Modal call to the router.
-        args = (str(self), self.status_code, self.connect_failed, self.retryable)
+        args = (str(self), self.status_code, self.connect_failed, self.retryable, self.migrated)
         return type(self), args
 
 
@@ -94,6 +100,7 @@ def check_response(response):
             504 if response.status_code == 504 else 502,
             # The worker failed the request (e.g. its engine died); a 504 is its own timeout.
             retryable=response.status_code >= 500 and response.status_code != 504,
+            migrated=response.status_code == 503 and kind in {"migrate", "draining"},
         )
 
 
@@ -203,6 +210,13 @@ class WorkerTransport:
                 event = _event(line)
                 if terminal:
                     raise WorkerError("Lambda returned data after completion")
+                if event.get("type") == "migrate":
+                    raise WorkerError(
+                        "Lambda worker is draining; generation handed back",
+                        503,
+                        retryable=not yielded,
+                        migrated=True,
+                    )
                 terminal = event.get("type") == "final"
                 yielded = True
                 yield event
@@ -219,7 +233,7 @@ class WorkerTransport:
             ) from exc
         except WorkerError as exc:
             if exc.retryable and yielded:  # output already left the worker: never run it again
-                raise WorkerError(str(exc), exc.status_code) from exc
+                raise WorkerError(str(exc), exc.status_code, migrated=exc.migrated) from exc
             raise
         finally:
             # Release the connection first, and even when a second cancellation interrupts the
