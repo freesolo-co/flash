@@ -55,8 +55,11 @@ class PreemptionGrace:
         self.received_at: float | None = None
 
     def arm(self, payload: dict, env: dict) -> None:
-        spec = json.loads(payload["job_spec_json"])
-        if (spec.get("gpu") or {}).get("spot") is not True:
+        try:
+            spot = json.loads(payload.get("job_spec_json") or "{}")["gpu"]["spot"] is True
+        except (TypeError, ValueError, KeyError):
+            spot = False
+        if not spot:
             return
         # A stale notice would stop the new attempt's trainer at its first step.
         with contextlib.suppress(FileNotFoundError):
