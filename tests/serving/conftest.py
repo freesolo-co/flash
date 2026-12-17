@@ -96,10 +96,7 @@ def _install_vllm_stub() -> None:
         scheduler_cls: str | None = None
         enable_prefix_caching: bool = False
         disable_log_stats: bool = False
-        # weight loader selection (weight_loading.loader_args forwards these when configured).
         load_format: str = "auto"
-        model_loader_extra_config: dict[str, Any] | None = None
-        safetensors_load_strategy: str | None = None
 
     class AsyncLLMEngine:
         @staticmethod

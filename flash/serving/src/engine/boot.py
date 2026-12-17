@@ -23,7 +23,6 @@ from flash.serving.src.engine.support import (
     _async_engine_arg_names,
     _require_reasoning_api_compatibility,
 )
-from flash.serving.src.engine.weight_loading import loader_args
 
 
 def load_tokenizer(
@@ -170,6 +169,9 @@ def engine_args_for(
     # whole card and the subsequent LoRA-module creation OOMs — so the 35B caps it low.
     if "max_num_seqs" in overrides:
         extra["max_num_seqs"] = int(overrides["max_num_seqs"])
+    # weight loader; lora_engine retries with vLLM's default ("auto") if this one fails.
+    if "load_format" in overrides:
+        extra["load_format"] = overrides["load_format"]
     extra.update(_multimodal_args(base_model))
     if "quantization_config" in overrides:
         extra["quantization_config"] = overrides["quantization_config"]
@@ -185,9 +187,6 @@ def engine_args_for(
     engine_arg_names = _async_engine_arg_names(AsyncEngineArgs)
     extra.update(_required_immutable_args(base_model, overrides, engine_arg_names))
     extra.update(_build_specific_args(base_model, overrides, engine_arg_names))
-    # weight loader (load_format and its options): the catalog or the platform may choose a fast
-    # loader; lora_engine falls back to vLLM's default if it fails (see weight_loading).
-    extra.update(loader_args(base_model, overrides, engine_arg_names))
 
     kwargs = {
         "model": served_model,

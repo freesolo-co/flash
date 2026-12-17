@@ -566,6 +566,49 @@ def test_9b_base_engine_uses_rank_128_caps_and_hands_vllm_the_stats_logger(
     assert health["engine_stats"]["steps"] == 0
 
 
+@pytest.mark.parametrize(
+    ("load_format", "failing", "expected"),
+    [
+        (None, (), "auto"),  # Lambda: no override, vLLM's default loader
+        ("fastsafetensors", (), "fastsafetensors"),
+        ("fastsafetensors", ("fastsafetensors",), "auto"),  # fast loader fails -> default
+        ("fastsafetensors", ("fastsafetensors", "auto"), None),  # default fails -> raises
+    ],
+)
+def test_weight_loader_falls_back_to_vllm_default(
+    modal_app_module, monkeypatch, tmp_path, capsys, load_format, failing, expected
+):
+    import vllm
+
+    from flash.serving.src.engine.model_config import engine_overrides_for
+
+    overrides = engine_overrides_for("Qwen/Qwen3.5-9B-Base")
+    if load_format is not None:
+        overrides["load_format"] = load_format
+
+    class Args(vllm.AsyncEngineArgs):
+        def __init__(self, load_format="auto", **kwargs):
+            if load_format in failing:
+                raise RuntimeError("Engine core initialization failed")
+            super().__init__(load_format=load_format, **kwargs)
+
+    class Engine(modal_app_module._LoraEngineImpl):
+        engine_overrides = overrides
+
+    monkeypatch.setattr(vllm, "AsyncEngineArgs", Args)
+    if expected is None:
+        with pytest.raises(RuntimeError, match="Engine core initialization failed"):
+            _load_engine_and_args(
+                modal_app_module, monkeypatch, tmp_path, "Qwen/Qwen3.5-9B-Base", engine_type=Engine
+            )
+        return
+    _, args = _load_engine_and_args(
+        modal_app_module, monkeypatch, tmp_path, "Qwen/Qwen3.5-9B-Base", engine_type=Engine
+    )
+    assert args.load_format == expected
+    assert ("retrying with vLLM's default loader" in capsys.readouterr().out) == bool(failing)
+
+
 def test_qwen_prefix_tokenizer_is_built_before_readiness_and_reused_by_requests(
     modal_app_module, monkeypatch, tmp_path
 ):

@@ -5,7 +5,6 @@ import re
 
 from flash.serving.lambda_cloud.profiles import engine_profile
 from flash.serving.src.engine.lora_engine import _LoraEngineImpl
-from flash.serving.src.engine.weight_loading import with_platform_load_format
 
 # Modal's "A10G" pool hands out cards that report either "NVIDIA A10" or "NVIDIA A10G" (same
 # sm86 die, 24 GB). Matching only "A10" crash-looped every container that landed on an "A10G"
@@ -50,7 +49,10 @@ class HostedModalEngine(_LoraEngineImpl):
         # EngineCore is spawned after this point, so it inherits the per-card path.
         _per_gpu_cache("TRITON_CACHE_DIR", "/vol/hosting-cache/triton", self.pinned_gpu)
         gpu = "A10" if self.pinned_gpu == "A10G" else self.pinned_gpu
-        self.engine_overrides = with_platform_load_format(
-            engine_profile(self.base_model, gpu), "modal"
-        )
+        # fastsafetensors loaded weights fastest from the Volume (PR #2106); a catalog
+        # "load_format" (e.g. "auto") opts a model out.
+        self.engine_overrides = {
+            "load_format": "fastsafetensors",
+            **engine_profile(self.base_model, gpu),
+        }
         await super()._load()
