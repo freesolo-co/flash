@@ -9,7 +9,7 @@ Modal hosts only the GPU engines. Environment (``deploy/vm-serving/README.md``):
 - ``FLASH_VM_LAMBDA_CONTROL`` (1: this host owns the Lambda fleet and shared capacity; 0: route
   every Qwen request to the Modal GPU engines only), with ``LAMBDA_API_KEY`` when 1;
 - ``FLASH_VM_DEEPSEEK_SCALER`` (1 in main once Modal's ``scale_pool`` is gone);
-- ``FLASH_VM_NEBIUS_SPOT`` (off|shadow|serve; Lambda control only), ``FLASH_VM_NEBIUS_SITES``,
+- ``FLASH_VM_NEBIUS_SPOT`` (off|serve; Lambda control only), ``FLASH_VM_NEBIUS_SITES``,
   ``FLASH_VM_NEBIUS_SPOT_MODELS``, ``FLASH_VM_NEBIUS_MAX_USD``: Nebius Spot workers ahead of
   on-demand Lambda (``nebius_cloud``, docs/nebius-spot-serving.md);
 - ``FLASH_VM_RESERVED_H100`` (off|acquire|serve; main with Lambda control only): reserved

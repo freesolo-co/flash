@@ -511,10 +511,7 @@ def _resume_state(
     if (
         not isinstance(token_ids, list)
         or not token_ids
-        or not all(
-            isinstance(value, int) and not isinstance(value, bool) and value >= 0
-            for value in token_ids
-        )
+        or not all(type(value) is int and value >= 0 for value in token_ids)
         or not isinstance(text, str)
     ):
         raise ValueError("resume needs the streamed token ids and text")
@@ -525,7 +522,7 @@ def _resume_state(
     if payload.frequency_penalty or payload.presence_penalty:
         # vLLM applies these to output tokens only; the resumed tokens would be in the prompt.
         raise ResumeUnsupportedError("resume is not supported with frequency or presence penalty")
-    return [int(value) for value in token_ids], text
+    return token_ids, text
 
 
 def _resume_prompt(
@@ -550,43 +547,26 @@ def _seed_resume(
     tool_parsers: dict[int, Any],
 ) -> str:
     """Continue as the earlier worker would have: its tokens count as completion tokens, and the
-    tool parser and reasoning counter have seen them. Returns the text it had not released yet."""
+    tool parser and reasoning counter have seen them. Returns the text it generated but had not
+    released yet (partial UTF-8, stop-string prefixes), which the resumed stream emits first."""
     if not resume_ids:
         return ""
     tokenizer = getattr(owner, "tokenizer", None)
-    if payload.stop:
-        generated = (
-            tokenizer.decode(resume_ids, skip_special_tokens=True)
-            if tokenizer is not None
-            else None
-        )
-        if not isinstance(generated, str) or _stop_may_span(generated, payload.stop):
-            raise ResumeUnsupportedError("a stop sequence may span the resume point")
+    if tokenizer is None:
+        raise ResumeUnsupportedError("resume needs the engine tokenizer")
+    generated = tokenizer.decode(resume_ids, skip_special_tokens=True)
+    if payload.stop and _stop_may_span(generated, payload.stop):
+        raise ResumeUnsupportedError("a stop sequence may span the resume point")
     completion_ids.extend(resume_ids)
     choice_state[0]["token_ids"].extend(resume_ids)
     choice_state[0]["text"] = resume_text
     reasoning_counter.consume(0, resume_ids)
-    if 0 not in tool_parsers:
-        return _held_back_text(owner, resume_ids, resume_text)
-    if tokenizer is None:
-        raise ResumeUnsupportedError("resume with tools needs the engine tokenizer")
-    tool_parsers[0].feed(tokenizer.decode(resume_ids, skip_special_tokens=True))
-    return ""
-
-
-def _held_back_text(owner: Any, token_ids: list[int], sent: str) -> str:
-    """Text of ``token_ids`` the earlier worker had not released yet (partial UTF-8, stop-string
-    prefixes), so the resumed stream emits it before its own output; empty if it cannot tell."""
-    tokenizer = getattr(owner, "tokenizer", None)
-    if tokenizer is None:
+    if 0 in tool_parsers:
+        tool_parsers[0].feed(generated)
         return ""
-    try:
-        full = tokenizer.decode(token_ids, skip_special_tokens=True)
-    except Exception:
+    if not generated.startswith(resume_text):
         return ""
-    if not isinstance(full, str) or not full.startswith(sent):
-        return ""
-    return full[len(sent) :].rstrip("\ufffd")
+    return generated[len(resume_text) :].rstrip("\ufffd")
 
 
 def _stop_may_span(text: str, stop: str | list[str] | None) -> bool:

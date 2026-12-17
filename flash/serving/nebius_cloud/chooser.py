@@ -98,36 +98,26 @@ class FleetChooser:
         if occupied >= capacity_for(model, "lambda")[1] + (1 if surge else 0):
             raise NoCapacityError("model/release replica limit reached; pending cleanup")
 
-    async def launch(
-        self, owner, model, bootstrap, revision, *, providers=None, shadow=False, rebalance=False
-    ):
+    async def launch(self, owner, model, user_data, revision, *, rebalance=False):
         """Launch through the first provider with capacity.
 
-        ``bootstrap(provider, site)`` renders the worker's cloud-init; ``providers`` restricts the
-        order (a rebalance or shadow launch is Nebius only); a shadow worker skips the shared
-        capacity check and is never counted or routed; a ``rebalance`` launch (Nebius only) may
-        surge one worker over the limit while it replaces a Lambda worker.
+        ``user_data(site)`` renders the worker's cloud-init (``site`` None for Lambda). A
+        ``rebalance`` launch is Spot only and may surge one worker over the limit while it
+        replaces a Lambda worker.
         """
         provider, fleet = await self._fleet_of(owner)
         if provider is not None:  # an earlier (possibly ambiguous) launch: never a second VM
             async with self.locks[provider]:
-                result = await fleet.launch(
-                    owner, model, _renderer(bootstrap, provider), revision, checked=True
-                )
+                result = await fleet.launch(owner, model, user_data, revision, checked=True)
             return {**result, "provider": provider}
-        order = tuple(providers or self.providers_for(model))
-        if shadow:
-            order = ("nebius",)
-        else:
-            async with self.capacity_lock:
-                await self._check_capacity(model, revision, surge=rebalance)
+        async with self.capacity_lock:
+            await self._check_capacity(model, revision, surge=rebalance)
         failure = None
-        for name in order:
+        for name in ("nebius",) if rebalance else self.providers_for(model):
             async with self.locks[name]:
                 try:
-                    kwargs = {"shadow": True} if shadow else {}
                     result = await self.fleets[name].launch(
-                        owner, model, _renderer(bootstrap, name), revision, checked=True, **kwargs
+                        owner, model, user_data, revision, checked=True
                     )
                 except NoCapacityError as exc:
                     failure = exc
@@ -168,12 +158,3 @@ class FleetChooser:
         return sum(
             [await fleet.ready_count(model, revision=revision) for fleet in self.fleets.values()]
         )
-
-
-def _renderer(bootstrap, provider):
-    """The fleet-facing cloud-init: a string (Lambda) or ``site -> str`` (Nebius)."""
-    if not callable(bootstrap):
-        return bootstrap
-    if provider == "lambda":
-        return bootstrap("lambda", None)
-    return lambda site: bootstrap("nebius", site)

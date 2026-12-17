@@ -28,7 +28,7 @@ MODE_ENV = "FLASH_VM_NEBIUS_SPOT"
 SITES_ENV = "FLASH_VM_NEBIUS_SITES"
 MODELS_ENV = "FLASH_VM_NEBIUS_SPOT_MODELS"
 MAX_USD_ENV = "FLASH_VM_NEBIUS_MAX_USD"
-MODES = ("off", "shadow", "serve")
+MODES = ("off", "serve")
 # Spot classes a serving worker may run on (the model's Lambda placements decide which apply).
 SERVING_GPUS = ("H100", "H200")
 DEFAULT_MAX_USD = Decimal("2.00")
@@ -65,7 +65,7 @@ class Settings:
         return self.mode != "off"
 
     def serves(self, model):
-        """Whether Spot workers may serve ``model`` (in ``serve``) or be soaked (``shadow``)."""
+        """Whether Spot workers may serve ``model``."""
         return (
             self.enabled and (self.models is None or model in self.models) and bool(gpus_for(model))
         )
@@ -80,24 +80,32 @@ def gpus_for(model):
     return tuple(gpu for gpu in SERVING_GPUS if gpu in allowed)
 
 
-def _int(value, name, *, optional=True, default=None):
+# Per-region fields: required ids (with their prefix) and optional counts (with their default).
+_REGION_TEXT = {
+    "project_id": "project-",
+    "subnet_id": "vpcsubnet-",
+    "image_id": "computeimage-",
+}
+_REGION_INTS = {
+    "preemptible_vm_limit": None,
+    "public_ip_limit": None,
+    "serving_vm_limit": DEFAULT_SERVING_VM_LIMIT,
+    "training_reserve": DEFAULT_TRAINING_RESERVE,
+}
+
+
+def _text(value, name, prefix):
+    if not isinstance(value, str) or not value.strip().startswith(prefix):
+        raise ValueError(f"{name} must be an id starting with {prefix}")
+    return value.strip()
+
+
+def _int(value, name, default):
     if value is None:
-        if optional:
-            return default
-        raise ValueError(f"{name} is required")
+        return default
     if type(value) is not int or value < 0:
         raise ValueError(f"{name} must be a non-negative integer")
     return value
-
-
-def _text(value, name, *, prefix=None, optional=False):
-    if value in (None, "") and optional:
-        return ""
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} is required")
-    if prefix and not value.startswith(prefix):
-        raise ValueError(f"{name} must start with {prefix}")
-    return value.strip()
 
 
 def parse_sites(raw):
@@ -111,48 +119,28 @@ def parse_sites(raw):
     for account, entry in data.items():
         if not isinstance(entry, dict) or not isinstance(entry.get("regions"), dict):
             raise ValueError(f"{SITES_ENV}.{account} needs profile, tenant_id and regions")
-        profile = _text(entry.get("profile"), f"{account}.profile")
-        tenant = _text(entry.get("tenant_id"), f"{account}.tenant_id", prefix="tenant-")
+        profile = entry.get("profile")
+        if not isinstance(profile, str) or not profile.strip():
+            raise ValueError(f"{account}.profile is required")
+        tenant = _text(entry.get("tenant_id"), f"{account}.tenant_id", "tenant-")
         for region, config in entry["regions"].items():
+            key = f"{account}/{region}"
             if not isinstance(config, dict):
-                raise ValueError(f"{account}/{region} must be an object")
-            name = f"{account}/{region}"
+                raise ValueError(f"{key} must be an object")
+            fields = {f: _text(config.get(f), f"{key}.{f}", p) for f, p in _REGION_TEXT.items()}
+            fields |= {f: _int(config.get(f), f"{key}.{f}", d) for f, d in _REGION_INTS.items()}
+            if config.get("filesystem_id"):
+                fields["filesystem_id"] = _text(
+                    config["filesystem_id"], f"{key}.filesystem_id", "computefilesystem-"
+                )
             sites.append(
                 Site(
-                    key=name,
+                    key=key,
                     account=account,
-                    profile=profile,
+                    profile=profile.strip(),
                     tenant_id=tenant,
                     region=region,
-                    project_id=_text(
-                        config.get("project_id"), f"{name}.project_id", prefix="project-"
-                    ),
-                    subnet_id=_text(
-                        config.get("subnet_id"), f"{name}.subnet_id", prefix="vpcsubnet-"
-                    ),
-                    image_id=_text(
-                        config.get("image_id"), f"{name}.image_id", prefix="computeimage-"
-                    ),
-                    preemptible_vm_limit=_int(
-                        config.get("preemptible_vm_limit"), f"{name}.preemptible_vm_limit"
-                    ),
-                    public_ip_limit=_int(config.get("public_ip_limit"), f"{name}.public_ip_limit"),
-                    serving_vm_limit=_int(
-                        config.get("serving_vm_limit"),
-                        f"{name}.serving_vm_limit",
-                        default=DEFAULT_SERVING_VM_LIMIT,
-                    ),
-                    training_reserve=_int(
-                        config.get("training_reserve"),
-                        f"{name}.training_reserve",
-                        default=DEFAULT_TRAINING_RESERVE,
-                    ),
-                    filesystem_id=_text(
-                        config.get("filesystem_id"),
-                        f"{name}.filesystem_id",
-                        prefix="computefilesystem-",
-                        optional=True,
-                    ),
+                    **fields,
                 )
             )
     keys = [site.key for site in sites]

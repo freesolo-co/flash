@@ -17,8 +17,9 @@ Each runs `python -m flash.serving.vm.server`: the serving router (`build_servin
 - in main, the DeepSeek pool floor controller (former Modal `scale_pool` cron);
 - in main, the reserved 9B Base H100s when `FLASH_VM_RESERVED_H100` is `acquire` or `serve`
   ([docs/reserved-h100-serving.md](../../docs/reserved-h100-serving.md));
-- Nebius Spot GPU workers ahead of on-demand Lambda when `FLASH_VM_NEBIUS_SPOT` is `shadow` or
-  `serve` ([docs/nebius-spot-serving.md](../../docs/nebius-spot-serving.md), below).
+- Nebius Spot GPU workers ahead of on-demand Lambda when `FLASH_VM_NEBIUS_SPOT=serve`
+  ([docs/nebius-spot-serving.md](../../docs/nebius-spot-serving.md): variables and the CLI
+  profiles mounted at `/etc/flash-serving/nebius`).
 
 Modal hosts only the on-demand GPU engines. Env files (mode 600, root) carry the router
 credentials, `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET`, `LAMBDA_API_KEY` and the switches
@@ -45,29 +46,3 @@ Manual deploy on the VM: `sudo flash-serving-deploy dev <40-hex sha> manual-<n>`
 - Logs: `sudo docker logs --since 10m flash-serving-serving-main-1`.
 - A restart re-adopts live Lambda leases from the database; workers whose renewals stop abort
   their generations and are released by the next reap.
-
-## Nebius Spot workers
-
-`flash/serving/nebius_cloud` runs the same worker on Nebius preemptible H100/H200 VMs. With
-`serve`, each on-demand pool launches Spot first (cheapest site under the cap) and Lambda only when
-no site has capacity, retires Lambda workers before Spot ones, and replaces a running Lambda worker
-with a Spot one whenever Spot is available (one surge at a time). Reserved 9B Base slots are never
-touched. A preempted worker drains (SIGTERM, 55 s) and the router resumes its streams elsewhere.
-
-| Variable | Meaning |
-| --- | --- |
-| `FLASH_VM_NEBIUS_SPOT` | `off` (default) · `shadow`: one never-routed Spot worker per enabled model (soak) · `serve`. Needs `FLASH_VM_LAMBDA_CONTROL=1`. |
-| `FLASH_VM_NEBIUS_SITES` | JSON, the shape of training's `FLASH_NEBIUS_ACCOUNTS` (see `nebius_cloud/config.py`): per account `profile`, `tenant_id`, `regions`; per region `project_id`, `subnet_id`, `image_id`, `preemptible_vm_limit`, `public_ip_limit`, optional `serving_vm_limit` (4), `training_reserve` (2), `filesystem_id`. Only list regions whose public IPv4 quota is raised (≥ 10). |
-| `FLASH_VM_NEBIUS_SPOT_MODELS` | comma list; default every on-demand model |
-| `FLASH_VM_NEBIUS_MAX_USD` | cap and maximum bid per GPU-hour, default `2.00` |
-
-Credentials: the existing Flash Nebius CLI profiles `flash`, `flash-2`, `flash-3` and `flash-4`
-(the same service accounts training uses) go in `/etc/flash-serving/nebius` (root, mode 700),
-mounted read-only at `/root/.nebius`. Workers never receive them.
-
-Serving shares the training projects: it only launches while `training_reserve` preemptible slots
-stay free, and holds at most `serving_vm_limit` VMs per site. Its VMs are labelled
-`flash-owner=flash-serving` (training's sweeps own only `flash-training`). State: table
-`nebius_leases` in the environment's database; `/internal/serving-host` reports `nebius_spot`
-(mode, sites, storm-guard blocks, preemptions) and each replica's `provider`, `site`, `spot_gpu`,
-`bid_usd`.

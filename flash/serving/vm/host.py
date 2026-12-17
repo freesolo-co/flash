@@ -66,9 +66,6 @@ class VmEnginePool:
         self.nebius = nebius
         if nebius is not None and nebius.enabled and not lambda_control:
             raise ValueError("Nebius Spot serving needs FLASH_VM_LAMBDA_CONTROL=1")
-        # Spot leases outlive the switch: with Spot off, existing workers are still adopted,
-        # drained and reaped as long as their sites are configured.
-        self._nebius_ledger = SqliteLedger(db, "nebius_leases")
         if lambda_control:
             if lambda_api is None:
                 from flash.serving.lambda_cloud.api import LambdaAPI
@@ -79,8 +76,10 @@ class VmEnginePool:
                 from flash.serving.nebius_cloud.chooser import FleetChooser
                 from flash.serving.nebius_cloud.fleet import NebiusFleet
 
-                # Launches follow ``nebius.mode``; lifecycle (adopt, drain, reap) runs regardless.
-                spot = NebiusFleet(nebius, self._nebius_ledger, environment, cli=nebius_cli)
+                # Launches follow ``nebius.mode``; Spot leases outlive the switch, so existing
+                # workers are adopted, drained and reaped with Spot off too.
+                spot_ledger = SqliteLedger(db, "nebius_leases")
+                spot = NebiusFleet(nebius, spot_ledger, environment, cli=nebius_cli)
                 self.fleet = FleetChooser(self.fleet, spot, nebius, capacity_lock=self._lock)
         else:
             self.fleet = None
@@ -133,16 +132,12 @@ class VmEnginePool:
     def _chooser(self):
         return hasattr(self.fleet, "fleets")
 
-    async def fleet_call(self, name, *args, providers=None, shadow=False, rebalance=False):
+    async def fleet_call(self, name, *args, rebalance=False):
         if self._chooser:
             # Per-provider locks inside the chooser: a slow Spot create never blocks the rest.
-            kwargs = (
-                {"providers": providers, "shadow": shadow, "rebalance": rebalance}
-                if name == "launch"
-                else {}
-            )
+            kwargs = {"rebalance": rebalance} if name == "launch" else {}
             return await getattr(self.fleet, name)(*args, **kwargs)
-        if providers or shadow:
+        if rebalance:
             from flash.serving.lambda_cloud.config import NoCapacityError
 
             raise NoCapacityError("Nebius Spot serving is off")
@@ -155,25 +150,8 @@ class VmEnginePool:
         return self._chooser and self.fleet.spot_serves(model) and not (pool and pool.exclusive)
 
     def spot_keeps(self, model):
-        """Whether ``model``'s serving Spot workers stay (``serve`` mode, model enabled).
-
-        A storm-blocked model keeps its running workers; only new launches stop.
-        """
-        return self._chooser and self.nebius.mode == "serve" and self.nebius.serves(model)
-
-    def spot_shadow_keeps(self, model):
-        """Whether ``model``'s Spot soak worker stays (``shadow`` mode, model enabled)."""
-        return self._chooser and self.nebius.mode == "shadow" and self.nebius.serves(model)
-
-    def spot_shadow(self, model):
-        """``shadow`` mode: one never-routed Spot worker per enabled model."""
-        return (
-            self._chooser
-            and self.active
-            and self.nebius.mode == "shadow"
-            and self.nebius.serves(model)
-            and not self.fleet.nebius.storm.model_blocked(model)
-        )
+        """Whether ``model``'s Spot workers stay (a storm-blocked model keeps its running ones)."""
+        return self._chooser and self.nebius.serves(model)
 
     async def _refresh_capacity(self, model):
         if not self.active:
@@ -238,21 +216,8 @@ class VmEnginePool:
         """
         now = time.time()
         async for owner, _ in self.tls_store.items():  # noqa: PERF102 (async ledger, no keys())
-            # Pins are shared by both providers: never drop a Spot worker's pin just because the
-            # Lambda ledger (all ``self.fleet`` is without Nebius sites) does not know it.
-            if (
-                await self.fleet.ledger.get(owner) is None
-                and await self._nebius_ledger.get(owner) is None
-            ):
+            if await self.fleet.ledger.get(owner) is None:  # both providers' leases
                 await self.tls_store.delete(owner)
-        if not self._chooser:
-            async for owner, record in self._nebius_ledger.items():
-                if not record.get("released"):
-                    logger.error(
-                        "Nebius Spot worker %s has a live lease but no configured site "
-                        "(FLASH_VM_NEBIUS_SITES); it cannot be drained or deleted from here",
-                        owner,
-                    )
         async for owner, record in self.fleet.ledger.items():
             if record.get("released") or now - record["heartbeat"] > LEASE_SECONDS:
                 continue
@@ -262,9 +227,7 @@ class VmEnginePool:
                 continue  # the reaper releases it once the lease expires
             replica = Replica(owner, record["model"], record["revision"], tls)
             replica.provider = record.get("provider", "lambda")
-            replica.shadow = bool(record.get("shadow"))
-            replica.site, replica.spot_gpu = record.get("site"), record.get("spot_gpu")
-            replica.bid_usd = record.get("bid_usd")
+            replica.site = record.get("site")
             pool.start(replica, adopted=True)
             logger.info("Adopted Lambda %s worker %s", record["model"], owner)
 
@@ -553,9 +516,6 @@ class VmEnginePool:
                             "reserved_slot": r.reserved_slot,
                             "provider": r.provider,
                             "site": r.site,
-                            "spot_gpu": r.spot_gpu,
-                            "bid_usd": r.bid_usd,
-                            "shadow": r.shadow,
                         }
                         for r in pool.replicas.values()
                     ],
@@ -572,15 +532,14 @@ class VmEnginePool:
     def _spot_status(self):
         if not self._chooser:
             return None
-        spot = self.fleet.nebius
-        now = time.time()
+        storm, now = self.fleet.nebius.storm, time.time()
         return {
             "mode": self.nebius.mode,
             "max_usd": str(self.nebius.max_usd),
             "sites": [site.key for site in self.nebius.sites],
-            "blocked_sites": sorted(k for k, until in spot.storm.site_until.items() if until > now),
-            "blocked_models": sorted(
-                k for k, until in spot.storm.model_until.items() if until > now
+            "blocked": sorted(
+                key
+                for key, until in {**storm.site_until, **storm.model_until}.items()
+                if until > now
             ),
-            "preemptions": {k: len(v) for k, v in spot.storm.models.items()},
         }

@@ -13,8 +13,6 @@ a free public IPv4; cheapest first, then site order. A refused create skips that
 
 A preempted VM settles in STOPPED (``on_preemption: STOP``) and keeps holding preemptible quota and
 its public IP until deleted, so ``inspect`` reports it terminated and ``reap`` deletes it.
-Later optimisation (not done): a preempted VM can be started again with its disk (weights and
-compile caches) intact and a new public IP, which would skip the image pull and download.
 """
 
 import asyncio
@@ -27,9 +25,9 @@ from decimal import ROUND_CEILING, Decimal
 from flash.providers.nebius.client import NebiusApiError
 from flash.providers.nebius.pricing import SPOT_GPUS
 from flash.serving.app.inference_provider import capacity_for
+from flash.serving.lambda_cloud.bootstrap import CACHE_MOUNT_TAG
 from flash.serving.lambda_cloud.config import LEASE_SECONDS, NoCapacityError, placements
 
-from .bootstrap import CACHE_MOUNT_TAG
 from .config import gpus_for
 
 logger = logging.getLogger(__name__)
@@ -42,8 +40,8 @@ CREATE_TIMEOUT_SECONDS = 300
 # Storm guard (docs/nebius-spot-serving.md §6).
 SITE_STORM = (2, 30 * 60, 2 * 3600)  # preemptions, within seconds, skip seconds
 MODEL_STORM = (3, 60 * 60, 2 * 3600)
-LIVE_STATES = {"RUNNING"}
 STARTING_STATES = {"CREATING", "STARTING", "UPDATING", ""}
+STOPPED_STATES = {"STOPPED", "STOPPING"}
 
 
 class NebiusCli:
@@ -121,6 +119,11 @@ def _public_ip(item):
         if address:
             return address.split("/")[0]
     return ""
+
+
+def _counted(record, model):
+    """Whether a lease still holds (or may hold) a worker of ``model``."""
+    return record["model"] == model and not (record.get("released") and record.get("gone"))
 
 
 def _has_public_ip(item):
@@ -216,12 +219,14 @@ class NebiusFleet:
             self._prices = (self.clock(), prices)
         return prices
 
-    async def _site_usage(self, site):
-        """(preemptible VMs, public IPs, Flash serving VMs) the site holds now."""
-        rows = await self.cli.items(
+    async def _list(self, site):
+        return await self.cli.items(
             "compute", "instance", "list", "--parent-id", site.project_id, profile=site.profile
         )
-        live = [row for row in rows if _state(row) != "DELETING"]
+
+    async def _site_usage(self, site):
+        """(preemptible VMs, public IPs, Flash serving VMs) the site holds now."""
+        live = [row for row in await self._list(site) if _state(row) != "DELETING"]
         preemptible = sum(
             1 for row in live if (row.get("spec") or {}).get("preemptible") is not None
         )
@@ -330,15 +335,12 @@ class NebiusFleet:
         """(allocated, occupied by ``revision``) for the shared capacity check."""
         allocated = occupied = 0
         async for _owner, record in self.ledger.items():  # noqa: PERF102 - async ledger
-            if record["model"] != model or record.get("shadow"):
-                continue
-            if not record.get("released") or not record.get("gone"):
+            if _counted(record, model):
                 allocated += 1
-                if record["revision"] == revision:
-                    occupied += 1
+                occupied += record["revision"] == revision
         return allocated, occupied
 
-    async def launch(self, owner, model, user_data, revision, *, checked=False, shadow=False):
+    async def launch(self, owner, model, user_data, revision, *, checked=False):
         """Create a Spot worker; ``user_data(site)`` renders its cloud-init for the chosen site."""
         if not re.fullmatch(r"[0-9a-f]{40}", revision):
             raise ValueError("Nebius launch requires a source revision")
@@ -352,7 +354,7 @@ class NebiusFleet:
             ):
                 raise ValueError("serving owner already used")
             return await self.inspect(owner)
-        if not checked and not shadow:
+        if not checked:
             allocated, occupied = await self.allocations(model, revision)
             if self.shared_capacity is not None:
                 await self.shared_capacity.before_launch(model, revision, allocated)
@@ -381,7 +383,6 @@ class NebiusFleet:
                 "name": name,
                 "live_usd": str(price),
                 "bid_usd": str(bid),
-                "shadow": shadow,
             }
             await self.ledger.put(owner, record)
             # A failure after this write must never cause a blind second create.
@@ -415,7 +416,7 @@ class NebiusFleet:
                 price,
                 bid,
             )
-            return {"id": instance_id, "status": "booting", "provider": self.provider}
+            return {"id": instance_id, "status": "booting", "site": site.key}
         raise NoCapacityError(f"every Nebius Spot site refused {model}")
 
     async def _find(self, owner, record):
@@ -439,10 +440,7 @@ class NebiusFleet:
             if not self.owns(item, owner):
                 raise RuntimeError("Nebius instance ownership mismatch")
             return item
-        rows = await self.cli.items(
-            "compute", "instance", "list", "--parent-id", site.project_id, profile=site.profile
-        )
-        found = [row for row in rows if self.owns(row, owner)]
+        found = [row for row in await self._list(site) if self.owns(row, owner)]
         if len(found) > 1:
             raise RuntimeError("duplicate Nebius ownership")
         if found:
@@ -472,11 +470,11 @@ class NebiusFleet:
             return {"status": "pending"}
         state = _state(item)
         instance = {"id": item["metadata"]["id"], "state": state}
-        if state in LIVE_STATES:
+        if state == "RUNNING":
             return {**instance, "status": "active", "ip": _public_ip(item)}
         if state in STARTING_STATES:
             return {**instance, "status": "booting"}
-        if state in {"STOPPED", "STOPPING"} and self._note_preemption(owner, record):
+        if state in STOPPED_STATES and self._note_preemption(owner, record):
             await self.ledger.put(owner, record)
         return {**instance, "status": "terminated"}
 
@@ -522,61 +520,47 @@ class NebiusFleet:
             await self._delete(site, item["metadata"]["id"])
 
     async def reap(self):
-        """Release lapsed leases and delete this environment's preempted or unrecorded VMs."""
+        """Release lapsed or preempted leases and delete their VMs and any unrecorded VM of ours."""
         listed = {}
         for site in self.sites.values():
             try:
-                listed[site.key] = [
-                    row
-                    for row in await self.cli.items(
-                        "compute",
-                        "instance",
-                        "list",
-                        "--parent-id",
-                        site.project_id,
-                        profile=site.profile,
-                    )
-                    if self._ours(row)
-                ]
+                listed[site.key] = [row for row in await self._list(site) if self._ours(row)]
             except Exception as exc:
                 logger.warning("Nebius site %s listing failed: %r", site.key, exc)
         records = {owner: record async for owner, record in self.ledger.items()}
-        count = 0
-        now = self.clock()
+        count, now = 0, self.clock()
         for owner, record in records.items():
-            site = self.sites.get(record.get("site"))
-            rows = listed.get(record.get("site"))
-            if site is None or rows is None:
+            if record.get("site") not in self.sites:
+                if not record.get("released"):
+                    logger.error(
+                        "Nebius worker %s is in unconfigured site %s", owner, record["site"]
+                    )
                 continue
+            rows = listed.get(record["site"])
+            if rows is None:
+                continue  # listing failed: decide next time
             owned = [row for row in rows if self.owns(row, owner)]
-            stopped = [row for row in owned if _state(row) in {"STOPPED", "STOPPING"}]
-            lapsed = now - record["heartbeat"] > LEASE_SECONDS
-            if stopped and not record.get("released"):
-                # Preempted: the replica's next heartbeat sees the released lease and ends.
-                self._note_preemption(owner, record)
+            if any(_state(row) in STOPPED_STATES for row in owned) and not record.get("released"):
+                self._note_preemption(owner, record)  # its next heartbeat sees the release
                 record["released"] = True
-                lapsed = True
-            if record.get("released") and not owned:
-                record["gone"] = True
+            elif now - record["heartbeat"] > LEASE_SECONDS:
+                record["released"] = True
+            if not record.get("released"):
+                continue
+            if not owned:
                 if now - record["heartbeat"] > 86400:
                     await self.ledger.delete(owner)
                     continue
-            if not record.get("released") and not lapsed:
-                continue
-            if not record.get("released"):
-                record["released"] = True
+                record["gone"] = True
             await self.ledger.put(owner, record)
             for row in owned:
                 if _state(row) != "DELETING":
-                    await self._delete(site, row["metadata"]["id"])
-            if owned:
-                count += 1
+                    await self._delete(self.sites[record["site"]], row["metadata"]["id"])
+            count += bool(owned)
         names = {self.name(owner) for owner in records}
         for key, rows in listed.items():
             for row in rows:
-                if (row.get("metadata") or {}).get("name") not in names and _state(
-                    row
-                ) != "DELETING":
+                if row["metadata"].get("name") not in names and _state(row) != "DELETING":
                     logger.warning(
                         "Deleting unrecorded Nebius serving VM %s", row["metadata"]["id"]
                     )
@@ -587,26 +571,19 @@ class NebiusFleet:
     async def allocated_count(self, model, *, exclude_revision=None):
         count = 0
         async for _owner, record in self.ledger.items():  # noqa: PERF102 - async ledger
-            if record["model"] != model or record["revision"] == exclude_revision:
-                continue
-            if record.get("shadow"):
-                continue
-            if not record.get("released") or not record.get("gone"):
-                count += 1
+            count += _counted(record, model) and record["revision"] != exclude_revision
         return count
 
     async def ready_count(self, model, *, revision=None):
-        count = 0
+        count, fresh = 0, self.clock() - 90
         async for _owner, record in self.ledger.items():  # noqa: PERF102 - async ledger
-            if (
+            count += (
                 record["model"] == model
-                and not record.get("shadow")
-                and (revision is None or record["revision"] == revision)
+                and revision in (None, record["revision"])
                 and not record.get("released")
-                and record.get("ready_at", 0) > max(0, self.clock() - 90)
+                and record.get("ready_at", 0) > max(0, fresh)
                 and record.get("gpu") in placements(model)
-            ):
-                count += 1
+            )
         return count
 
 

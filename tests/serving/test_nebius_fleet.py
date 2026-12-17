@@ -186,9 +186,9 @@ def test_switch_needs_lambda_control_and_sites():
     with pytest.raises(ValueError, match="LAMBDA_CONTROL"):
         spot_config.settings_from_env({"FLASH_VM_NEBIUS_SPOT": "serve"}, lambda_control=False)
     with pytest.raises(ValueError, match="SITES"):
-        spot_config.settings_from_env({"FLASH_VM_NEBIUS_SPOT": "shadow"}, lambda_control=True)
+        spot_config.settings_from_env({"FLASH_VM_NEBIUS_SPOT": "serve"}, lambda_control=True)
     with pytest.raises(ValueError, match="one of"):
-        spot_config.parse_mode("on", lambda_control=True)
+        spot_config.parse_mode("shadow", lambda_control=True)
     assert spot_config.parse_max_usd(None) == Decimal("2.00")
     assert spot_config.parse_models(" a, b ,") == frozenset({"a", "b"})
 
@@ -239,8 +239,7 @@ def test_launch_creates_a_labelled_preemptible_vm_with_a_public_ip(tmp_path):
     cli = FakeCli({("us-central1", H100): "1.26", ("eu-north1", H100): "1.767"})
     fleet = make_fleet(tmp_path, cli)
     result = run(fleet.launch(OWNER, BASE, render, REV, checked=True))
-    assert result["status"] == "booting"
-    assert result["provider"] == "nebius"
+    assert result == {"id": "computeinstance-0", "status": "booting", "site": US.key}
     profile, body = cli.created[0]
     assert profile == "profile-second"
     assert body["metadata"]["name"] == f"flash-main-{OWNER}"
@@ -415,14 +414,6 @@ def test_release_deletes_by_ownership(tmp_path):
     assert run(fleet.ledger.get(OWNER))["released"]
 
 
-def test_shadow_workers_are_never_counted(tmp_path):
-    cli = FakeCli({("us-central1", H100): "1.0"})
-    fleet = make_fleet(tmp_path, cli, settings(US))
-    run(fleet.launch(OWNER, BASE, render, REV, shadow=True))
-    assert run(fleet.allocated_count(BASE)) == 0
-    assert run(fleet.allocations(BASE, REV)) == (0, 0)
-
-
 def test_storm_guard_skips_sites_then_models():
     clock = [0.0]
     guard = StormGuard(clock=lambda: clock[0])
@@ -476,8 +467,8 @@ class FakeLambdaFleet:
         return {"expired_owners": 1}
 
 
-def bootstrap(provider, site_):
-    return f"{provider}:{site_.key if site_ else '-'}"
+def bootstrap(site_):
+    return f"nebius:{site_.key}" if site_ else "lambda"
 
 
 def chooser(tmp_path, cli, spot=None, *, lambda_capacity=True):
@@ -496,7 +487,7 @@ def test_spot_first_then_lambda_and_lease_routing(tmp_path):
     fleets.nebius._prices = (0.0, {})
     result = run(fleets.launch("2" * 32, BASE, bootstrap, REV))
     assert result["provider"] == "lambda"
-    assert fleets.fleets["lambda"].launched == [("2" * 32, "lambda:-")]
+    assert fleets.fleets["lambda"].launched == [("2" * 32, bootstrap)]
     assert run(fleets.provider_of(OWNER)) == "nebius"
     assert run(fleets.provider_of("2" * 32)) == "lambda"
     assert run(fleets.ledger.get("2" * 32))["provider"] == "lambda"
@@ -506,7 +497,7 @@ def test_spot_first_then_lambda_and_lease_routing(tmp_path):
 
 def test_spot_is_skipped_unless_serving_the_model(tmp_path):
     cli = FakeCli({("us-central1", H100): "1.0"})
-    for spot in (settings(US, mode="shadow"), settings(US, models=frozenset({MOE}))):
+    for spot in (settings(US, mode="off"), settings(US, models=frozenset({MOE}))):
         fleets = chooser(tmp_path, cli, spot)
         assert fleets.providers_for(BASE) == ("lambda",)
     fleets = chooser(tmp_path, cli)
@@ -514,10 +505,10 @@ def test_spot_is_skipped_unless_serving_the_model(tmp_path):
     assert fleets.providers_for(BASE) == ("lambda",)
 
 
-def test_a_spot_only_launch_never_falls_back_to_lambda(tmp_path):
+def test_a_rebalance_launch_never_falls_back_to_lambda(tmp_path):
     fleets = chooser(tmp_path, FakeCli({}))
     with pytest.raises(NoCapacityError):
-        run(fleets.launch(OWNER, BASE, bootstrap, REV, providers=("nebius",)))
+        run(fleets.launch(OWNER, BASE, bootstrap, REV, rebalance=True))
     assert fleets.fleets["lambda"].launched == []
 
 
@@ -525,13 +516,12 @@ def test_a_slow_spot_create_does_not_block_lambda(tmp_path):
     async def go():
         cli = FakeCli({("us-central1", H100): "1.0"})
         cli.gate = asyncio.Event()
-        fleets = chooser(tmp_path, cli)
+        fleets = chooser(tmp_path, cli, settings(US, models=frozenset({BASE})))
         spot = asyncio.create_task(fleets.launch(OWNER, BASE, bootstrap, REV))
         await asyncio.sleep(0.01)
         assert fleets.locks["nebius"].locked()
-        result = await asyncio.wait_for(
-            fleets.launch("2" * 32, BASE, bootstrap, REV, providers=("lambda",)), 1
-        )
+        # MOE is Lambda only here: its launch must not wait behind the Spot create
+        result = await asyncio.wait_for(fleets.launch("2" * 32, MOE, bootstrap, REV), 1)
         assert result["provider"] == "lambda"
         cli.gate.set()
         assert (await spot)["provider"] == "nebius"
@@ -541,12 +531,11 @@ def test_a_slow_spot_create_does_not_block_lambda(tmp_path):
 
 # ---- pool wiring ----------------------------------------------------------------------------------------
 class SpotHost:
-    def __init__(self, serves=True, shadow=False, keeps=None, shadow_keeps=None):
+    def __init__(self, serves=True, keeps=None):
         self.revision = REV
         self.tls_store = SimpleNamespace(put=self._noop, delete=self._noop)
-        self.serves, self.shadow = serves, shadow
+        self.serves = serves
         self.keeps = serves if keeps is None else keeps
-        self.shadow_keeps = shadow if shadow_keeps is None else shadow_keeps
 
     async def _noop(self, *a):
         return None
@@ -554,14 +543,8 @@ class SpotHost:
     def spot_serves(self, model):
         return self.serves
 
-    def spot_shadow(self, model):
-        return self.shadow
-
     def spot_keeps(self, model):
         return self.keeps
-
-    def spot_shadow_keeps(self, model):
-        return self.shadow_keeps
 
 
 def _ready(pool, owner, provider="lambda", in_flight=0, last_active=None):
@@ -596,7 +579,6 @@ def test_rebalance_launches_one_spot_surge_and_drains_a_lambda_worker(monkeypatc
         await pool.tick()
         await pool.tick()  # one surge at a time
         assert len(started) == 1
-        assert started[0].only_provider == ("nebius",)
         surge = started[0]
         assert surge.rebalance
         surge.provider, surge.ready, surge.was_ready = "nebius", True, True
@@ -644,23 +626,6 @@ def test_lambda_workers_retire_before_spot(monkeypatch):
     run(go())
 
 
-def test_shadow_replicas_are_launched_but_never_routed(monkeypatch):
-    async def go():
-        pool = LambdaPool(BASE, SpotHost(serves=False, shadow=True))
-        started = _capture_starts(pool, monkeypatch)
-        await pool.tick()  # even unconfigured: the soak worker is independent of demand
-        await pool.tick()
-        assert len(started) == 1
-        assert started[0].shadow
-        assert started[0].only_provider == ("nebius",)
-        started[0].ready = True
-        assert not started[0].routable()
-        assert pool._pick() is None
-        assert pool.stats().num_total_runners == 0
-
-    run(go())
-
-
 def test_reserved_pools_never_launch_spot(monkeypatch):
     async def go():
         pool = LambdaPool(BASE, SpotHost())
@@ -699,12 +664,11 @@ def test_host_wires_the_chooser_only_when_spot_is_on(tmp_path):
     assert on._chooser
     assert on.fleet.shared_capacity is on.capacity
     assert on.spot_serves(BASE)
-    assert not on.spot_shadow(BASE)
     assert on.status()["nebius_spot"]["mode"] == "serve"
     with pytest.raises(ValueError, match="LAMBDA_CONTROL"):
         make(settings(US), lambda_control=False)
     with pytest.raises(NoCapacityError, match="off"):
-        run(off.fleet_call("launch", OWNER, BASE, bootstrap, REV, providers=("nebius",)))
+        run(off.fleet_call("launch", OWNER, BASE, bootstrap, REV, rebalance=True))
 
 
 def test_live_prices_read_the_public_price_list_as_nebius_returns_it(monkeypatch):
@@ -754,7 +718,7 @@ def test_live_prices_read_the_public_price_list_as_nebius_returns_it(monkeypatch
     }
 
 
-# ---- review fixes (PR #2113) --------------------------------------------------------------------
+# ---- draining, rebalance and lifecycle ----------------------------------------------------------
 class _HealthTransport:
     def __init__(self, health):
         self.health = health
@@ -841,8 +805,8 @@ def test_a_rebalance_may_surge_one_worker_over_a_full_pool(tmp_path):
     spot = settings(US)
     fleets = FleetChooser(_FullLambdaFleet(tmp_path), make_fleet(tmp_path, cli, spot), spot)
     with pytest.raises(NoCapacityError, match="limit"):
-        run(fleets.launch(OWNER, BASE, bootstrap, REV, providers=("nebius",)))
-    result = run(fleets.launch(OWNER, BASE, bootstrap, REV, providers=("nebius",), rebalance=True))
+        run(fleets.launch(OWNER, BASE, bootstrap, REV))
+    result = run(fleets.launch(OWNER, BASE, bootstrap, REV, rebalance=True))
     assert result["provider"] == "nebius"
 
 
@@ -860,7 +824,7 @@ def test_the_pool_carries_rebalance_intent_to_the_launch(monkeypatch):
         pool = LambdaPool(BASE, Host())
         monkeypatch.setattr(pool, "_bootstrap", lambda replica: "cloud-init")
         surge = Replica("s", BASE, REV, {})
-        surge.only_provider, surge.rebalance = ("nebius",), True
+        surge.rebalance = True
         await pool._launch(surge)
         assert calls[0]["rebalance"] is True
 
@@ -929,56 +893,6 @@ def test_spot_off_keeps_lifecycle_for_existing_spot_workers(tmp_path, monkeypatc
         spot_worker = _ready(pool, "spot", provider="nebius")
         await pool.tick()
         assert spot_worker.retiring  # drained, then released (deleted) once idle
-
-    run(go())
-
-
-def test_adopt_keeps_spot_pins_even_without_spot_sites(tmp_path):
-    async def go():
-        host = _host(tmp_path, spot_config.Settings(), "plain")
-        assert not host._chooser
-        await host._nebius_ledger.put(OWNER, {"model": BASE, "revision": REV, "heartbeat": 0})
-        await host.tls_store.put(OWNER, {"cert": "c", "token": "t"})
-        await host._adopt()
-        assert await host.tls_store.get(OWNER) is not None
-
-    run(go())
-
-
-def test_obsolete_shadow_workers_are_released_before_a_replacement(monkeypatch):
-    async def go():
-        host = SpotHost(serves=False, shadow=True)
-        pool = LambdaPool(BASE, host)
-        started = _capture_starts(pool, monkeypatch)
-        old = _ready(pool, "old-shadow")
-        old.shadow, old.revision = True, "b" * 40  # soaking the previous release
-        retired = []
-        monkeypatch.setattr(
-            pool, "retire", lambda r: retired.append(r.owner) or setattr(r, "retiring", True)
-        )
-        await pool.tick()
-        assert retired == ["old-shadow"]
-        assert len(started) == 1
-        assert started[0].shadow
-        host.shadow = host.shadow_keeps = False  # switched to serve/off: no soak worker at all
-        await pool.tick()
-        assert retired == ["old-shadow", started[0].owner]
-
-    run(go())
-
-
-def test_shadows_do_not_hold_the_scale_down_floor(monkeypatch):
-    async def go():
-        pool = LambdaPool(BASE, SpotHost(serves=False, keeps=True, shadow=True))
-        _capture_starts(pool, monkeypatch)
-        monkeypatch.setattr("flash.serving.vm.lambda_pool.LAMBDA_PROXY_SCALEDOWN_SECONDS", -1)
-        pool.target, pool.maximum = 1, 4
-        production = _ready(pool, "prod")
-        shadow = _ready(pool, "shadow", provider="nebius")
-        shadow.shadow = True
-        await pool.tick()
-        assert not production.retiring  # the only routable worker stays at the floor
-        assert not shadow.retiring
 
     run(go())
 

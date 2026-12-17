@@ -33,11 +33,9 @@ class Fleet:
 
     async def launch(self, owner, model, user_data, revision, *, checked=False):
         """``checked``: the caller (``FleetChooser``) already ran the shared capacity check.
-
-        ``user_data`` is the cloud-init, or ``(provider, site) -> str`` rendering it.
-        """
+        ``user_data`` is the cloud-init, or ``site -> str`` rendering it (``site`` None here)."""
         if callable(user_data):
-            user_data = user_data("lambda", None)
+            user_data = user_data(None)
         name = self.name(owner)
         if not re.fullmatch(r"[0-9a-f]{40}", revision):
             raise ValueError("Lambda launch requires a source revision")

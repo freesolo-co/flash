@@ -472,7 +472,7 @@ def test_worker_gives_the_engine_its_drain_state_as_migrate_check():
     async def stream(*args, migrate_check, **kwargs):
         yield {"type": "ready"}
         checks.append(migrate_check())
-        drain.migrating.set()  # the drain grace runs out mid-generation
+        drain.migrate_at = 0  # the drain grace runs out mid-generation
         checks.append(migrate_check())
         yield {"type": "migrate"}
 
@@ -518,7 +518,7 @@ def test_migrating_worker_hands_back_buffered_generations():
     headers = {"Authorization": "Bearer private"}
     with TestClient(app) as client:
         client.post("/lease", json={"generation_id": "g1"}, headers=headers)
-        drain.migrating.set()
+        drain.migrate_at = 0
         response = client.post("/generate", json=BODY, headers=headers)
     assert response.status_code == 503
     assert response.json() == {"kind": "migrate"}

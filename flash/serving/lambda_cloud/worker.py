@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import signal
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -53,26 +54,23 @@ class Drain:
     """Drain state shared by the app and the server's SIGTERM handler."""
 
     def __init__(self):
-        self.draining = False
-        self.migrating = None  # asyncio.Event, created on the serving loop
-        self.loop = None
+        self.loop = None  # the serving loop, for the SIGTERM handler
+        self.migrate_at = None  # monotonic: when running generations are handed back
 
-    def bind(self, loop):
-        self.loop = loop
-        self.migrating = asyncio.Event()
+    @property
+    def draining(self):
+        return self.migrate_at is not None
 
     def start(self, grace=DRAIN_GRACE_SECONDS):
-        """Begin draining (idempotent); returns False if already draining."""
+        """Begin draining; False if already draining."""
         if self.draining:
             return False
-        self.draining = True
-        if self.loop is not None:
-            self.loop.call_soon_threadsafe(self.loop.call_later, grace, self.migrating.set)
+        self.migrate_at = time.monotonic() + grace
         return True
 
     @property
     def migrate_now(self):
-        return self.migrating is not None and self.migrating.is_set()
+        return self.draining and time.monotonic() >= self.migrate_at
 
 
 # Set to "1" in the worker env of reserved workers only (bootstrap.user_data(canary_lane=True)).
@@ -150,7 +148,7 @@ def create_app(engine, token, *, canary_lane=None, drain=None):
 
     @asynccontextmanager
     async def lifespan(app):
-        drain.bind(asyncio.get_running_loop())
+        drain.loop = asyncio.get_running_loop()
         await engine._load()
         try:
             yield
@@ -269,7 +267,7 @@ def create_app(engine, token, *, canary_lane=None, drain=None):
                         # The engine hands the generation back between native batches once the
                         # drain grace runs out (a ``migrate`` event, then the stream ends).
                         migrate_check=lambda: drain.migrate_now,
-                        **_resume_kwargs(body),
+                        **({"resume": body["resume"]} if body.get("resume") else {}),
                     )
                     try:
                         async for event in generator:
@@ -305,16 +303,6 @@ async def _buffered(call, request, drain):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-
-
-def _resume_kwargs(body):
-    """The engine's ``resume`` argument, only when the router sent one (older engines lack it)."""
-    resume = body.get("resume")
-    if resume is None:
-        return {}
-    if not isinstance(resume, dict):
-        raise ValueError("resume must be an object")
-    return {"resume": resume}
 
 
 def draining_server(config, drain, *, grace=DRAIN_GRACE_SECONDS, settle=MIGRATE_SETTLE_SECONDS):
