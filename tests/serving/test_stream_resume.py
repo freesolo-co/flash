@@ -188,7 +188,11 @@ def test_progress_tracks_what_the_client_received():
 
 def test_resumed_usage_keeps_the_original_cache_and_timings():
     progress = StreamProgress()
-    usage = {"cached_tokens": 30, "cached_tokens_reported": True, "time_to_first_token_seconds": 0.2}
+    usage = {
+        "cached_tokens": 30,
+        "cached_tokens_reported": True,
+        "time_to_first_token_seconds": 0.2,
+    }
     progress.forward({"type": "ready", **usage, "inference_time_seconds": 0.2})
     progress.forward(
         {"type": "delta", "text": "a", "token_ids": [1], **usage, "inference_time_seconds": 5.0}
