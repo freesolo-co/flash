@@ -115,13 +115,7 @@ _restore_verl_resume = partial(restore_verl_resume, job_label="SFT")
 
 @contextlib.contextmanager
 def _spot_preemption_guard(*, context: WorkerContext):
-    """Keep the parent alive through a Spot SIGTERM and report the stop as a preemption.
-
-    The parent must outlive the notice: the checkpoint watcher uploads the ranks' emergency save
-    from this process while the bootstrap's grace runs. A child that then exits non-zero (or a
-    watcher that fails) under a notice is a reclaimed VM, not a model failure, so it is raised as
-    retriable infrastructure and resumes from the newest durable checkpoint.
-    """
+    """Outlive a Spot SIGTERM (the watcher uploads the emergency save) and report a preemption."""
     from flash.core.checkpoint_policy import is_spot_spec
 
     notice = _preemption.notice_path() if is_spot_spec(context.config.spec) else None
@@ -256,9 +250,7 @@ def _build_verl_child_env(*, wandb_enabled: bool, context: WorkerContext) -> dic
 
     if is_spot_spec(context.config.spec):
         child["FLASH_SPOT_CHECKPOINT_SECONDS"] = str(SPOT_CHECKPOINT_SECONDS)
-        # set by the Spot bootstrap; its presence is what arms the ranks' emergency checkpoint.
-        notice = _preemption.notice_path()
-        if notice:
+        if notice := _preemption.notice_path():  # set by the Spot bootstrap; arms the ranks
             child[_preemption.NOTICE_ENV] = notice
     if wandb_enabled:
         child.update({key: value for key, value in os.environ.items() if key.startswith("WANDB_")})

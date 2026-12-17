@@ -149,11 +149,8 @@ SERVING_MODELS: list[dict[str, Any]] = [
             "processor_revision": "68c46c4b3498877f3ef123c856ecfde50c39f404",
             "quantization": None,
             "gpu_memory_utilization": 0.90,
-            # GPU LoRA buffers are pre-allocated at max_loras x max_lora_rank, whatever the adapter's
-            # real rank. Training defaults to rank 32 and RL needs little rank, so rank 64 covers
-            # every live 9B Base adapter (2026-12-16 prod: 14182 rank-32, 535 rank-64, 26 rank-16;
-            # the only ready rank-128 adapter last served 2026-11-03) and halves the LoRA buffers.
-            # Training rank is capped at this value (flash.schema).
+            # LoRA buffers are pre-allocated at max_loras x max_lora_rank; rank 64 covers every live
+            # 9B Base adapter (2026-12-16) and halves them. Training rank is capped to match.
             "max_loras": 16,
             # Host-RAM LRU behind the 16 GPU slots. Reserved workers hold 9-31 registered adapters
             # each (2026-11-28), so a 16-entry pool reloaded evicted adapters from disk; 64 (as on

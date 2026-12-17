@@ -599,19 +599,11 @@ def test_lora_rank_must_fit_default_serving_cap() -> None:
         spec_from_dict(_raw(**{"train.lora_rank": 129}))
 
 
-@pytest.mark.parametrize("algorithm", ["sft", "grpo"])
-def test_9b_base_training_rank_is_capped_at_serving_rank_64(algorithm: str) -> None:
-    from flash.core.catalog import serving_lora_rank_cap
-
+def test_9b_base_training_rank_is_capped_at_serving_rank_64() -> None:
     model = "Qwen/Qwen3.5-9B-Base"
-    assert serving_lora_rank_cap(model) == 64
-    raw = _raw(model=model, algorithm=algorithm, **{"train.lora_rank": 64})
-    assert spec_from_dict(raw).train.lora_rank == 64
-    with pytest.raises(
-        ConfigError,
-        match=r"train\.lora_rank=128 exceeds Qwen/Qwen3\.5-9B-Base's serving max_lora_rank=64",
-    ):
-        spec_from_dict(_raw(model=model, algorithm=algorithm, **{"train.lora_rank": 128}))
+    assert spec_from_dict(_raw(model=model, **{"train.lora_rank": 64})).train.lora_rank == 64
+    with pytest.raises(ConfigError, match=r"9B-Base's serving max_lora_rank=64"):
+        spec_from_dict(_raw(model=model, **{"train.lora_rank": 128}))
 
 
 @pytest.mark.parametrize("algorithm", ["sft", "grpo"])

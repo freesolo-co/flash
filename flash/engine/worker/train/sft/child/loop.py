@@ -80,9 +80,7 @@ def fit_sft(trainer):
                 if last:
                     succeeded = True
                     return
-                if preemption.requested(distributed=True):
-                    # Spot reclaim imminent: persist this step, then stop instead of starting a
-                    # step the VM cannot finish. The parent uploads the save and requeues.
+                if preemption.requested():
                     trainer.ckpt_handler.emergency_checkpoint(step=step)
                     raise SystemExit(preemption.EMERGENCY_EXIT_CODE)
         if step < trainer.total_training_steps:
