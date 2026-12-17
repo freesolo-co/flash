@@ -217,6 +217,9 @@ def test_hosted_snapshot_load_exports_engine_environment(monkeypatch) -> None:
     asyncio.run(engine._load(snapshot=True))
     assert seen == [(True, SNAPSHOT_ENGINE_ENVIRONMENT)]
     assert made == [SNAPSHOT_ENGINE_ENVIRONMENT["VLLM_RPC_BASE_PATH"]]
+    # fastsafetensors ran out of memory under sleep mode's allocator; a snapshot boot loads
+    # with vLLM's default loader instead.
+    assert engine.engine_overrides["load_format"] == "auto"
 
 
 class _Tensor:

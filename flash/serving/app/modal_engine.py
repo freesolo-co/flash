@@ -61,9 +61,11 @@ class HostedModalEngine(_LoraEngineImpl):
         _per_gpu_cache("TRITON_CACHE_DIR", "/vol/hosting-cache/triton", self.pinned_gpu)
         gpu = "A10" if self.pinned_gpu == "A10G" else self.pinned_gpu
         # fastsafetensors loaded weights fastest from the Volume (PR #2106); a catalog
-        # "load_format" (e.g. "auto") opts a model out.
+        # "load_format" (e.g. "auto") opts a model out. Not for a snapshot boot: under sleep mode's
+        # cumem allocator it ran out of memory on every card in the dev canary (2026-12-16), and a
+        # restore loads no weights at all.
         self.engine_overrides = {
-            "load_format": "fastsafetensors",
+            "load_format": "auto" if snapshot else "fastsafetensors",
             **engine_profile(self.base_model, gpu),
         }
         if snapshot:
