@@ -62,8 +62,23 @@ def sigterm_records_notice(path: str | None, *, source: str):
 
 
 def ignore_sigterm_in_data_worker(_worker_id: int) -> None:
-    """DataLoader ``worker_init_fn``: a SIGTERM-killed worker would abort the rank's emergency save."""
+    """DataLoader ``worker_init_fn``: a SIGTERM-killed worker would abort the rank's emergency save.
+
+    Such workers must be stopped with ``shutdown_data_workers`` before the rank exits.
+    """
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+
+def shutdown_data_workers(loader) -> None:
+    """Stop a persistent DataLoader's workers through their queues, not SIGTERM.
+
+    At interpreter exit multiprocessing terminates (SIGTERM) and then joins every daemon child, so a
+    worker that ignores SIGTERM would keep the rank, torchrun and the Spot VM alive forever.
+    """
+    # A single-process iterator (num_workers=0) has no workers and no _shutdown_workers.
+    shutdown = getattr(getattr(loader, "_iterator", None), "_shutdown_workers", None)
+    if shutdown is not None:
+        shutdown()
 
 
 def _collective(value: bool, *, broadcast: bool) -> bool:

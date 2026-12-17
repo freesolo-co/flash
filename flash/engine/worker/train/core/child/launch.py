@@ -120,7 +120,10 @@ def run_sft(config, options):
         if distributed.get_rank() == 0:
             publish_ready(options)
         with preemption.sigterm_records_notice(preemption.notice_path(), source="trainer_rank"):
-            trainer.fit()
+            try:
+                trainer.fit()
+            finally:
+                preemption.shutdown_data_workers(trainer.train_dataloader)
     finally:
         destroy_global_process_group()
 

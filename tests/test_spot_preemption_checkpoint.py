@@ -409,3 +409,57 @@ def test_real_sigterm_reaches_emergency_exit(tmp_path):
     out, _ = proc.communicate(timeout=30)
     assert proc.returncode == preemption.EMERGENCY_EXIT_CODE
     assert out.startswith("emergency ")
+
+
+@pytest.mark.parametrize("shutdown", [True, False])
+def test_rank_with_sigterm_ignoring_data_workers_exits_after_fit(tmp_path, shutdown):
+    """Persistent workers that ignore SIGTERM hang the rank's exit unless shut down first."""
+    pytest.importorskip("torch")
+    rank = tmp_path / "rank.py"
+    rank.write_text(
+        "import sys\n"
+        "from torch.utils.data import DataLoader\n"
+        "from flash.engine.worker.train.core.child import preemption\n"
+        "loader = DataLoader(list(range(64)), batch_size=4, num_workers=2,\n"
+        "    persistent_workers=True, prefetch_factor=2, multiprocessing_context='fork',\n"
+        "    worker_init_fn=preemption.ignore_sigterm_in_data_worker)\n"
+        "def fit():\n"
+        "    for step, _ in enumerate(loader, 1):\n"
+        "        if step == 3:\n"
+        "            return  # fit_sft returns from inside the loop on its last step\n"
+        "try:\n"
+        "    fit()\n"
+        "finally:\n"
+        "    if sys.argv[1] == 'shutdown':\n"
+        "        preemption.shutdown_data_workers(loader)\n"
+        "print('fit returned', flush=True)\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    proc = subprocess.Popen(
+        [sys.executable, str(rank), "shutdown" if shutdown else "none"],
+        env=env,
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        out, _ = proc.communicate(timeout=30 if shutdown else 10)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        assert not shutdown, "the rank must exit once its data workers are shut down"
+        return
+    assert shutdown, "without the shutdown the rank's exit is expected to hang"
+    assert proc.returncode == 0
+    assert out.strip() == "fit returned"
+
+
+def test_data_worker_shutdown_is_a_no_op_without_worker_processes():
+    """num_workers=0 keeps a single-process iterator with no _shutdown_workers."""
+    torchdata = pytest.importorskip("torchdata.stateful_dataloader")
+    from flash.engine.worker.train.core.child import preemption
+
+    loader = torchdata.StatefulDataLoader(list(range(8)), batch_size=4, num_workers=0)
+    assert len(list(loader)) == 2
+    preemption.shutdown_data_workers(loader)
+    preemption.shutdown_data_workers(object())
