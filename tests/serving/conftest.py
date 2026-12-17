@@ -96,6 +96,9 @@ def _install_vllm_stub() -> None:
         scheduler_cls: str | None = None
         enable_prefix_caching: bool = False
         disable_log_stats: bool = False
+        # GPU memory snapshots boot with sleep mode so the KV cache is dropped before the snapshot.
+        enable_sleep_mode: bool = False
+        worker_extension_cls: str = ""
 
     class AsyncLLMEngine:
         @staticmethod

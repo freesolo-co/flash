@@ -51,6 +51,15 @@ from flash.serving.src.engine.support import (
 from flash.serving.src.engine.text_tokenizer import TextPromptTokenizer
 
 
+def _close_pooled_http_sessions() -> None:
+    """Drop keep-alive connections pooled before a memory snapshot; clients reconnect lazily."""
+    try:
+        from huggingface_hub.utils import close_session
+    except ImportError:  # older hub builds pool per call
+        return
+    close_session()
+
+
 class _LoraEngineImpl(TextPromptTokenizer):
     """Implementation of one vLLM multi-LoRA engine for a base model.
 
@@ -74,13 +83,13 @@ class _LoraEngineImpl(TextPromptTokenizer):
             self._replica_id = replica_id
         return replica_id
 
-    async def _load(self) -> None:
-        # async so the engine's first use runs on the same event
-        # loop that serves requests. A one-off asyncio.run() here would bind vLLM's AsyncLLMEngine
-        # to a loop that's then closed, breaking generate() on the real serving loop.
-        from vllm import AsyncEngineArgs, AsyncLLMEngine
+    def _init_replica_state(self) -> None:
+        """Create every per-replica object: identity, credentials, adapter state and locks.
 
-        from flash.serving.src.engine.boot import load_engine_config
+        A snapshot restore calls this again, so nothing tenant-scoped or process-unique survives
+        from the snapshotted boot: settings re-read the restored environment, and the registry,
+        locks, LoRA entries and prompt cache start empty.
+        """
         from flash.serving.src.store import settings as cfg
         from flash.serving.src.store.registry import AdapterRegistry
         from flash.serving.src.store.settings import ADAPTER_CACHE_DIR, Settings
@@ -101,12 +110,27 @@ class _LoraEngineImpl(TextPromptTokenizer):
         self._prompt_cache_size = cfg.PROMPT_TOKEN_CACHE_SIZE
         ADAPTER_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
+    async def _boot_engine(self, *, sleep_mode: bool = False) -> None:
+        """Start vLLM and run the startup warmup; ``sleep_mode`` lets it sleep for a snapshot."""
+        # async so the engine's first use runs on the same event
+        # loop that serves requests. A one-off asyncio.run() here would bind vLLM's AsyncLLMEngine
+        # to a loop that's then closed, breaking generate() on the real serving loop.
+        from vllm import AsyncEngineArgs, AsyncLLMEngine
+
+        from flash.serving.src.engine.boot import load_engine_config
+        from flash.serving.src.store import settings as cfg
+
         self.processor, self.tokenizer, _overrides, kwargs = load_engine_config(
             self.base_model,
             self.settings,
             cfg,
             overrides=getattr(self, "engine_overrides", None),
         )
+        if sleep_mode:
+            from flash.serving.src.engine.snapshot_worker import WORKER_EXTENSION
+
+            kwargs["enable_sleep_mode"] = True
+            kwargs["worker_extension_cls"] = WORKER_EXTENSION
         self._loaded_engine_overrides = _overrides
         # Cloning the Rust tokenizer can hold the GIL for seconds, even in a
         # worker thread. Finish it before readiness so the first request cannot
@@ -136,7 +160,9 @@ class _LoraEngineImpl(TextPromptTokenizer):
         # first request. Any future in-engine kernel work must patch INSIDE EngineCore (a vLLM
         # plugin/worker extension) and be gated behind a real-GPU canary that runs a real generation,
         # not just engine warmup.
-        #
+
+    def _start_serving(self, boot_duration_seconds: float | None) -> None:
+        """Start the liveness monitor and record boot telemetry; the replica is then admitted."""
         # Self-healing liveness. vLLM V1 runs the model in a SEPARATE EngineCore worker process; if
         # that process dies (e.g. an OOM under load, or a bad build that first-request-OOMs), the
         # AsyncLLM in THIS process is permanently unusable — every later request raises
@@ -147,11 +173,64 @@ class _LoraEngineImpl(TextPromptTokenizer):
         # fresh engine instead of leaving a permanently dead container in rotation.
         self._self_heal_triggered = False
         self._liveness_task = asyncio.create_task(self._liveness_monitor())
+        self._replica_boot_duration_seconds = boot_duration_seconds
+
+    async def _load(self) -> None:
+        self._init_replica_state()
+        await self._boot_engine()
         try:
-            self._replica_boot_duration_seconds = boot_elapsed_seconds()
+            boot_duration = boot_elapsed_seconds()
         except Exception:
             # capacity telemetry is observational and must never make a healthy replica fail.
-            self._replica_boot_duration_seconds = None
+            boot_duration = None
+        self._start_serving(boot_duration)
+
+    async def _load_for_snapshot(self) -> None:
+        """Boot and warm the engine, then sleep it so the memory snapshot holds no KV cache."""
+        from flash.serving.src.engine.snapshot_worker import HYBRID_KV_WAKE_RPC
+
+        self._init_replica_state()
+        await self._boot_engine(sleep_mode=True)
+        # Before sleeping: the wake path must handle the hybrid (GDN) KV cache layout.
+        await self.engine.collective_rpc(HYBRID_KV_WAKE_RPC)
+        # Level 1: weights to host memory, KV cache discarded, prefix cache cleared.
+        await self.engine.sleep(level=1)
+
+    async def _restore_from_snapshot(self) -> None:
+        """Make a restored (or just-snapshotted) replica servable with fresh per-replica state."""
+        import time
+
+        started = time.monotonic()
+        _close_pooled_http_sessions()
+        self._init_replica_state()
+        await self.engine.wake_up()
+        await self._prove_generation()
+        self._start_serving(time.monotonic() - started)
+        print(
+            f"serving: {self.base_model} woke from memory snapshot in "
+            f"{self._replica_boot_duration_seconds:.1f}s",
+            flush=True,
+        )
+
+    async def _prove_generation(self) -> None:
+        """One greedy base-model token: CUDA graphs, weights and KV must all work after wake."""
+        from vllm import SamplingParams
+
+        request_id = "restore-" + uuid.uuid4().hex
+        prompt = {"prompt_token_ids": [self.tokenizer.eos_token_id or 0] * 8}
+        stream = self.engine.generate(
+            prompt, SamplingParams(temperature=0, max_tokens=1, ignore_eos=True), request_id
+        )
+        finished = False
+        try:
+            async for output in stream:
+                finished = output.finished
+        finally:
+            await stream.aclose()
+            if not finished:
+                await self.engine.abort(request_id)
+        if not finished:
+            raise RuntimeError("engine restored from snapshot did not finish a generation")
 
     async def _shutdown(self) -> None:
         """Finish background tasks on their serving loop before Modal closes it."""

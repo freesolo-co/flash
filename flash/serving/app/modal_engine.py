@@ -3,6 +3,7 @@
 import os
 import re
 
+from flash.serving.app.gpu_snapshot import SNAPSHOT_ENGINE_ENVIRONMENT
 from flash.serving.lambda_cloud.profiles import engine_profile
 from flash.serving.src.engine.lora_engine import _LoraEngineImpl
 
@@ -15,7 +16,7 @@ _DEVICE_NAME_PATTERNS = {"A10G": r"\bA10G?\b"}
 
 def selected_gpu(options, name, memory_bytes, count):
     """Verify the scheduler's actual card before choosing hardware-specific FP8 settings."""
-    minimum_gib = {"A10G": 22, "L40S": 44, "A100-80GB": 75, "H200": 130}
+    minimum_gib = {"A10G": 22, "L40S": 44, "A100-80GB": 75, "H100": 75, "H200": 130}
     for gpu in options:
         pattern = _DEVICE_NAME_PATTERNS.get(gpu, rf"\b{gpu.split('-')[0]}\b")
         if (
@@ -33,7 +34,7 @@ def _per_gpu_cache(variable, default, gpu):
 
 
 class HostedModalEngine(_LoraEngineImpl):
-    async def _load(self):
+    def _prepare_hardware(self):
         import torch
 
         self.pinned_gpu = selected_gpu(
@@ -50,4 +51,15 @@ class HostedModalEngine(_LoraEngineImpl):
         _per_gpu_cache("TRITON_CACHE_DIR", "/vol/hosting-cache/triton", self.pinned_gpu)
         gpu = "A10" if self.pinned_gpu == "A10G" else self.pinned_gpu
         self.engine_overrides = engine_profile(self.base_model, gpu)
+
+    async def _load(self):
+        self._prepare_hardware()
         await super()._load()
+
+    async def _load_for_snapshot(self):
+        self._prepare_hardware()
+        # EngineCore is spawned by the boot below and inherits these (see gpu_snapshot).
+        os.environ.update(SNAPSHOT_ENGINE_ENVIRONMENT)
+        # vLLM binds its ZMQ IPC sockets inside this directory but never creates it.
+        os.makedirs(SNAPSHOT_ENGINE_ENVIRONMENT["VLLM_RPC_BASE_PATH"], exist_ok=True)
+        await super()._load_for_snapshot()

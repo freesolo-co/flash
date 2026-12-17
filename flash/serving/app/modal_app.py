@@ -223,6 +223,10 @@ hf_cache_volume = modal.Volume.from_name(HF_CACHE_VOLUME_NAME, create_if_missing
 
 
 # Retain the GPU implementation, registering only the providers selected below.
+from flash.serving.app.gpu_snapshot import (  # noqa: E402
+    gpu_snapshot_enabled,
+    snapshot_class_options,
+)
 from flash.serving.app.inference_provider import (  # noqa: E402
     capacity_for,
     modal_gpus_for,
@@ -257,25 +261,40 @@ def _engine_concurrency(base_model: str) -> tuple[int, int]:
     return max_inputs, max_inputs
 
 
-def _build_engine(
+def engine_class(
     gpu: str | list[str],
     class_name: str,
-    max_inputs: int,
-    target_inputs: int,
-    max_capacity: int = 2,
-) -> Any:
-    """Register a Modal GPU engine class under a stable model name.
+    *,
+    snapshot: bool,
+    implementation: type = HostedModalEngine,
+) -> type:
+    """The undecorated Modal engine class; ``snapshot`` selects its lifecycle hooks.
+
+    A ``snapshot`` class must be decorated with ``snapshot_class_options(True)``: Modal rejects
+    ``snap=True`` hooks on a class without ``enable_memory_snapshot``.
 
     Set the class identity before decorators so Modal can re-import it remotely.
     """
-    implementation = HostedModalEngine
 
     class _Engine(implementation):
         base_model: str = modal.parameter()
 
-        @modal.enter()
-        async def load(self) -> None:
-            await self._load()
+        if snapshot:
+            # Runs once per snapshot: boot, warm up and sleep (see gpu_snapshot).
+            @modal.enter(snap=True)
+            async def load(self) -> None:
+                await self._load_for_snapshot()
+
+            # Runs in every container, restored or not, before it admits inputs.
+            @modal.enter(snap=False)
+            async def restore(self) -> None:
+                await self._restore_from_snapshot()
+
+        else:
+
+            @modal.enter()
+            async def load(self) -> None:
+                await self._load()
 
         @modal.exit()
         async def shutdown(self) -> None:
@@ -345,6 +364,19 @@ def _build_engine(
     # Modal must see the final module-level identity before decoration.
     _Engine.__name__ = class_name
     _Engine.__qualname__ = class_name
+    return _Engine
+
+
+def _build_engine(
+    gpu: str | list[str],
+    class_name: str,
+    max_inputs: int,
+    target_inputs: int,
+    max_capacity: int = 2,
+    snapshot: bool = False,
+) -> Any:
+    """Register a Modal GPU engine class under a stable model name."""
+    _Engine = engine_class(gpu, class_name, snapshot=snapshot)
     globals()[class_name] = _Engine
     resources = {
         "image": image,
@@ -352,6 +384,7 @@ def _build_engine(
         "gpu": gpu,
         "secrets": engine_secrets,
         "volumes": {HOSTING_CACHE_MOUNT: hf_cache_volume},
+        **snapshot_class_options(snapshot),
     }
     engine = app.cls(
         **resources,
@@ -376,6 +409,7 @@ MODAL_FALLBACK_BY_MODEL: dict[str, Any] = {
         model_engine_name(bm) + "_ModalGPU",
         *_engine_concurrency(bm),
         max_capacity=capacity_for(bm, "modal")[1],
+        snapshot=gpu_snapshot_enabled(bm),
     )
     for bm in base_models()
 }
