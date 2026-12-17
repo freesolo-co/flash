@@ -96,7 +96,7 @@ def test_incomplete_or_reversed_advantage_bounds_are_rejected_as_a_pair():
 
 
 def test_missing_metrics_are_absent_rather_than_zero():
-    # verl has no frac_reward_zero_std analogue and omits some keys on non-actor steps. an absent
+    # a run may omit frac_reward_zero_std and some keys on non-actor steps. an absent
     # metric must not render as 0.0, which would read as a real measurement.
     metrics = parse_verl_step_metrics("step:1 - critic/rewards/mean:0.5")
 
