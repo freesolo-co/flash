@@ -108,6 +108,7 @@ def run_sft(config, options):
     import torch.distributed as distributed
     from verl.utils.distributed import destroy_global_process_group, initialize_global_process_group
 
+    from flash.engine.worker.train.core.child import preemption
     from flash.engine.worker.train.core.child.readiness import publish_ready
     from flash.engine.worker.train.sft.child.trainer import FlashSFTTrainer
 
@@ -118,7 +119,8 @@ def run_sft(config, options):
             distributed.barrier()
         if distributed.get_rank() == 0:
             publish_ready(options)
-        trainer.fit()
+        with preemption.sigterm_records_notice(preemption.notice_path(), source="trainer_rank"):
+            trainer.fit()
     finally:
         destroy_global_process_group()
 

@@ -17,6 +17,7 @@ import time
 import flash.engine.worker.io.artifacts as _worker_hf
 from flash.engine.worker.io.heartbeat import join_while_draining
 from flash.engine.worker.runtime.state import WorkerContext
+from flash.engine.worker.train.core.child import preemption as _preemption
 from flash.engine.worker.train.core.lifecycle.ledger import CheckpointLedger
 from flash.engine.worker.train.core.lifecycle.persistence import (
     CheckpointPersistence,
@@ -257,7 +258,10 @@ class _VerlCheckpointWatcher:
         return None
 
     def _publish(self, step: int, checkpoint_dir: str) -> None:
-        if not self._should_publish(step):
+        # Under a Spot notice, optional steps skip the slow adapter export to beat the grace.
+        if not self._should_publish(step) or (
+            step not in self.required_steps and _preemption.received()
+        ):
             from flash.core.checkpoint_policy import is_spot_spec
 
             self.lifecycle.mark_discovered(step)

@@ -9,7 +9,7 @@ from verl.trainer.sft_trainer import SFTTrainer
 from verl.utils.checkpoint import CheckpointHandler
 from verl.utils.dataset.dataset_utils import SFTTensorCollator
 
-from flash.engine.worker.train.core.child import checkpoint_schedule
+from flash.engine.worker.train.core.child import checkpoint_schedule, preemption
 from flash.engine.worker.train.core.child.options import RuntimeOptions
 from flash.engine.worker.train.core.lifecycle.timing import checkpoint_phase
 from flash.engine.worker.train.sft.child.dataset import FlashTokenizedSFTDataset
@@ -19,6 +19,7 @@ from flash.engine.worker.train.sft.child.loop import fit_sft
 class FlashCheckpointHandler(CheckpointHandler):
     def __init__(self, *, runtime, **kwargs):
         self.runtime = runtime
+        self.last_saved_step = None
         super().__init__(**kwargs)
 
     def save_checkpoint(self, step):
@@ -35,10 +36,33 @@ class FlashCheckpointHandler(CheckpointHandler):
                 self._wait_for_publication(step)
             with checkpoint_phase(step, "capture"):
                 result = super().save_checkpoint(step)
+            self.last_saved_step = step
             if adaptive:
                 checkpoint_schedule.saved(self)
             return result
         return None
+
+    def emergency_checkpoint(self, step) -> None:
+        """Collective (rank 0 decides): save ``step`` for a Spot notice, unless the save window
+        passed or an earlier required step is unpublished (verl would rotate it away)."""
+        already = self.last_saved_step == step
+        published = self.runtime.checkpoint_published_dir
+        decision = already or (
+            preemption.save_allowed()
+            and all(
+                os.path.isfile(os.path.join(published, f"step-{previous}"))
+                for previous in self.runtime.save_at_steps
+                if previous < step
+            )
+        )
+        if not preemption.broadcast_decision(decision):
+            print(f"[ckpt] preemption notice: no emergency save at step {step}", flush=True)
+            return
+        if not already:
+            with checkpoint_phase(step, "emergency_capture"):
+                super().save_checkpoint(step)
+            self.last_saved_step = step
+        print(f"[ckpt] preemption notice: emergency checkpoint at step {step}", flush=True)
 
     def _wait_for_publication(self, step):
         for previous in sorted(self.runtime.save_at_steps):
@@ -121,6 +145,11 @@ class FlashSFTTrainer(SFTTrainer):
             num_workers=num_workers,
             pin_memory=False,
             drop_last=False,
+            worker_init_fn=(
+                preemption.ignore_sigterm_in_data_worker
+                if num_workers > 0 and preemption.notice_path()
+                else None
+            ),
             **({"persistent_workers": True, "prefetch_factor": 2} if num_workers > 0 else {}),
         )
         self.val_dataloader = None

@@ -356,7 +356,7 @@ ignored. Everything in the block above (`epochs`, `max_examples`, `max_steps`, `
 | `prompts_per_step`                                                                                              | rejected | yes      |
 | `group_size`, `temperature`, `max_completion_tokens`, `kl_penalty_coef`, `stop_sequences`, `structured_outputs` | rejected | yes      |
 | `thinking_length_penalty_coef`, `credit_assignment`                                         | rejected | yes      |
-| `policy_loss`, `loss_agg_mode`                                                                                  | rejected | yes      |
+| `policy_loss`, `loss_agg_mode`, `loss_horizon`                                                                  | rejected | yes      |
 
 **The optimizer batch has a different name per algorithm because it is a different quantity.**
 Under SFT, `batch_size` is an input to the packaged-dataset estimate, which resolves it against the
@@ -926,6 +926,41 @@ reasoning trace. Flash passes a string-compatible response object to `score_resp
 `response_text.thinking`, and `response_text.raw` are available for rewards that
 explicitly inspect the separated completion, reasoning, or original raw model output.
 
+### Relative LLM judge (RULER-style group ranking)
+
+When quality is easy to recognize but hard to score in code, let Flash judge each GRPO group
+together, following OpenPipe ART's [RULER](https://art.openpipe.ai/fundamentals/ruler): one
+judge call sees all `group_size` rollouts of a prompt and scores each 0-1. GRPO centres rewards
+within the group, so only the judge's relative order matters.
+
+```python
+class MyEnv(EnvironmentSingleTurn):  # or EnvironmentMultiTurn: whole episodes are judged
+    relative_judge = {
+        "rubric": "Correct and complete beats partial; partial beats wrong.",
+        "model": "moonshotai/Kimi-K3.1-Pro",  # optional; the default
+        "score_weight": 0.0,  # reward = score_weight * score_response + judge_weight * judge
+        "judge_weight": 1.0,
+    }
+```
+
+`relative_judge = True` uses RULER's default rubric; a string is a rubric. Flash runs the judge
+for you on River (default `moonshotai/Kimi-K3.1-Pro`): there is no API key to supply, and your
+environment code never sees Flash's key. At most 4 groups of a run are judged at once, and rate
+limits are retried with backoff.
+
+- `score_response` still runs for every rollout, so its metrics keep logging. Set
+  `score_weight` to mix in a deterministic reward and let the judge break ties.
+- Use `group_size` 4-8; up to 16 is allowed with a warning.
+- The run is scheduled synchronously (never APRIL) and cannot use
+  `credit_assignment = "per_turn"`.
+- A judge error or malformed answer is retried, then the whole group gets an equal neutral
+  score (`0.5`, zero advantage); the run never fails. Single-turn runs log
+  `relative_judge.score`, `.failed`, `.cache_hit` and `.latency_s`; every run prints a
+  `[relative-judge]` summary line. A rising failure rate means the judge gives no signal.
+- Judgments are cached in the run's workdir, so a resumed run does not pay twice.
+- Cost: one call per group, `prompts_per_step` calls per step, each ~`group_size` completions
+  of input.
+
 ### Reward rules that prevent silent failure
 
 - **Return `0.0` explicitly — never let scoring raise.** An uncaught exception in
@@ -1049,11 +1084,12 @@ in a sensible value, so only override with a reason.
 | `temperature`                  | Rollout sampling temperature. Keep it near 1.0 for GRPO — too low collapses diversity (and the model can collapse within a few steps); raise it to widen exploration against uniform-reward groups.                                                                                                                                                                                                               |
 | `kl_penalty_coef`              | Keeps the trained model from drifting too far from the base. Raise it to anchor against entropy collapse; lower it for more freedom to move.                                                                                                                                                                                                                                                                      |
 | `thinking_length_penalty_coef` | Per-reasoning-token reward deduction — curb overthinking, but watch it doesn't push the model into terse degeneracy.                                                                                                                                                                                                                                                                                              |
-| `learning_rate`                | Change it in small steps. Too high destabilizes RL and degrades output quality; if the model is collapsing, lower it.                                                                                                                                                                                                                                                                                             |
+| `learning_rate`                | Defaults: `4e-5` (constant) for GRPO, `1e-4` (3% warmup, linear decay) for SFT. Change it in small steps. Too high destabilizes RL and degrades output quality; if the model is collapsing, lower it.                                                                                                                                                                                                             |
 | `prompts_per_step`             | The optimizer prompt batch. It defaults to `64`. Flash preserves the authored positive integer in the job spec and admission checks and never rounds it. At execution, after `max_examples` and prompt-budget filtering, the effective value clamps to the number of retained valid prompts when fewer remain. Too small and the reward trend is pure noise.                                                      |
 | `structured_outputs`           | Guided decoding for every GRPO rollout: a JSON schema (inline table or JSON string), `regex`, or `choice`. The sampler then _cannot_ emit off-format text, so the reward measures content instead of formatting. Works with `thinking = true`: the grammar is held until the `</think>` boundary (via a reasoning-aware decoding gate), so the model reasons freely first and only its answer is constrained. |
 | `policy_loss`                  | The policy-gradient loss. Default `"ppo"` (PPO-clip, ratio clip 0.2 with dual clip 3.0; what every run used before this key). `"importance_sampling"`: unclipped `-(pi/pi_old) * A`. `"cispo"`: clipped, stop-gradient IS weight on `A * log pi` (upper clip 0.2, no lower clip), so clipped tokens still learn. `"gspo"`: one length-normalized sequence ratio per response, clipped at 3e-4/4e-4. `"sapo"`: a smooth sigmoid gate instead of a hard clip. `"clip_cov"` / `"kl_cov"`: exempt or KL-penalize the few highest-covariance tokens to resist entropy collapse. Anything else is rejected at submit. See "Choosing a policy loss" below. |
 | `loss_agg_mode`                | How per-token losses reduce to one number. Default `"seq-mean-token-sum-norm"` (Dr. GRPO: no per-response length bias); `"gspo"` and `"sapo"` default to `"seq-mean-token-mean"` (`"sapo"` accepts only that). Also `"token-mean"` and `"seq-mean-token-sum"`.                                                                                                                                                      |
+| `loss_horizon`                 | What `"seq-mean-token-sum-norm"` divides each response's token-loss sum by. Default `"micro_batch"`: the longest response in its update micro-batch. `"max_response"`: the run's response cap (Dr. GRPO's constant), which also lets Flash leave zero-advantage groups out of the update exactly. Rejected with any other aggregation. |
 
 ### Choosing a policy loss
 

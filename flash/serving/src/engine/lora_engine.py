@@ -39,6 +39,7 @@ from flash.serving.src.engine.model_config import (
     tool_parser_for,
 )
 from flash.serving.src.engine.reasoning_usage import reasoning_token_ids
+from flash.serving.src.engine.snapshot import WORKER_EXTENSION, watch_restored_replica
 from flash.serving.src.engine.support import (
     _adapter_cache_path,
     _adapter_cache_ready,
@@ -74,19 +75,16 @@ class _LoraEngineImpl(TextPromptTokenizer):
             self._replica_id = replica_id
         return replica_id
 
-    async def _load(self) -> None:
-        # async so the engine's first use runs on the same event
-        # loop that serves requests. A one-off asyncio.run() here would bind vLLM's AsyncLLMEngine
-        # to a loop that's then closed, breaking generate() on the real serving loop.
-        from vllm import AsyncEngineArgs, AsyncLLMEngine
-
-        from flash.serving.src.engine.boot import load_engine_config
+    def _init_replica_state(self) -> None:
+        """Fresh per-replica identity, settings and adapter state (re-run on every snapshot restore)."""
         from flash.serving.src.store import settings as cfg
         from flash.serving.src.store.registry import AdapterRegistry
         from flash.serving.src.store.settings import ADAPTER_CACHE_DIR, Settings
 
         self._replica_id = uuid.uuid4().hex
         self._replica_in_flight_requests = 0
+        self._replica_inputs_seen = 0
+        self._replica_generations_finished = 0
         self._replica_first_request_pending = True
         self._replica_boot_duration_seconds = None
         self.settings = Settings()
@@ -101,12 +99,24 @@ class _LoraEngineImpl(TextPromptTokenizer):
         self._prompt_cache_size = cfg.PROMPT_TOKEN_CACHE_SIZE
         ADAPTER_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
+    async def _load(self, *, snapshot: bool = False) -> None:
+        # async so the engine's first use runs on the same event
+        # loop that serves requests. A one-off asyncio.run() here would bind vLLM's AsyncLLMEngine
+        # to a loop that's then closed, breaking generate() on the real serving loop.
+        from vllm import AsyncEngineArgs, AsyncLLMEngine
+
+        from flash.serving.src.engine.boot import load_engine_config
+        from flash.serving.src.store import settings as cfg
+
+        self._init_replica_state()
         self.processor, self.tokenizer, _overrides, kwargs = load_engine_config(
             self.base_model,
             self.settings,
             cfg,
             overrides=getattr(self, "engine_overrides", None),
         )
+        if snapshot:
+            kwargs.update(enable_sleep_mode=True, worker_extension_cls=WORKER_EXTENSION)
         self._loaded_engine_overrides = _overrides
         # Cloning the Rust tokenizer can hold the GIL for seconds, even in a
         # worker thread. Finish it before readiness so the first request cannot
@@ -120,14 +130,33 @@ class _LoraEngineImpl(TextPromptTokenizer):
         # vLLM's own loggers stay off (DISABLE_LOG_STATS); this one only keeps the latest
         # scheduler stats for /health (KV-cache use, queue, prefix cache, preemptions).
         self.engine_stats = EngineStats()
-        self.engine = AsyncLLMEngine.from_engine_args(
-            AsyncEngineArgs(**kwargs), stat_loggers=[self.engine_stats.factory]
-        )
+        try:
+            self.engine = AsyncLLMEngine.from_engine_args(
+                AsyncEngineArgs(**kwargs), stat_loggers=[self.engine_stats.factory]
+            )
+        except Exception as exc:
+            # a fast weight loader must never keep the engine down: retry once with vLLM's
+            # default. The failed EngineCore has exited by now, so its GPU memory is released.
+            if kwargs.get("load_format", "auto") == "auto":
+                raise
+            print(
+                f"serving: load_format={kwargs.pop('load_format')!r} failed ({exc!r}); "
+                "retrying with vLLM's default loader",
+                flush=True,
+            )
+            self.engine = AsyncLLMEngine.from_engine_args(
+                AsyncEngineArgs(**kwargs), stat_loggers=[self.engine_stats.factory]
+            )
         from flash.serving.src.engine.warmup import warmup, warmup_images
 
         await warmup(self.engine, self.tokenizer, int(kwargs.get("max_num_seqs", 8)))
         if supports_image_input(self.base_model) and getattr(self, "processor", None) is not None:
             await warmup_images(self)
+        if snapshot:
+            # Snapshot without KV cache: weights to host memory, KV and prefix cache dropped.
+            await self.engine.collective_rpc("flash_hybrid_kv_wake")
+            await self.engine.sleep(level=1)
+            return
         # No in-engine kernel-patching hook runs here (2026-07-05 35B outage post-mortem): under
         # vLLM V1 the model executes in a SEPARATE EngineCore process, so patching this process's
         # vLLM classes never reaches the running model — and a prior attempt's extra CUDA context +
@@ -153,13 +182,61 @@ class _LoraEngineImpl(TextPromptTokenizer):
             # capacity telemetry is observational and must never make a healthy replica fail.
             self._replica_boot_duration_seconds = None
 
+    async def _restore_from_snapshot(self) -> None:
+        """Wake a restored (or just-snapshotted) engine with fresh per-replica state."""
+        import time
+
+        from huggingface_hub.utils import close_session
+
+        started = time.monotonic()
+        close_session()  # keep-alive connections pooled before the snapshot are dead
+        self._init_replica_state()
+        await self.engine.wake_up()
+        await self._prove_generation()
+        self._self_heal_triggered = False
+        self._liveness_task = asyncio.create_task(self._liveness_monitor())
+        self._replica_boot_duration_seconds = time.monotonic() - started
+        self._restore_guard_task = asyncio.create_task(watch_restored_replica(self))
+        print(
+            f"serving: {self.base_model} woke from memory snapshot in "
+            f"{self._replica_boot_duration_seconds:.1f}s",
+            flush=True,
+        )
+
+    def _note_input(self) -> None:
+        self._replica_inputs_seen = getattr(self, "_replica_inputs_seen", 0) + 1
+
+    def _note_generation_succeeded(self) -> None:
+        """Restore probation passes on a completed generation, not a failed or cancelled one."""
+        self._replica_generations_finished = getattr(self, "_replica_generations_finished", 0) + 1
+
+    async def _prove_generation(self) -> None:
+        """One greedy token: weights, CUDA graphs and KV cache must all work after wake."""
+        from vllm import SamplingParams
+
+        request_id = "restore-" + uuid.uuid4().hex
+        prompt = {"prompt_token_ids": [self.tokenizer.eos_token_id or 0] * 8}
+        params = SamplingParams(temperature=0, max_tokens=1, ignore_eos=True)
+        stream = self.engine.generate(prompt, params, request_id)
+        finished = False
+        try:
+            async for output in stream:
+                finished = output.finished
+        finally:
+            await stream.aclose()
+            if not finished:
+                await self.engine.abort(request_id)
+        if not finished:
+            raise RuntimeError("engine restored from snapshot did not finish a generation")
+
     async def _shutdown(self) -> None:
         """Finish background tasks on their serving loop before Modal closes it."""
-        monitor = getattr(self, "_liveness_task", None)
-        if monitor is not None:
-            monitor.cancel()
-            await asyncio.wait_for(asyncio.gather(monitor, return_exceptions=True), timeout=5.0)
-            self._liveness_task = None
+        for name in ("_liveness_task", "_restore_guard_task"):
+            task = getattr(self, name, None)
+            if task is not None:
+                task.cancel()
+                await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=5.0)
+                setattr(self, name, None)
         engine = getattr(self, "engine", None)
         if engine is None:
             return
@@ -635,7 +712,7 @@ class _LoraEngineImpl(TextPromptTokenizer):
 
         capacity = self._admit_generation()
         try:
-            return await generate(
+            result = await generate(
                 self,
                 payload_dict,
                 record_dict,
@@ -643,6 +720,8 @@ class _LoraEngineImpl(TextPromptTokenizer):
                 generation_id,
                 capacity,
             )
+            self._note_generation_succeeded()
+            return result
         finally:
             self._release_generation()
 
@@ -654,6 +733,8 @@ class _LoraEngineImpl(TextPromptTokenizer):
         generation_id: str | None = None,
         *,
         pre_generate_check: Callable[[], Awaitable[None]] | None = None,
+        resume: dict[str, Any] | None = None,
+        migrate_check: Callable[[], bool] | None = None,
     ):
         from flash.serving.src.engine.generation import stream_generate
 
@@ -666,9 +747,14 @@ class _LoraEngineImpl(TextPromptTokenizer):
             generation_id,
             capacity,
             pre_generate_check=pre_generate_check,
+            resume=resume,
+            migrate_check=migrate_check,
         )
         try:
             async for event in stream:
+                # The stream consumer closes this generator once it has the final event.
+                if isinstance(event, dict) and event.get("type") == "final":
+                    self._note_generation_succeeded()
                 yield event
         finally:
             try:

@@ -55,6 +55,7 @@ class StreamGenerateOwner(Protocol):
         generation_id: str | None = None,
         *,
         pre_generate_check: Callable[[], Awaitable[None]] | None = None,
+        resume: dict[str, Any] | None = None,
     ) -> AsyncIterator[dict[str, Any]]: ...
 
 
@@ -409,6 +410,7 @@ async def stream_generate_call(
     dispatch_deadline_unix: float,
     queue_id: str,
     invocation_nonce: str,
+    resume: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run one exact generation behind a leased queue channel."""
     import modal
@@ -472,6 +474,7 @@ async def stream_generate_call(
             expected_checkpoint,
             generation_id,
             pre_generate_check=pre_generate_check,
+            **({"resume": resume} if resume else {}),
         )
         while True:
             if next_event is None:

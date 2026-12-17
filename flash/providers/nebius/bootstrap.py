@@ -232,8 +232,10 @@ def run():
     seconds=int(BUNDLE['deadline_at']-time.time())
     if seconds<=0:
         raise RuntimeError('deadline reached')
+    # Docker's 10 s default stop timeout would kill the Spot emergency checkpoint; the VM gives 60 s.
     command=['timeout','--signal=TERM','--kill-after=30',str(seconds),
-        'docker','run','--rm','--gpus','all','--ipc=host','--env-file',str(root/'payload.env'),
+        'docker','run','--rm','--stop-timeout','60','--gpus','all','--ipc=host',
+        '--env-file',str(root/'payload.env'),
         '-v','/opt/flash/capsule.pyz:/opt/flash/capsule.pyz:ro',*cache_args,
         '--workdir','/root/flash']
     if custom:

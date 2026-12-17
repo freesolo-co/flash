@@ -31,7 +31,7 @@ from flash.content.structured_outputs import (
 )
 from flash.content.thinking import messages_for_chat_template
 from flash.content.training_template import training_template_kwargs
-from flash.core.policy_loss import resolve_policy_loss
+from flash.core.policy_loss import DEFAULT_LOSS_HORIZON, resolve_policy_loss
 from flash.core.spec import DEFAULT_CREDIT_ASSIGNMENT, gpu_count_of
 from flash.engine.plan.recipe import RECIPE
 from flash.engine.plan.steps import (
@@ -57,6 +57,7 @@ from flash.engine.worker.train.rl.launch.verl_config import (
     _processor_expanded_prompt,
     _verl_epochs_for_horizon,
 )
+from flash.engine.worker.train.rl.rollout.group_judge import resolve_run_judge
 
 
 def _validate_grpo_environment(env):
@@ -205,10 +206,16 @@ def _resolve_grpo_options(train_spec, rl, multi_turn, *, context: WorkerContext)
     policy_loss, _, loss_agg_mode = resolve_policy_loss(
         getattr(train_spec, "policy_loss", None), getattr(train_spec, "loss_agg_mode", None)
     )
-    print(f"[rl-verl] policy loss: {policy_loss} (loss_agg_mode={loss_agg_mode})", flush=True)
+    loss_horizon = getattr(train_spec, "loss_horizon", None) or DEFAULT_LOSS_HORIZON
+    print(
+        f"[rl-verl] policy loss: {policy_loss} (loss_agg_mode={loss_agg_mode}, "
+        f"loss_horizon={loss_horizon})",
+        flush=True,
+    )
     return {
         "policy_loss": policy_loss,
         "loss_agg_mode": loss_agg_mode,
+        "loss_horizon": loss_horizon,
         "structured_outputs": structured_outputs,
         "stop_sequences": stop_sequences,
         "per_turn_credit": per_turn_credit,
@@ -516,7 +523,9 @@ def _assemble_grpo_inputs(
         "zero_signal_abort_steps": options["zero_signal_abort_steps"],
         "policy_loss": options["policy_loss"],
         "loss_agg_mode": options["loss_agg_mode"],
+        "loss_horizon": options["loss_horizon"],
         "rollout_mode": options["rollout_mode"],
+        "relative_judge": options.get("relative_judge"),
         "temperature": options["temperature"],
         "top_p": float(RECIPE.rl.sampling_top_p),
         "think_penalty": options["think_penalty"],
@@ -569,6 +578,7 @@ def _resolve_grpo_inputs(*, context: WorkerContext):
     mask_truncated_completions = _worker_config.grpo_mask_truncated_completions(_t)
     options["mask_truncated_completions"] = mask_truncated_completions
     options["zero_signal_abort_steps"] = resolve_zero_signal_abort_steps(_t)
+    options["relative_judge"] = resolve_run_judge(env, multi_turn, options)
     warmstart_adapter = ""
     if _t and getattr(_t, "init_from_adapter", ""):
         from flash.engine.worker.model.adapter import _download_adapter
@@ -668,6 +678,7 @@ def _resolve_grpo_inputs(*, context: WorkerContext):
         prompt_count=len(prompts),
         prompts_per_step=int(schedule["prompts_per_step"]),
         max_completion_tokens=int(lengths["max_completion"]),
+        relative_judge=options["relative_judge"] is not None,
     )
     pinned = {
         # verl always checkpoints (enable_gradient_checkpointing=True) and always asks for

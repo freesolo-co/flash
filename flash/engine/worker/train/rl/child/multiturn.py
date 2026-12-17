@@ -8,6 +8,7 @@ and response_mask marks model tokens only.
 from __future__ import annotations
 
 import contextlib
+import functools
 import http.client
 import json
 import os
@@ -32,6 +33,21 @@ from flash.engine.worker.train.core.child.glue import (
 # immediately truncate a turn that was never really sampled. carried over from the retired trl
 # driver's token budget, which reserved the same slack for the same reason.
 _NEXT_TURN_SLACK = 8
+
+
+@functools.cache
+def reward_executor():
+    """A step-sized reward pool when the relative judge holds reward calls, else None (default).
+
+    The loop's default executor is too small: a group's last members would queue behind their own
+    waiting siblings and deadlock. Threads start lazily.
+    """
+    threads = int(os.environ.get("FLASH_VERL_REWARD_THREADS") or 0)
+    if threads <= 0:
+        return None
+    from concurrent.futures import ThreadPoolExecutor
+
+    return ThreadPoolExecutor(max_workers=threads, thread_name_prefix="flash-reward")
 
 
 def post_json(url: str, path: str, payload: dict, *, error_style: str = "multi-turn") -> dict:
@@ -303,6 +319,7 @@ async def _score_episode(self, bridge_post, bridge_url, session_id, episode, ide
                 **context_fields,
             },
         ),
+        executor=reward_executor(),
     )
     return float(score_payload["score"]), _episode_turn_rewards(score_payload, episode.turn_spans)
 

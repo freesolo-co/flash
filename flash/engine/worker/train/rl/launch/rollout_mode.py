@@ -54,10 +54,14 @@ def choose_rollout_mode(
     prompt_count: int,
     prompts_per_step: int,
     max_completion_tokens: int,
+    relative_judge: bool = False,
 ) -> str:
     """The scheduler for this run; logs the choice and its reason."""
     forced = getattr(train, "rollout_mode", None) if train is not None else None
     blocker = april_blocker(train, prompt_count=prompt_count, prompts_per_step=prompts_per_step)
+    if relative_judge:
+        # APRIL pauses unfinished siblings across the weight update; the judge needs whole groups.
+        blocker = "the relative judge needs every rollout of a group in the same step"
     if forced == APRIL and blocker:
         raise ValueError(f"rollout_mode override 'april' cannot schedule this run: {blocker}")
     if forced in (SYNC, APRIL):

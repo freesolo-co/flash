@@ -19,6 +19,7 @@ if __package__:
     from flash.artifacts.config import ENV_KEYS as ARTIFACT_ENV_KEYS
     from flash.providers._lifecycle.bootstrapping import console as _bootstrap_console
     from flash.providers._lifecycle.bootstrapping import pip as bootstrap_pip
+    from flash.providers._lifecycle.bootstrapping import preemption as _bootstrap_preemption
     from flash.providers._lifecycle.bootstrapping import processes as _bootstrap_processes
     from flash.providers._lifecycle.bootstrapping.attempt import AttemptState
     from flash.providers._lifecycle.bootstrapping.secrets import (
@@ -33,6 +34,7 @@ else:
     import archive as _source_snapshot  # type: ignore[no-redef]
     import bootstrap_console as _bootstrap_console  # type: ignore[no-redef]
     import bootstrap_pip  # type: ignore[no-redef]
+    import bootstrap_preemption as _bootstrap_preemption  # type: ignore[no-redef]
     import bootstrap_processes as _bootstrap_processes  # type: ignore[no-redef]
     from artifact_config import ENV_KEYS as ARTIFACT_ENV_KEYS
     from bootstrap_attempt import AttemptState  # type: ignore[no-redef]
@@ -65,8 +67,13 @@ class WorkerInterrupted(BaseException):
     """A host shutdown signal interrupted the worker, rather than user-code failure."""
 
 
+_PREEMPTION = _bootstrap_preemption.PreemptionGrace()
+
+
 def _interrupt_worker(signum, _frame) -> None:
-    raise WorkerInterrupted(f"worker interrupted by signal {signum}")
+    # Spot raises once: a second signal (Docker and systemd both send one) must not cut the grace.
+    if _PREEMPTION.on_signal() or not _PREEMPTION.armed:
+        raise WorkerInterrupted(f"worker interrupted by signal {signum}")
 
 
 def _finite_positive_number(value: object, label: str) -> float:
@@ -753,13 +760,15 @@ def run_mode(payload: dict, env: dict, mode: str, deadline_ts: float) -> int:
                     print(
                         "console uploader exceeded its shutdown allowance; terminated", flush=True
                     )
-        except BaseException:
+        except BaseException as exc:
+            if isinstance(exc, WorkerInterrupted) and _PREEMPTION.wait_for_worker(proc):
+                print("bootstrap: worker stopped within the Spot preemption grace", flush=True)
             if stop_pump is not None:
                 stop_pump()
             _bootstrap_processes.terminate_process_group(
                 proc,
                 process_group_id=worker_process_group_id,
-                deadline_at=teardown_deadline_at,
+                deadline_at=_PREEMPTION.teardown_deadline(teardown_deadline_at),
             )
             raise
     try:
@@ -850,6 +859,7 @@ def _publish_terminal_marker(payload, p, ok):
 def main() -> int:
     # Modal can deliver SIGINT during termination. Publish an infrastructure failure so
     # an owned, active run can resume; persisted cancellation and deadline guards still win.
+    _PREEMPTION.reset()
     previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         for sig in previous:
@@ -906,6 +916,7 @@ def _run_attempt(payload: dict) -> int:
         fetch_code(payload)
         install_extra_pip(payload)
         env = build_worker_env(payload)
+        _PREEMPTION.arm(payload, env)
         phase = payload["phase"]
         for stale in ("/tmp/train_meta.json", "/tmp/metrics.json"):
             with contextlib.suppress(FileNotFoundError):

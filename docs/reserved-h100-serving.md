@@ -64,6 +64,8 @@ recreate: `sudo flash-serving-deploy main <deployed 40-hex sha> manual-<n>`.
   slots load it on first use. Unregister clears every slot.
 - A request whose worker fails before any output runs once more on another slot.
 - The serving host is one process, so load is exact across all traffic.
+- The on-demand Lambda pool uses the same router, keyed by worker owner id, among current-release
+  workers. Modal fallback keeps Modal's own routing (a call cannot target one container).
 
 ## Switching on (operator)
 1. Merge to `dev`, promote `dev` to `main`; the main deploy runs "Deploy serving Modal app"

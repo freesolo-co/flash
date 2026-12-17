@@ -12,6 +12,36 @@ from flash.serving.src.engine.lora_engine import _LoraEngineImpl
 # 0.8B request on 2026-12-12.
 _DEVICE_NAME_PATTERNS = {"A10G": r"\bA10G?\b"}
 
+# Engines booted from a Modal CPU+GPU memory snapshot (alpha; single-GPU tiers only). Add a model
+# only after a live restore canary on its tiers. Dev canary 2026-12-16/17, through the dev router,
+# no request failed because of a restore (median first completion after a restore; a cold boot
+# without a snapshot took 95-190 s with warm caches):
+#   0.8B       23 restores: A10G 5.5 s, A100 8.0 s (adapter traffic included)
+#   0.8B Base  23 restores: A10G 4.9 s, A100 6.1 s
+#   4B         27 restores: A10G 6.4 s, L40S 6.8 s, A100 7.6 s
+#   9B         22 restores: L40S 8.6 s, A100 11.4 s (adapter traffic included)
+#   9B Base    58 restores: L40S 9.7 s, A100 10.6 s (adapter traffic included)
+#   35B-A3B    17 restores: H200 32 s
+# On A100, Modal often took a new snapshot instead of restoring (a full-length boot, no failure).
+# Qwen3.8-27B is never canaried and stays off.
+GPU_SNAPSHOT_BASE_MODELS = frozenset(
+    {
+        "Qwen/Qwen3.5-0.8B",
+        "Qwen/Qwen3.5-0.8B-Base",
+        "Qwen/Qwen3.5-4B",
+        "Qwen/Qwen3.5-9B",
+        "Qwen/Qwen3.5-9B-Base",
+        "Qwen/Qwen3.6-35B-A3B",
+    }
+)
+# Inherited by EngineCore. A restore may change the routable IP but not loopback, the ZMQ IPC path
+# stays fixed, and inductor's compile subprocesses are a documented snapshot failure source.
+SNAPSHOT_ENGINE_ENVIRONMENT = {
+    "VLLM_HOST_IP": "127.0.0.1",
+    "VLLM_RPC_BASE_PATH": "/tmp/flash-vllm-rpc",
+    "TORCHINDUCTOR_COMPILE_THREADS": "1",
+}
+
 
 def selected_gpu(options, name, memory_bytes, count):
     """Verify the scheduler's actual card before choosing hardware-specific FP8 settings."""
@@ -33,7 +63,7 @@ def _per_gpu_cache(variable, default, gpu):
 
 
 class HostedModalEngine(_LoraEngineImpl):
-    async def _load(self):
+    async def _load(self, *, snapshot=False):
         import torch
 
         self.pinned_gpu = selected_gpu(
@@ -49,5 +79,16 @@ class HostedModalEngine(_LoraEngineImpl):
         # EngineCore is spawned after this point, so it inherits the per-card path.
         _per_gpu_cache("TRITON_CACHE_DIR", "/vol/hosting-cache/triton", self.pinned_gpu)
         gpu = "A10" if self.pinned_gpu == "A10G" else self.pinned_gpu
-        self.engine_overrides = engine_profile(self.base_model, gpu)
-        await super()._load()
+        # fastsafetensors loaded weights fastest from the Volume (PR #2106); a catalog
+        # "load_format" (e.g. "auto") opts a model out. Not for a snapshot boot: under sleep mode's
+        # cumem allocator it ran out of memory on every card in the dev canary (2026-12-16), and a
+        # restore loads no weights at all.
+        self.engine_overrides = {
+            "load_format": "auto" if snapshot else "fastsafetensors",
+            **engine_profile(self.base_model, gpu),
+        }
+        if snapshot:
+            os.environ.update(SNAPSHOT_ENGINE_ENVIRONMENT)
+            # vLLM binds its IPC sockets in this directory but never creates it.
+            os.makedirs(SNAPSHOT_ENGINE_ENVIRONMENT["VLLM_RPC_BASE_PATH"], exist_ok=True)
+        await super()._load(snapshot=snapshot)

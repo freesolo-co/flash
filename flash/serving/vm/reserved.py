@@ -254,10 +254,11 @@ def least_loaded(slots, load, turn=0):
 
 
 class Router:
-    """Slot choice among the pool's routable reserved replicas (load = in-flight, global here:
-    the serving host is a single process)."""
+    """Replica choice by in-flight load (global: the serving host is one process). ``node`` names
+    a replica stably: its reserved slot, or an on-demand worker's owner id."""
 
-    def __init__(self):
+    def __init__(self, node=lambda replica: replica.reserved_slot):
+        self.node = node
         self._turn = itertools.count()
         self.picks, self.spills = Counter(), Counter()
 
@@ -265,8 +266,8 @@ class Router:
         """The replica for one request, or None when every candidate is full (wait)."""
         candidates = [r for r in replicas if r.owner != avoid]
         healthy = [r for r in candidates if not r.quarantined] or candidates  # fail open
-        load = Counter({r.reserved_slot: r.in_flight for r in healthy})
-        by_slot = {r.reserved_slot: r for r in healthy if r.in_flight < capacity}
+        load = Counter({self.node(r): r.in_flight for r in healthy})
+        by_slot = {self.node(r): r for r in healthy if r.in_flight < capacity}
         if not by_slot:
             return None
         if key is None:

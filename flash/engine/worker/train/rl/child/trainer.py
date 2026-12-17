@@ -17,6 +17,13 @@ from flash.engine.worker.train.rl.child.contract import (
     validate_queue_rollouts,
 )
 from flash.engine.worker.train.rl.child.credit import apply_per_turn_credit
+from flash.engine.worker.train.rl.child.credit import rows as credit_rows
+from flash.engine.worker.train.rl.child.inert_groups import (
+    Row,
+    entropy_rescale,
+    inert_policy,
+    plan_update,
+)
 
 
 def require_trainable_responses(batch):
@@ -70,7 +77,34 @@ class FlashGrpoPolicy:
     def _update_actor(self, batch, metrics):
         # rollout correction can reject the last trainable tokens after advantage calculation.
         require_trainable_responses(batch)
-        return super()._update_actor(batch, metrics)
+        skip_allowed, drop_allowed = trainer_inert_policy(self)
+        rows = queue_rows(batch, per_turn=self.runtime.per_turn_credit)
+        dp_size = actor_dp_size(self)
+        skip, keep, plan_metrics = plan_update(
+            rows, skip_allowed=skip_allowed, drop_allowed=drop_allowed, dp_size=dp_size
+        )
+        metrics.update(plan_metrics)
+        if skip:
+            # report the zero gradient rather than let AdamW move the adapter on momentum alone.
+            metrics.update({"actor/grad_norm": 0.0, "actor/pg_loss": 0.0})
+            print(
+                f"[rl-verl] step {self.global_steps}: every group has zero advantage; "
+                "actor update skipped",
+                flush=True,
+            )
+            return batch
+        if keep is None:
+            return super()._update_actor(batch, metrics)
+        group = self.actor_rollout_wg
+        update = select_rows(batch, keep, dp_size)
+        self.actor_rollout_wg = _OneMiniBatch(group, len(update))
+        try:
+            super()._update_actor(update, metrics)
+        finally:
+            self.actor_rollout_wg = group
+        if "actor/entropy_loss" in metrics:
+            metrics["actor/entropy_loss"] *= entropy_rescale(rows, keep)
+        return batch  # the caller scores and clears the whole step batch
 
 
 class FlashGrpoTrainer(FlashGrpoPolicy, FlashSyncTrainer):
@@ -79,6 +113,92 @@ class FlashGrpoTrainer(FlashGrpoPolicy, FlashSyncTrainer):
 
 class FlashAprilGrpoTrainer(FlashGrpoPolicy, FlashColocateAsyncTrainer):
     pass
+
+
+def trainer_inert_policy(trainer):
+    """(skip allowed, drop allowed), resolved and logged once per trainer."""
+    if not hasattr(trainer, "_flash_inert_policy"):
+        actor = trainer.config.actor_rollout_ref.actor
+        single = int(actor.ppo_mini_batch_size) == int(trainer.config.data.train_batch_size)
+        skip, drop = trainer._flash_inert_policy = inert_policy(actor, single_mini_batch=single)
+        print(
+            f"[rl-verl] zero-advantage groups: all-inert steps "
+            f"{'skip the update' if skip else 'still update'}; mixed steps "
+            f"{'drop' if drop else 'keep'} them",
+            flush=True,
+        )
+    return trainer._flash_inert_policy
+
+
+def queue_rows(batch, *, per_turn=False):
+    fields = tq.kv_batch_get(
+        keys=batch.keys,
+        partition_id=batch.partition_id,
+        select_fields=["uid", "response_mask", "rm_scores", "advantages"]
+        + (["extra_fields"] if per_turn else []),
+    )
+    uids = [str(uid) for uid in fields["uid"]]  # TransferQueue gives a LinkedList, not ndarray
+    turns = [None] * len(uids)
+    if per_turn:
+        extras = list(fields["extra_fields"])
+        keys = ("flash_turn_spans", "flash_turn_rewards")
+        columns = {key: [item.get(key) for item in extras] for key in keys}
+        turns = credit_rows(columns, len(extras)) or turns
+    data = fields.select("response_mask", "rm_scores", "advantages").to_padded_tensor()
+    trainable = data["response_mask"] != 0
+    peaks = (data["advantages"].abs() * trainable).amax(dim=-1).tolist()
+    # float64 sum of the stored float32 rewards: equal stays equal, distinct stays distinct.
+    scores = data["rm_scores"].double().sum(dim=-1).tolist()
+    trainable = trainable.any(dim=-1).tolist()
+    return [
+        Row(
+            uids[i],
+            bool(tag.get("is_padding", False)),
+            peaks[i],
+            scores[i],
+            trainable[i],
+            int(tag.get("seq_len", 0)),
+            turns[i],
+        )
+        for i, tag in enumerate(batch.tags)
+    ]
+
+
+def actor_dp_size(trainer):
+    group = trainer.actor_rollout_wg
+    mapping = group._dispatch_info.get("actor")
+    if mapping is None:
+        mapping = group._dispatch_info["actor"] = group._query_dispatch_info("actor")
+    return max(mapping) + 1
+
+
+def select_rows(batch, keep, dp_size):
+    """The kept rows, balanced across data-parallel ranks as verl balances a step."""
+    update = batch.select_keys([batch.keys[i] for i in keep])
+    update.extra_info = dict(batch.extra_info)
+    if dp_size > 1:
+        from verl.utils.seqlen_balancing import calculate_workload, get_seqlen_balanced_partitions
+
+        lengths = torch.tensor([int(tag["seq_len"]) for tag in update.tags], dtype=torch.int64)
+        partitions = get_seqlen_balanced_partitions(
+            calculate_workload(lengths), k_partitions=dp_size, equal_size=True
+        )
+        update.reorder([i for partition in partitions for i in partition])
+    return update
+
+
+class _OneMiniBatch:
+    """verl's actor group, sending the reduced batch as one mini-batch (global size unchanged)."""
+
+    def __init__(self, group, size):
+        self._group, self._size = group, size
+
+    def update_actor(self, batch):
+        batch.extra_info["mini_batch_size"] = self._size
+        return self._group.update_actor(batch)
+
+    def __getattr__(self, name):
+        return getattr(self._group, name)
 
 
 def grpo_trainer_class(config):

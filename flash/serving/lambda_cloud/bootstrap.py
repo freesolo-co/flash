@@ -54,9 +54,53 @@ def identity():
         }
 
 
-def user_data(model, revision, credentials, tls, *, canary_lane=False):
+# How a worker gets /data/hosting-cache (weights and compile caches):
+# - "lambda": the Lambda filesystem attached at launch; wait for its mount.
+# - "virtiofs": a Nebius shared filesystem attached with mount tag CACHE_MOUNT_TAG.
+# - "local": a directory on the boot disk (slower cold start, still correct).
+CACHE_MOUNTS = ("lambda", "virtiofs", "local")
+CACHE_MOUNT_TAG = "flash-serving-cache"
+# Spot preemption gives about 60 s from SIGTERM to stop. The worker drains for up to 55 s (worker.py:
+# DRAIN_GRACE_SECONDS + MIGRATE_SETTLE_SECONDS, then uvicorn's graceful shutdown), so neither Docker
+# (container stop timeout, default 10 s) nor dockerd at host shutdown (shutdown-timeout, default
+# 15 s) may SIGKILL it sooner.
+STOP_TIMEOUT_SECONDS = 55
+
+_CACHE_SETUP = {
+    "lambda": """for attempt in $(seq 1 60); do
+    mountpoint -q /data/hosting-cache && break
+    sleep 5
+done
+mountpoint -q /data/hosting-cache
+""",
+    "virtiofs": f"""mkdir -p /data/hosting-cache
+mountpoint -q /data/hosting-cache || mount -t virtiofs {CACHE_MOUNT_TAG} /data/hosting-cache
+mountpoint -q /data/hosting-cache
+""",
+    "local": """mkdir -p /data/hosting-cache
+""",
+}
+
+# Raise dockerd's shutdown timeout, keeping the image's daemon.json (the NVIDIA runtime lives there).
+_DOCKERD_SHUTDOWN = f"""python3 - <<'PY'
+import json, os
+path = "/etc/docker/daemon.json"
+config = json.load(open(path)) if os.path.exists(path) and os.path.getsize(path) else {{}}
+if config.get("shutdown-timeout") != {STOP_TIMEOUT_SECONDS}:
+    config["shutdown-timeout"] = {STOP_TIMEOUT_SECONDS}
+    os.makedirs("/etc/docker", exist_ok=True)
+    json.dump(config, open(path, "w"), indent=2)
+    open("/run/flash-dockerd-restart", "w").close()
+PY
+if [ -e /run/flash-dockerd-restart ]; then systemctl restart docker; rm -f /run/flash-dockerd-restart; fi
+"""
+
+
+def user_data(model, revision, credentials, tls, *, canary_lane=False, cache_mount="lambda"):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("Lambda workers require an exact source commit")
+    if cache_mount not in CACHE_MOUNTS:
+        raise ValueError(f"cache_mount must be one of {CACHE_MOUNTS}")
     env = {name: credentials[name] for name in GPU_SECRET_NAMES if credentials.get(name)}
     env.update(
         {
@@ -89,12 +133,7 @@ def user_data(model, revision, credentials, tls, *, canary_lane=False):
     setup = f"""#!/bin/bash
 set -euo pipefail
 mkdir -p /opt/flash-source
-for attempt in $(seq 1 60); do
-    mountpoint -q /data/hosting-cache && break
-    sleep 5
-done
-mountpoint -q /data/hosting-cache
-# Setup runs once per instance, so ride out lossy first-boot egress instead of leaving a dead
+{_CACHE_SETUP[cache_mount]}{_DOCKERD_SHUTDOWN}# Setup runs once per instance, so ride out lossy first-boot egress instead of leaving a dead
 # worker (2026-12-07: five us-west-3 H100s failed this download and never started).
 curl --fail --silent --show-error --location --connect-timeout 30 --max-time 600 \
     --retry 30 --retry-delay 10 --retry-all-errors \
@@ -107,7 +146,7 @@ done
 docker image inspect {RUNTIME_IMAGE} >/dev/null
 # Keep the qualified dependency stack; source overlays must use identical runtime locks.
 docker run --rm --entrypoint python -v /opt/flash-source:/source:ro -v /opt/flash-source/flash:/app/flash:ro {RUNTIME_IMAGE} -m flash.serving.lambda_cloud.runtime_image /app/uv.lock /source/uv.lock
-docker run -d --restart unless-stopped --name flash-worker --gpus all --ipc host --env-file /opt/flash/worker.env -p {PORT}:{PORT} -v /opt/flash-source/flash:/app/flash:ro -v /opt/flash:/run/flash:ro -v /data/hosting-cache:/vol/hosting-cache {RUNTIME_IMAGE} python -m flash.serving.lambda_cloud.worker
+docker run -d --restart unless-stopped --stop-timeout {STOP_TIMEOUT_SECONDS} --name flash-worker --gpus all --ipc host --env-file /opt/flash/worker.env -p {PORT}:{PORT} -v /opt/flash-source/flash:/app/flash:ro -v /opt/flash:/run/flash:ro -v /data/hosting-cache:/vol/hosting-cache {RUNTIME_IMAGE} python -m flash.serving.lambda_cloud.worker
 """
     files["setup.sh"] = setup
     payload = {

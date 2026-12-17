@@ -19,6 +19,7 @@ class LoRAConfig:
 
 @dataclass(frozen=True)
 class SFTConfig:
+    # 1e-4, 3% warmup, linear decay; 2026-12-16 9B-Base sweep: 2e-4 tied, 4e-4 lost ~3 points.
     max_seq_len: int = 1024
     max_seq_len_thinking: int = 2048
     learning_rate: float = 1e-4
@@ -29,7 +30,8 @@ class SFTConfig:
 
 @dataclass(frozen=True)
 class RLConfig:
-    learning_rate: float = 1e-5
+    # constant; 2026-12-16 9B-Base GRPO sweep: 4e-5 beat 1e-5 (0.686 vs 0.648), 1e-4 bloated length
+    learning_rate: float = 4e-5
     max_prompt_len: int = 2048
     max_completion_len: int = 320
     max_completion_len_thinking: int = 1536
