@@ -191,7 +191,7 @@ class _LoraEngineImpl(TextPromptTokenizer):
         )
 
     def _note_input(self) -> None:
-        self._replica_inputs_seen += 1
+        self._replica_inputs_seen = getattr(self, "_replica_inputs_seen", 0) + 1
         restored_at = getattr(self, "_restored_at", None)
         if self._replica_inputs_seen == 1 and restored_at is not None:
             import time
