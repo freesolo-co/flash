@@ -19,9 +19,7 @@ class LoRAConfig:
 
 @dataclass(frozen=True)
 class SFTConfig:
-    # 1e-4 with 3% warmup then linear decay to 0 (flash/engine/worker/train/sft/child/schedule.py).
-    # 2026-12-16 decision-env sweep on Qwen3.5-9B-Base (rank 32, alpha 64): 1e-4 and 2e-4 tied on
-    # held-out accuracy within seed noise, 4e-4 lost ~3 points, so the default stays.
+    # 1e-4, 3% warmup, linear decay; 2026-12-16 9B-Base sweep: 2e-4 tied, 4e-4 lost ~3 points.
     max_seq_len: int = 1024
     max_seq_len_thinking: int = 2048
     learning_rate: float = 1e-4
@@ -32,11 +30,7 @@ class SFTConfig:
 
 @dataclass(frozen=True)
 class RLConfig:
-    # constant lr (verl warmup+constant with 0 warmup). 4e-5 replaced 1e-5 after a 2026-12-16
-    # decision-env GRPO sweep on Qwen3.5-9B-Base (rank 32, alpha 64, 30 steps x 64 prompts x 8):
-    # held-out mean score 0.686 vs 0.648 over two seeds. 1e-4 matched 4e-5 on score but blew up
-    # completion length (8 -> 100 tokens, 26% truncated). in line with LoRA Without Regret / Tinker
-    # (rl lr ~0.1-0.4x the sft-optimal lora lr; flash's alpha/r = 2 halves tinker's alpha/r = 1 lrs).
+    # constant; 2026-12-16 9B-Base GRPO sweep: 4e-5 beat 1e-5 (0.686 vs 0.648), 1e-4 bloated length
     learning_rate: float = 4e-5
     max_prompt_len: int = 2048
     max_completion_len: int = 320

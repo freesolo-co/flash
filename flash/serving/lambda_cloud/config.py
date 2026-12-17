@@ -16,15 +16,14 @@ WORKER_KEEPALIVE_SECONDS = 75
 HEARTBEAT_SECONDS = 30
 # An orphan cannot be reaped before the full startup + request budget expires.
 LEASE_SECONDS = 45 * 60 + 15 * 60 + 300
-# Published by publish-serving-image.yml from main e3b8eef5 (run 49894117956); its /app/uv.lock
-# matches the repository lock since the 2026-12-12 python-deps update (2d7d5982), which the
-# previous pin (1a07f6f7, from main e8c06c7b) predated: every Lambda worker booted after it failed
-# the lock check below. Checked on reserved slot 3 (2026-12-16): the boot lock check passes.
+# Published by publish-serving-image.yml from dev 162e6e4f (run 49976643884), the first commit
+# carrying both 2026-12-16 dependency updates (cryptography 51.0.1 #2094, python-deps group #2093);
+# the image revision label is 162e6e4f, so its /app/uv.lock is that commit's lock.
 # Workers verify that lock against their source revision at boot, so re-pin whenever uv.lock
 # changes: take the digest the workflow reports for a commit with the new lock.
 RUNTIME_IMAGE = (
     "ghcr.io/freesolo-co/freesolo-flash-serve@"
-    "sha256:8a9bc6bfeb34f901f8c2eaa2d796eba652ad2555b14100d3096b3817c2ba5f77"
+    "sha256:626d04aab8125a1114898bb7405e5e63efa45be2e9b19b5bbb894d0a467dee70"
 )
 
 
