@@ -206,6 +206,10 @@ class _LoraEngineImpl(TextPromptTokenizer):
     def _note_input(self) -> None:
         self._replica_inputs_seen = getattr(self, "_replica_inputs_seen", 0) + 1
 
+    def _note_generation_succeeded(self) -> None:
+        """Restore probation passes on a completed generation, not a failed or cancelled one."""
+        self._replica_generations_finished = getattr(self, "_replica_generations_finished", 0) + 1
+
     async def _prove_generation(self) -> None:
         """One greedy token: weights, CUDA graphs and KV cache must all work after wake."""
         from vllm import SamplingParams
@@ -279,7 +283,6 @@ class _LoraEngineImpl(TextPromptTokenizer):
                 return
             requests = int(self._replica_in_flight_requests) - 1
             self._replica_in_flight_requests = max(0, requests)
-            self._replica_generations_finished += 1
         except Exception:
             # a broken counter must not replace a successful generation with an error.
             self._replica_in_flight_requests = 0
@@ -709,7 +712,7 @@ class _LoraEngineImpl(TextPromptTokenizer):
 
         capacity = self._admit_generation()
         try:
-            return await generate(
+            result = await generate(
                 self,
                 payload_dict,
                 record_dict,
@@ -717,6 +720,8 @@ class _LoraEngineImpl(TextPromptTokenizer):
                 generation_id,
                 capacity,
             )
+            self._note_generation_succeeded()
+            return result
         finally:
             self._release_generation()
 
@@ -744,6 +749,7 @@ class _LoraEngineImpl(TextPromptTokenizer):
         try:
             async for event in stream:
                 yield event
+            self._note_generation_succeeded()
         finally:
             try:
                 close = getattr(stream, "aclose", None)

@@ -337,3 +337,45 @@ def test_remove_container_stops_inputs_then_exits(monkeypatch) -> None:
     monkeypatch.setattr(snapshot.os, "_exit", lambda code: calls.append(("exit", code)))
     snapshot._remove_container(types.SimpleNamespace(base_model="m"), "why")
     assert calls == ["stop", ("exit", 1)]
+
+
+def test_only_completed_generations_pass_probation(monkeypatch) -> None:
+    """A failed or cancelled request releases capacity but never ends restore probation."""
+    from flash.serving.src.engine import generation
+    from flash.serving.src.engine.lora_engine import _LoraEngineImpl
+
+    engine = _LoraEngineImpl.__new__(_LoraEngineImpl)
+    engine._replica_in_flight_requests = 0
+    engine._replica_generations_finished = 0
+    monkeypatch.setattr(_LoraEngineImpl, "_admit_generation", lambda self: {})
+
+    async def failing(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise ValueError("bad request")
+
+    async def failing_stream(*_a: Any, **_k: Any):
+        yield {"type": "ready"}
+        raise RuntimeError("adapter load failed")
+
+    async def done(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {"ok": True}
+
+    async def done_stream(*_a: Any, **_k: Any):
+        yield {"type": "final"}
+
+    async def drain() -> None:
+        async for _ in engine._stream_generate({}):
+            pass
+
+    monkeypatch.setattr(generation, "generate", failing)
+    monkeypatch.setattr(generation, "stream_generate", failing_stream)
+    with pytest.raises(ValueError, match="bad request"):
+        asyncio.run(engine._generate({}))
+    with pytest.raises(RuntimeError, match="adapter load failed"):
+        asyncio.run(drain())
+    assert engine._replica_generations_finished == 0
+    monkeypatch.setattr(generation, "generate", done)
+    monkeypatch.setattr(generation, "stream_generate", done_stream)
+    assert asyncio.run(engine._generate({})) == {"ok": True}
+    asyncio.run(drain())
+    assert engine._replica_generations_finished == 2
+    assert engine._replica_in_flight_requests == 0
