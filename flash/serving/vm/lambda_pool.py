@@ -33,6 +33,8 @@ from . import reserved
 logger = logging.getLogger(__name__)
 
 READY_POLL_SECONDS = 15
+# After a Spot-only launch (rebalance or shadow) found no capacity, wait this long to try again.
+SPOT_RETRY_SECONDS = 600
 # A ready worker whose /health keeps failing this long is released and replaced.
 UNHEALTHY_GRACE_SECONDS = 180
 
@@ -54,9 +56,15 @@ class Replica:
         self.reserved_slot = None
         self.instance_id = self.ip = None
         self.quarantined = False  # reserved watchdog verdict; routing avoids, fails open
+        # Which fleet holds the VM (lambda | nebius) and, for Spot, where and at what bid.
+        self.provider = "lambda"
+        self.site = self.spot_gpu = self.bid_usd = None
+        self.only_provider = None  # e.g. ("nebius",): a rebalance or shadow launch
+        self.rebalance = False  # a Spot surge that replaces one Lambda worker once ready
+        self.shadow = False  # a Spot soak worker: qualified and heartbeated, never routed
 
     def routable(self):
-        return self.ready and not self.retiring
+        return self.ready and not self.retiring and not self.shadow
 
     async def aclose(self):
         if self.transport is not None:
@@ -77,6 +85,8 @@ class LambdaPool:
         self.capacity = sequence_capacity(model)
         self.router = None  # reserved.Router once reserved replicas are synced in
         self.affinity = reserved.Router(node=lambda replica: replica.owner)  # on-demand workers
+        self.rebalance_after = 0.0  # monotonic: next Spot rebalance attempt
+        self.shadow_after = 0.0  # monotonic: next Spot shadow launch
 
     # ---- reserved H100 slots (vm/reserved.py) -------------------------------------------------
     def _reserved(self):
@@ -147,7 +157,7 @@ class LambdaPool:
         running = sum(r.in_flight for r in self.replicas.values())
         overflow = sum(max(0, r.in_flight - self.capacity) for r in self.replicas.values())
         return SimpleNamespace(
-            num_total_runners=len(self.replicas),
+            num_total_runners=sum(1 for r in self.replicas.values() if not r.shadow),
             num_running_inputs=running,
             backlog=self.waiters + overflow,
         )
@@ -208,9 +218,24 @@ class LambdaPool:
 
     async def tick(self):
         """Launch toward ``wanted`` (one at a time) and retire idle replicas above the floor."""
+        self._shadow_tick()
+        # A drained replica (Spot rebalance) is released once its last request finished.
+        for replica in self.replicas.values():
+            if (
+                replica.retiring
+                and replica.reserved_slot is None
+                and not replica.in_flight
+                and replica.task is not None
+                and not replica.task.done()
+            ):
+                replica.task.cancel()
         if self.maximum == 0:
             return
-        live = [r for r in self.replicas.values() if not r.retiring and r.reserved_slot is None]
+        live = [
+            r
+            for r in self.replicas.values()
+            if not r.retiring and r.reserved_slot is None and not r.shadow
+        ]
         if self.exclusive:
             # Reserved slots serve this model: launch nothing; on-demand workers drain and go.
             for replica in live:
@@ -222,9 +247,13 @@ class LambdaPool:
         booting = [r for r in current if not (r.ready or r.was_ready)]
         if len(current) < self.wanted() and not booting:
             self.start(self._new_replica())
+        elif not booting:
+            self._rebalance(current)
+        self._finish_rebalance(current)
         now = time.monotonic()
         newest_ready = any(r.ready and r.revision == self.host.revision for r in live)
-        for replica in sorted(live, key=lambda r: r.last_active):
+        # Lambda (on-demand) workers retire before Spot ones: Spot is the cheaper capacity.
+        for replica in sorted(live, key=lambda r: (r.provider != "lambda", r.last_active)):
             if replica.in_flight or not replica.ready:
                 continue
             current = replica.revision == self.host.revision
@@ -241,6 +270,67 @@ class LambdaPool:
             draining = any(r.revision != self.host.revision for r in remaining)
             if old or (idle and above_floor and not (last_current and draining)):
                 self.retire(replica)
+
+    # ---- Nebius Spot (docs/nebius-spot-serving.md) ----------------------------------------------
+    def _spot(self, hook):
+        """The host's Spot switch for this model; off for hosts without one."""
+        check = getattr(self.host, hook, None)
+        return bool(check is not None and check(self.model))
+
+    def _rebalance(self, current):
+        """Launch one Spot surge while a Lambda worker serves; it replaces that worker once ready."""
+        if not self._spot("spot_serves") or time.monotonic() < self.rebalance_after:
+            return
+        if any(r.rebalance for r in current):
+            return
+        if not any(r.provider == "lambda" and r.ready for r in current):
+            return
+        replica = self._new_replica()
+        replica.only_provider, replica.rebalance = ("nebius",), True
+        logger.info("Lambda %s: Spot rebalance replica %s launching", self.model, replica.owner)
+        self.start(replica)
+
+    def _finish_rebalance(self, current):
+        for spot in [r for r in current if r.rebalance and r.ready]:
+            spot.rebalance = False
+            lambdas = [r for r in current if r.provider == "lambda" and r.ready and not r.retiring]
+            if not lambdas:
+                continue
+            replaced = min(lambdas, key=lambda r: (r.in_flight, r.last_active))
+            # Drain: unroutable now, released by ``tick`` once its requests finished.
+            replaced.retiring = True
+            logger.info(
+                "Lambda %s: Spot %s ready; draining Lambda %s",
+                self.model,
+                spot.owner,
+                replaced.owner,
+            )
+
+    def _shadow_tick(self):
+        if not self._spot("spot_shadow") or time.monotonic() < self.shadow_after:
+            return
+        if any(r.shadow for r in self.replicas.values()):
+            return
+        replica = self._new_replica()
+        replica.only_provider, replica.shadow = ("nebius",), True
+        logger.info("Lambda %s: Spot shadow replica %s launching", self.model, replica.owner)
+        self.start(replica)
+
+    def _bootstrap(self, replica):
+        """``(provider, site) -> cloud-init`` for this replica (each fleet renders its own)."""
+        from flash.serving.lambda_cloud.bootstrap import user_data
+        from flash.serving.nebius_cloud.bootstrap import worker_user_data
+
+        credentials = self.host.credentials
+
+        def render(provider, site):
+            if provider == "nebius":
+                return worker_user_data(
+                    self.model, replica.revision, credentials, replica.tls, site
+                )
+            return user_data(self.model, replica.revision, credentials, replica.tls)
+
+        return render
 
     def _new_replica(self):
         from flash.serving.lambda_cloud.bootstrap import identity
@@ -279,6 +369,10 @@ class LambdaPool:
             logger.warning("Lambda %s replica %s stopped: %r", self.model, replica.owner, exc)
         finally:
             replica.ready = False
+            if replica.shadow:
+                self.shadow_after = time.monotonic() + SPOT_RETRY_SECONDS
+            elif replica.rebalance:  # the surge never became ready
+                self.rebalance_after = time.monotonic() + SPOT_RETRY_SECONDS
             if self.host.shutting_down:
                 # Host restart: keep the lease and pin so the next process re-adopts the worker.
                 self.replicas.pop(replica.owner, None)
@@ -287,17 +381,27 @@ class LambdaPool:
                 await self._release(replica)
 
     async def _launch(self, replica):
-        from flash.serving.lambda_cloud.bootstrap import user_data
-
-        bootstrap = user_data(self.model, replica.revision, self.host.credentials, replica.tls)
+        bootstrap = self._bootstrap(replica)
         deadline = time.monotonic() + CAPACITY_WAIT_SECONDS
         while True:
             try:
-                await self.host.fleet_call(
-                    "launch", replica.owner, self.model, bootstrap, replica.revision
+                result = await self.host.fleet_call(
+                    "launch",
+                    replica.owner,
+                    self.model,
+                    bootstrap,
+                    replica.revision,
+                    providers=replica.only_provider,
+                    shadow=replica.shadow,
                 )
+                await self._note_placement(replica, result)
                 return
             except NoCapacityError as exc:
+                if replica.only_provider:
+                    # A Spot-only surge or soak: no waiting, try again later.
+                    if not replica.shadow:
+                        self.rebalance_after = time.monotonic() + SPOT_RETRY_SECONDS
+                    raise RuntimeError("Spot launch abandoned: " + str(exc)) from None
                 current = [
                     r
                     for r in self.replicas.values()
@@ -307,6 +411,14 @@ class LambdaPool:
                     raise RuntimeError("launch abandoned: " + str(exc)) from None
                 logger.warning("Lambda %s capacity: %s; retrying", self.model, exc)
                 await asyncio.sleep(LAMBDA_SCALE_POLL_SECONDS)
+
+    async def _note_placement(self, replica, result):
+        replica.provider = (result or {}).get("provider", "lambda")
+        record = getattr(self.host.fleet, "record", None)
+        if replica.provider == "nebius" and record is not None:
+            placed = await record(replica.owner) or {}
+            replica.site, replica.spot_gpu = placed.get("site"), placed.get("spot_gpu")
+            replica.bid_usd = placed.get("bid_usd")
 
     async def _wait_ready(self, replica):
         while True:
