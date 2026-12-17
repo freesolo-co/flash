@@ -137,7 +137,7 @@ def queue_rows(batch, *, per_turn=False):
         select_fields=["uid", "response_mask", "rm_scores", "advantages"]
         + (["extra_fields"] if per_turn else []),
     )
-    uids = [str(uid) for uid in fields["uid"].tolist()]
+    uids = [str(uid) for uid in fields["uid"]]  # TransferQueue gives a LinkedList, not ndarray
     turns = [None] * len(uids)
     if per_turn:
         extras = list(fields["extra_fields"])
