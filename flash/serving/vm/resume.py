@@ -39,11 +39,17 @@ class StreamProgress:
         self.original = {}  # ORIGINAL_USAGE_FIELDS as the first engine reported them
         self.elapsed = 0.0  # inference_time_seconds the client has been reported so far
         self.elapsed_offset = 0.0  # added to a resumed engine's inference time
+        self.confirmed = True  # the current engine confirmed it continues (``ready.resumed``)
 
     def forward(self, event):
         """The event to send to the client (usage made continuous), or None for a resumed engine's
         second ``ready`` (the client has one)."""
         kind = event.get("type")
+        if not self.confirmed:
+            # An engine that ignored ``resume`` (an older release) would repeat the answer.
+            if kind != "ready" or event.get("resumed") != (len(self.token_ids) or None):
+                raise ValueError("the resume target did not continue the generation")
+            self.confirmed = True
         if kind == "ready" and self.started:
             return None
         self.started = True
@@ -71,6 +77,7 @@ class StreamProgress:
         return event
 
     def begin_resume(self, failure):
+        self.confirmed = False
         self.failure = failure
         self.resumes += 1
         self.elapsed_offset = self.elapsed

@@ -697,6 +697,7 @@ async def stream_generate(
             "type": "ready",
             "thinking": thinking,
             **({"lora_request_adapter": attestation} if attestation is not None else {}),
+            **({"resumed": len(resume_ids)} if resume_ids else {}),  # confirms a continuation
             **_usage_fields(first_output, completion_ids, **usage_kwargs),
         }
         if held_back:

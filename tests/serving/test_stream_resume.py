@@ -204,6 +204,16 @@ def test_progress_tracks_what_the_client_received():
     assert not progress.can_resume()  # multi-choice streams are not resumed
 
 
+def test_a_resume_target_that_starts_over_is_refused():
+    progress = StreamProgress()
+    progress.forward({"type": "ready"})
+    progress.forward({"type": "delta", "text": "ab", "token_ids": [1, 2]})
+    progress.begin_resume(WorkerError("gone"))
+    # an older engine ignores ``resume``: its ready carries no confirmation
+    with pytest.raises(ValueError, match="did not continue"):
+        progress.forward({"type": "ready"})
+
+
 def test_resumed_usage_keeps_the_original_cache_and_timings():
     progress = StreamProgress()
     usage = {
@@ -216,6 +226,7 @@ def test_resumed_usage_keeps_the_original_cache_and_timings():
         {"type": "delta", "text": "a", "token_ids": [1], **usage, "inference_time_seconds": 5.0}
     )
     progress.begin_resume(WorkerError("gone"))
+    assert progress.forward({"type": "ready", "resumed": 1}) is None
     resumed = progress.forward(
         {
             "type": "final",
@@ -323,7 +334,7 @@ def test_stream_resumes_on_another_worker_after_output(tmp_path, failure):
             "b",
             [
                 [
-                    {"type": "ready"},
+                    {"type": "ready", "resumed": 2},
                     _delta("lo", [3]),
                     {"type": "choice_finished"},
                     {"type": "final"},
@@ -353,10 +364,16 @@ def test_stream_resume_stops_after_the_limit(tmp_path):
         pool, _ = make_pool(tmp_path)
         force_lambda(pool)
         failure = WorkerError("draining", 503, migrated=True)
-        transports = {
-            owner: _BreakingTransport(owner, [_broken([_delta("x", [index])], failure)] * 3)
-            for index, owner in enumerate("abc")
-        }
+
+        class Migrating(_StreamTransport):
+            async def stream(self, body):  # continues what it is given, then migrates again
+                self.bodies.append(body)
+                resumed = len((body.get("resume") or {}).get("token_ids", []))
+                yield {"type": "ready", **({"resumed": resumed} if resumed else {})}
+                yield _delta("x", [resumed])
+                raise failure
+
+        transports = {owner: Migrating(owner, []) for owner in "abc"}
         lambda_pool_with(pool, transports)
         with pytest.raises(WorkerError, match="draining"):
             await _collect(pool)
@@ -403,7 +420,7 @@ def test_a_lone_worker_resumes_on_modal(tmp_path, monkeypatch):
 
         async def modal_resume(base_model, body, progress):
             seen.append(progress.resume())
-            yield {"type": "ready"}
+            yield {"type": "ready", "resumed": 2}
             yield _delta("c", [3])
             yield {"type": "final"}
 
