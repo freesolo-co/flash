@@ -5,6 +5,8 @@ import contextlib
 import hmac
 import json
 import os
+import signal
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -36,6 +38,39 @@ class LambdaWorker(_LoraEngineImpl):
         if self._engine_dead():
             # Docker restarts the same worker; other models and replicas are isolated.
             os._exit(1)
+
+
+# Spot preemption: the cloud sends SIGTERM about 60 s before it stops the VM (Nebius; the container
+# runs with ``--stop-timeout 55``). A draining worker admits no new generation (a retryable 503, so
+# the router picks another replica) but keeps renewing the leases of running ones. Generations still
+# running DRAIN_GRACE_SECONDS after the notice end with a ``migrate`` event (streams) or a retryable
+# 503 ``migrate`` (buffered): the router resumes them elsewhere from the tokens already sent. The
+# server shuts down MIGRATE_SETTLE_SECONDS later, once those responses have been written.
+DRAIN_GRACE_SECONDS = 20.0
+MIGRATE_SETTLE_SECONDS = 3.0
+
+
+class Drain:
+    """Drain state shared by the app and the server's SIGTERM handler."""
+
+    def __init__(self):
+        self.loop = None  # the serving loop, for the SIGTERM handler
+        self.migrate_at = None  # monotonic: when running generations are handed back
+
+    @property
+    def draining(self):
+        return self.migrate_at is not None
+
+    def start(self, grace=DRAIN_GRACE_SECONDS):
+        """Begin draining; False if already draining."""
+        if self.draining:
+            return False
+        self.migrate_at = time.monotonic() + grace
+        return True
+
+    @property
+    def migrate_now(self):
+        return self.draining and time.monotonic() >= self.migrate_at
 
 
 # Set to "1" in the worker env of reserved workers only (bootstrap.user_data(canary_lane=True)).
@@ -99,7 +134,7 @@ def _admission_lanes(max_num_seqs, canary_lane):
     return user_capacity, slots, asyncio.Semaphore(1) if canary_lane else slots
 
 
-def create_app(engine, token, *, canary_lane=None):
+def create_app(engine, token, *, canary_lane=None, drain=None):
     if not token:
         raise ValueError("worker bearer token is required")
     if canary_lane is None:
@@ -109,9 +144,11 @@ def create_app(engine, token, *, canary_lane=None):
     active = set()
     waiting = [0]  # generations queued for an admission slot
     leases = GenerationLeases(2 * max_num_seqs)
+    drain = drain or Drain()
 
     @asynccontextmanager
     async def lifespan(app):
+        drain.loop = asyncio.get_running_loop()
         await engine._load()
         try:
             yield
@@ -119,8 +156,8 @@ def create_app(engine, token, *, canary_lane=None):
             await engine._shutdown()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-
     app.state.generation_leases = leases
+    app.state.drain = drain
 
     @app.middleware("http")
     async def authenticate(request, call_next):
@@ -143,6 +180,7 @@ def create_app(engine, token, *, canary_lane=None):
             "deployment_sha": os.environ.get("FREESOLO_DEPLOYMENT_SHA", ""),
             # The watchdog judges a canary timeout as a hang only on workers with this lane.
             "canary_lane": canary_lane,
+            "draining": drain.draining,
             **_load(engine, active, waiting, user_capacity + int(canary_lane)),
         }
 
@@ -161,7 +199,11 @@ def create_app(engine, token, *, canary_lane=None):
     @app.post("/lease")
     async def renew_lease(request: Request):
         body = await request.json()
-        leases.renew(body.get("generation_id"))
+        generation_id = body.get("generation_id")
+        known = generation_id in active or generation_id in leases.entries
+        if drain.draining and not known:  # running generations renew; new ones go elsewhere
+            return JSONResponse({"kind": "draining"}, status_code=503)
+        leases.renew(generation_id)
         return {"ok": True}
 
     @app.post("/abort")
@@ -206,18 +248,7 @@ def create_app(engine, token, *, canary_lane=None):
     async def generate(request: Request):
         body = await request.json()
         async with admission(body) as args:
-            task = asyncio.create_task(engine._generate(*args))
-            try:
-                while not task.done():
-                    if await request.is_disconnected():
-                        raise asyncio.CancelledError
-                    await asyncio.wait({task}, timeout=0.25)
-                return await task
-            finally:
-                if not task.done():
-                    task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await task
+            return await _buffered(engine._generate(*args), request, drain)
 
     @app.post("/stream")
     async def stream(request: Request):
@@ -230,7 +261,14 @@ def create_app(engine, token, *, canary_lane=None):
                     async def check_lease():
                         await leases.check(args[-1])
 
-                    generator = engine._stream_generate(*args, pre_generate_check=check_lease)
+                    generator = engine._stream_generate(
+                        *args,
+                        pre_generate_check=check_lease,
+                        # The engine hands the generation back between native batches once the
+                        # drain grace runs out (a ``migrate`` event, then the stream ends).
+                        migrate_check=lambda: drain.migrate_now,
+                        **({"resume": body["resume"]} if body.get("resume") else {}),
+                    )
                     try:
                         async for event in generator:
                             yield json.dumps(event, allow_nan=False) + "\n"
@@ -248,13 +286,50 @@ def create_app(engine, token, *, canary_lane=None):
     return app
 
 
+async def _buffered(call, request, drain):
+    """Run a buffered generation until it finishes, the client leaves, or the drain hands it back
+    (nothing reached the client, so the router runs it again elsewhere)."""
+    task = asyncio.create_task(call)
+    try:
+        while not task.done():
+            if await request.is_disconnected():
+                raise asyncio.CancelledError
+            if drain.migrate_now:
+                return JSONResponse({"kind": "migrate"}, status_code=503)
+            await asyncio.wait({task}, timeout=0.25)
+        return await task
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+
+def draining_server(config, drain, *, grace=DRAIN_GRACE_SECONDS, settle=MIGRATE_SETTLE_SECONDS):
+    """A uvicorn server whose first SIGTERM drains and migrates before the graceful shutdown."""
+    import uvicorn
+
+    class DrainingServer(uvicorn.Server):
+        def handle_exit(self, sig, frame):
+            if sig != signal.SIGTERM or drain.loop is None or not drain.start(grace):
+                return super().handle_exit(sig, frame)
+            exit_ = super().handle_exit
+            drain.loop.call_soon_threadsafe(
+                drain.loop.call_later, grace + settle, lambda: exit_(sig, None)
+            )
+            return None
+
+    return DrainingServer(config)
+
+
 def main():
     import uvicorn
 
     engine = LambdaWorker()
     engine.base_model = os.environ["FLASH_LAMBDA_MODEL"]
-    app = create_app(engine, os.environ["FLASH_LAMBDA_TOKEN"])
-    uvicorn.run(
+    drain = Drain()
+    app = create_app(engine, os.environ["FLASH_LAMBDA_TOKEN"], drain=drain)
+    config = uvicorn.Config(
         app,
         host="0.0.0.0",
         port=PORT,
@@ -264,6 +339,7 @@ def main():
         timeout_keep_alive=WORKER_KEEPALIVE_SECONDS,
         timeout_graceful_shutdown=REQUEST_TIMEOUT_SECONDS,
     )
+    draining_server(config, drain).run()
 
 
 if __name__ == "__main__":

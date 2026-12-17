@@ -225,13 +225,20 @@ def _usage_fields(
     thinking: bool,
     reasoning_counter: ReasoningTokenCounter,
     include_token_ids: bool = True,
+    prompt_offset: int = 0,
 ) -> dict[str, Any]:
     # Only boundaries carry full histories. Progress receipts settle from native
     # counters; copying growing histories per token makes transport quadratic.
+    # A resumed generation's prompt ends with the ``prompt_offset`` tokens an earlier worker already
+    # generated: they are reported as completion tokens (``completion_token_ids`` starts with them).
+    prompt_tokens = max(0, _num_prompt_tokens(request_output) - prompt_offset)
+    cached_tokens = _num_cached_tokens(request_output)
     fields = {
-        "prompt_tokens": _num_prompt_tokens(request_output),
+        "prompt_tokens": prompt_tokens,
         "completion_tokens": len(completion_token_ids),
-        "cached_tokens": _num_cached_tokens(request_output),
+        "cached_tokens": cached_tokens
+        if cached_tokens is None
+        else min(cached_tokens, prompt_tokens),
         "cached_tokens_reported": _cached_tokens_reported(request_output),
         "inference_time_seconds": time.monotonic() - start,
         **(
@@ -247,9 +254,10 @@ def _usage_fields(
         "thinking": thinking,
     }
     if include_token_ids:
-        fields["prompt_token_ids"] = [
+        prompt_ids = [
             int(value) for value in (getattr(request_output, "prompt_token_ids", []) or [])
         ]
+        fields["prompt_token_ids"] = prompt_ids[: len(prompt_ids) - prompt_offset]
         fields["completion_token_ids"] = list(completion_token_ids)
     fields["reasoning_tokens"] = reasoning_counter.total
     return fields
@@ -489,6 +497,118 @@ def _finish_stream_choice(
     return events
 
 
+class ResumeUnsupportedError(ValueError):
+    """The generation cannot continue on this worker; the router reports the original failure."""
+
+
+def _resume_state(
+    resume: dict[str, Any] | None, payload: OpenAIGenerateRequest
+) -> tuple[list[int], str]:
+    """Validated ``(completion token ids, visible text)`` an earlier worker already streamed."""
+    if not resume:
+        return [], ""
+    token_ids, text = resume.get("token_ids"), resume.get("text", "")
+    if (
+        not isinstance(token_ids, list)
+        or not token_ids
+        or not all(type(value) is int and value >= 0 for value in token_ids)
+        or not isinstance(text, str)
+    ):
+        raise ValueError("resume needs the streamed token ids and text")
+    if payload.n != 1:
+        raise ResumeUnsupportedError("resume supports single-choice generations only")
+    if len(token_ids) >= payload.max_tokens:
+        raise ResumeUnsupportedError("resume has no tokens left to generate")
+    if payload.frequency_penalty or payload.presence_penalty:
+        # vLLM applies these to output tokens only; the resumed tokens would be in the prompt.
+        raise ResumeUnsupportedError("resume is not supported with frequency or presence penalty")
+    return token_ids, text
+
+
+def _resume_request(
+    owner: Any, prompt_input: dict[str, Any], sampling: Any, resume_ids: list[int]
+) -> dict[str, Any]:
+    """The rendered prompt continued by the resumed tokens (a new dict and list: the rendered ids
+    may be a cached object), with ``max_tokens`` reduced by their count."""
+    eos = getattr(getattr(owner, "tokenizer", None), "eos_token_id", None)
+    ends = {*(sampling.stop_token_ids or ()), *([eos] if isinstance(eos, int) else [])}
+    reason = None
+    if ends.intersection(resume_ids):
+        reason = "the resumed tokens already end the generation"
+    elif "prompt_token_ids" not in prompt_input:
+        reason = "resume is not supported for image prompts"
+    if reason:
+        owner._close_prompt_images(prompt_input)
+        raise ResumeUnsupportedError(reason)
+    sampling.max_tokens -= len(resume_ids)
+    return {**prompt_input, "prompt_token_ids": [*prompt_input["prompt_token_ids"], *resume_ids]}
+
+
+def _seed_resume(
+    owner: Any,
+    payload: OpenAIGenerateRequest,
+    resume_ids: list[int],
+    resume_text: str,
+    choice_state: dict[int, _ChoiceState],
+    completion_ids: list[int],
+    reasoning_counter: Any,
+    tool_parsers: dict[int, Any],
+) -> str:
+    """Continue as the earlier worker would have: its tokens count as completion tokens, and the
+    tool parser and reasoning counter have seen them. Returns the text it generated but had not
+    released yet (partial UTF-8, stop-string prefixes), which the resumed stream emits first."""
+    if not resume_ids:
+        return ""
+    tokenizer = getattr(owner, "tokenizer", None)
+    if tokenizer is None:
+        raise ResumeUnsupportedError("resume needs the engine tokenizer")
+    generated = tokenizer.decode(resume_ids, skip_special_tokens=True)
+    if payload.stop and _stop_blocks_resume(generated, payload.stop):
+        raise ResumeUnsupportedError("a stop sequence is in or may span the resumed text")
+    completion_ids.extend(resume_ids)
+    choice_state[0]["token_ids"].extend(resume_ids)
+    choice_state[0]["text"] = resume_text
+    reasoning_counter.consume(0, resume_ids)
+    # What the client would have seen by now: the tool parser releases only non-call text.
+    visible = tool_parsers[0].feed(generated) if 0 in tool_parsers else generated
+    if not visible.startswith(resume_text):
+        return ""
+    return visible[len(resume_text) :].rstrip("\ufffd")
+
+
+def _stop_blocks_resume(text: str, stop: str | list[str] | None) -> bool:
+    """Whether a stop sequence is in ``text`` (the generation already ended: resuming would expose
+    it and continue past it) or may span its end (vLLM matches stops only in its own output)."""
+    stops = [stop] if isinstance(stop, str) else list(stop or [])
+    return any(
+        value in text or any(text.endswith(value[:k]) for k in range(1, len(value)))
+        for value in stops
+    )
+
+
+def _stream_tool_parsers(payload: OpenAIGenerateRequest) -> dict[int, Any]:
+    active_tools = _active_tools(payload)
+    if active_tools is None:
+        return {}
+    parallel = payload.parallel_tool_calls is not False
+    return {
+        index: ToolCallStreamParser(active_tools, parallel=parallel) for index in range(payload.n)
+    }
+
+
+def _hand_back(
+    migrate_check: Callable[[], bool] | None, choice_state: dict[int, _ChoiceState]
+) -> bool:
+    """Whether to hand the generation to another worker now. Checked between native batches only,
+    so every token produced so far was sent, and never once a choice finished, so its terminal
+    events always go out."""
+    return bool(
+        migrate_check is not None
+        and migrate_check()
+        and all(state["finish_reason"] is None for state in choice_state.values())
+    )
+
+
 async def stream_generate(
     owner: Any,
     payload_dict: dict[str, Any],
@@ -498,10 +618,13 @@ async def stream_generate(
     capacity: dict[str, Any] | None = None,
     *,
     pre_generate_check: Callable[[], Awaitable[None]] | None = None,
+    resume: dict[str, Any] | None = None,
+    migrate_check: Callable[[], bool] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     from vllm.sampling_params import RequestOutputKind
 
     payload, _ = _payload(payload_dict)
+    resume_ids, resume_text = _resume_state(resume, payload)
     lora_request, record = await owner._lora_request(payload.model_id, record_dict)
     attestation = owner._lora_request_attestation(record, lora_request)
     active_checkpoint = owner._enforce_expected_checkpoint(record, expected_checkpoint)
@@ -513,10 +636,15 @@ async def stream_generate(
     reasoning_counter = ReasoningTokenCounter(
         owner._reasoning_usage_token_ids if thinking else None
     )
+    if resume_ids and structured is not None:
+        # The grammar would restart at the resumed tokens instead of continuing after them.
+        raise ResumeUnsupportedError("resume is not supported with structured outputs")
     sampling = _sampling_params(payload, structured, RequestOutputKind.DELTA, owner=owner)
     request_id = generation_id or payload.generation_id or f"fsgen-{uuid.uuid4().hex}"
     start = time.monotonic()
     prompt_input = await owner._prepare_prompt_input(payload, thinking)
+    if resume_ids:
+        prompt_input = _resume_request(owner, prompt_input, sampling, resume_ids)
     if payload._cache_namespace is not None:
         prompt_input["cache_salt"] = payload._cache_namespace
     # the new interval starts at engine submission, excluding prompt and image preparation.
@@ -526,17 +654,9 @@ async def stream_generate(
     choice_state: dict[int, _ChoiceState] = {
         index: {"text": "", "token_ids": [], "finish_reason": None} for index in range(payload.n)
     }
-    active_tools = _active_tools(payload)
-    tool_parsers = (
-        {
-            index: ToolCallStreamParser(
-                active_tools, parallel=payload.parallel_tool_calls is not False
-            )
-            for index in range(payload.n)
-        }
-        if active_tools is not None
-        else {}
-    )
+    tool_parsers = _stream_tool_parsers(payload)
+    seeded = (choice_state, completion_ids, reasoning_counter, tool_parsers)
+    held_back = _seed_resume(owner, payload, resume_ids, resume_text, *seeded)
     usage_kwargs = {
         "start": start,
         "time_to_first_token_seconds": None,
@@ -547,6 +667,7 @@ async def stream_generate(
         "checkpoint": active_checkpoint,
         "thinking": thinking,
         "reasoning_counter": reasoning_counter,
+        "prompt_offset": len(resume_ids),
     }
     try:
         try:
@@ -576,8 +697,22 @@ async def stream_generate(
             "type": "ready",
             "thinking": thinking,
             **({"lora_request_adapter": attestation} if attestation is not None else {}),
+            **({"resumed": len(resume_ids)} if resume_ids else {}),  # confirms a continuation
             **_usage_fields(first_output, completion_ids, **usage_kwargs),
         }
+        if held_back:
+            choice_state[0]["text"] += held_back
+            usage = _usage_fields(
+                first_output, completion_ids, include_token_ids=False, **usage_kwargs
+            )
+            yield {
+                "type": "delta",
+                "index": 0,
+                "text": held_back,
+                "logprobs": None,
+                "token_ids": [],
+                **usage,
+            }
         current = first_output
         last_output = first_output
         try:
@@ -587,6 +722,9 @@ async def stream_generate(
                     current, payload, choice_state, completion_ids, tool_parsers, usage_kwargs
                 ):
                     yield event
+                if _hand_back(migrate_check, choice_state):
+                    yield {"type": "migrate"}  # closing the output stream aborts the request
+                    return
                 try:
                     current = await anext(output_stream)
                 except StopAsyncIteration:

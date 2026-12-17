@@ -31,7 +31,11 @@ class Fleet:
             and tags.get("flash-environment") == self.environment
         )
 
-    async def launch(self, owner, model, user_data, revision):
+    async def launch(self, owner, model, user_data, revision, *, checked=False):
+        """``checked``: the caller (``FleetChooser``) already ran the shared capacity check.
+        ``user_data`` is the cloud-init, or ``site -> str`` rendering it (``site`` None here)."""
+        if callable(user_data):
+            user_data = user_data(None)
         name = self.name(owner)
         if not re.fullmatch(r"[0-9a-f]{40}", revision):
             raise ValueError("Lambda launch requires a source revision")
@@ -45,7 +49,8 @@ class Fleet:
             ):
                 raise ValueError("Lambda owner already used")
             return await self.inspect(owner)
-        await self._check_capacity(model, revision)
+        if not checked:
+            await self._check_capacity(model, revision)
         self._capacity_rejections = {
             shape: expiry
             for shape, expiry in self._capacity_rejections.items()
@@ -111,8 +116,18 @@ class Fleet:
         return {"id": ids[0], "status": "booting"}
 
     async def _check_capacity(self, model, revision):
-        # Modal normally enforces this. Include uncertain/orphan launches so a
-        # replacement CPU replica cannot silently exceed its GPU budget.
+        allocated, occupied = await self.allocations(model, revision)
+        if self.shared_capacity is not None:
+            await self.shared_capacity.before_launch(model, revision, allocated)
+        if occupied >= capacity_for(model, "lambda")[1]:
+            raise NoCapacityError("Lambda model/release replica limit reached; pending cleanup")
+
+    async def allocations(self, model, revision):
+        """(allocated, occupied by ``revision``) for ``model``.
+
+        Modal normally enforces this. Include uncertain/orphan launches so a
+        replacement CPU replica cannot silently exceed its GPU budget.
+        """
         instances = await self.api.call("GET", "instances")
         occupied = 0
         allocated = 0
@@ -131,10 +146,7 @@ class Fleet:
                 allocated += 1
                 if record["revision"] == revision:
                     occupied += 1
-        if self.shared_capacity is not None:
-            await self.shared_capacity.before_launch(model, revision, allocated)
-        if occupied >= capacity_for(model, "lambda")[1]:
-            raise NoCapacityError("Lambda model/release replica limit reached; pending cleanup")
+        return allocated, occupied
 
     async def inspect(self, owner):
         record = await self.ledger.get(owner)

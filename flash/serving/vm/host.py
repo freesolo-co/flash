@@ -29,6 +29,7 @@ from flash.serving.src.engine.model_config import gpu_for
 from . import reserved
 from .lambda_pool import LambdaPool, PrimaryPool, Replica
 from .ledger import SqliteLedger, open_database
+from .resume import MAX_STREAM_RESUMES, RESUME_WAIT_SECONDS, ModalResumeError, StreamProgress
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,8 @@ class VmEnginePool:
         lambda_api=None,
         modal_engine=None,
         deepinfer=None,
+        nebius=None,
+        nebius_cli=None,
     ):
         if environment not in {"main", "dev"}:
             raise ValueError("serving host environment must be main or dev")
@@ -59,19 +62,31 @@ class VmEnginePool:
         self.lambda_control, self.deepseek_scaler = lambda_control, deepseek_scaler
         db = open_database(database_path)
         self.tls_store = SqliteLedger(db, "worker_tls")
+        self._lock = asyncio.Lock()  # Modal ran LambdaFleet with max_inputs=1
+        self.nebius = nebius
+        if nebius is not None and nebius.enabled and not lambda_control:
+            raise ValueError("Nebius Spot serving needs FLASH_VM_LAMBDA_CONTROL=1")
         if lambda_control:
             if lambda_api is None:
                 from flash.serving.lambda_cloud.api import LambdaAPI
 
                 lambda_api = LambdaAPI(credentials["LAMBDA_API_KEY"])
             self.fleet = Fleet(lambda_api, SqliteLedger(db, "leases"), environment)
+            if nebius is not None and (nebius.enabled or nebius.sites):
+                from flash.serving.nebius_cloud.chooser import FleetChooser
+                from flash.serving.nebius_cloud.fleet import NebiusFleet
+
+                # Launches follow ``nebius.mode``; Spot leases outlive the switch, so existing
+                # workers are adopted, drained and reaped with Spot off too.
+                spot_ledger = SqliteLedger(db, "nebius_leases")
+                spot = NebiusFleet(nebius, spot_ledger, environment, cli=nebius_cli)
+                self.fleet = FleetChooser(self.fleet, spot, nebius, capacity_lock=self._lock)
         else:
             self.fleet = None
         self._lambda_api = lambda_api
         self._modal_engine = modal_engine or self._modal_gpu_engine
         self._engines = {}
         self.pools = {m: LambdaPool(m, self) for m in lambda_models()}
-        self._lock = asyncio.Lock()  # Modal ran LambdaFleet with max_inputs=1
         self.capacity = SharedCapacity(
             self.fleet,
             lambda m: (PrimaryPool(self.pools[m]), self._modal_engine(m)),
@@ -113,9 +128,30 @@ class VmEnginePool:
         return engine
 
     # ---- Lambda fleet control (formerly freesolo-lambda-serving-control) ------------------------
-    async def fleet_call(self, name, *args):
+    @property
+    def _chooser(self):
+        return hasattr(self.fleet, "fleets")
+
+    async def fleet_call(self, name, *args, rebalance=False):
+        if self._chooser:
+            # Per-provider locks inside the chooser: a slow Spot create never blocks the rest.
+            kwargs = {"rebalance": rebalance} if name == "launch" else {}
+            return await getattr(self.fleet, name)(*args, **kwargs)
+        if rebalance:
+            from flash.serving.lambda_cloud.config import NoCapacityError
+
+            raise NoCapacityError("Nebius Spot serving is off")
         async with self._lock:
             return await getattr(self.fleet, name)(*args)
+
+    def spot_serves(self, model):
+        """``serve`` mode: Spot workers are the first launch provider for ``model``."""
+        pool = self.pools.get(model)
+        return self._chooser and self.fleet.spot_serves(model) and not (pool and pool.exclusive)
+
+    def spot_keeps(self, model):
+        """Whether ``model``'s Spot workers stay (a storm-blocked model keeps its running ones)."""
+        return self._chooser and self.nebius.serves(model)
 
     async def _refresh_capacity(self, model):
         if not self.active:
@@ -151,21 +187,37 @@ class VmEnginePool:
                 logger.warning("Capacity activation failed (%r); retrying", exc)
                 await asyncio.sleep(ACTIVATE_RETRY_SECONDS)
         await self._adopt()
+        if self._chooser:
+            # Its own loop: reaping waits on each provider's lock, which a Spot create or delete
+            # holds for up to 300 s, and must never hold up scaling.
+            self._tasks.append(asyncio.create_task(self._reap_loop()))
         last_reconcile = 0.0
         while True:
             try:
                 if time.monotonic() - last_reconcile >= RECONCILE_SECONDS:
                     last_reconcile = time.monotonic()
                     async with self._lock:
-                        reaped = await self.fleet.reap()
+                        if not self._chooser:
+                            self._log_reaped(await self.fleet.reap())
                         await self.capacity.reconcile()
-                    if reaped.get("expired_owners"):
-                        logger.warning("Reaped %s expired Lambda leases", reaped["expired_owners"])
                 for pool in self.pools.values():
                     await pool.tick()
             except Exception:
                 logger.exception("Serving host control tick failed")
             await asyncio.sleep(TICK_SECONDS)
+
+    async def _reap_loop(self):
+        while True:
+            try:
+                self._log_reaped(await self.fleet.reap())
+            except Exception:
+                logger.exception("Serving host reap failed")
+            await asyncio.sleep(RECONCILE_SECONDS)
+
+    @staticmethod
+    def _log_reaped(reaped):
+        if reaped.get("expired_owners"):
+            logger.warning("Reaped %s expired serving leases", reaped["expired_owners"])
 
     async def _adopt(self):
         """Resume heartbeats for this host's live leases after a restart (no orphaned GPUs).
@@ -175,7 +227,7 @@ class VmEnginePool:
         """
         now = time.time()
         async for owner, _ in self.tls_store.items():  # noqa: PERF102 (async ledger, no keys())
-            if await self.fleet.ledger.get(owner) is None:
+            if await self.fleet.ledger.get(owner) is None:  # both providers' leases
                 await self.tls_store.delete(owner)
         async for owner, record in self.fleet.ledger.items():
             if record.get("released") or now - record["heartbeat"] > LEASE_SECONDS:
@@ -184,7 +236,10 @@ class VmEnginePool:
             pool = self.pools.get(record["model"])
             if tls is None or pool is None:
                 continue  # the reaper releases it once the lease expires
-            pool.start(Replica(owner, record["model"], record["revision"], tls), adopted=True)
+            replica = Replica(owner, record["model"], record["revision"], tls)
+            replica.provider = record.get("provider", "lambda")
+            replica.site = record.get("site")
+            pool.start(replica, adopted=True)
             logger.info("Adopted Lambda %s worker %s", record["model"], owner)
 
     async def _scale_deepseek(self):
@@ -291,6 +346,8 @@ class VmEnginePool:
                     owner = replica.owner
                     return await replica.transport.call("/generate", body)
             except WorkerError as exc:
+                if owner is not None and getattr(exc, "migrated", False):
+                    pool.mark_draining(owner)  # preemption notice: route elsewhere from now on
                 if attempt or not exc.retryable or owner is None or not pool._others(owner):
                     raise
                 logger.warning("Lambda %s worker %s failed; retrying once", base_model, owner)
@@ -340,21 +397,89 @@ class VmEnginePool:
 
     async def _lambda_stream(self, base_model, body, key=None):
         pool, deadline, avoid = self.pools[base_model], self._deadline(), None
-        for attempt in range(2):
+        progress = StreamProgress()
+        retried = False
+        while True:
             owner = None
             try:
+                if progress.resumes and not pool.exclusive and not pool._others(avoid):
+                    # No other replica to continue on (a one-worker pool lost its worker): the
+                    # Modal engines run the same code and take the same ``resume``.
+                    owner = "modal"
+                    events = self._modal_resume_stream(base_model, body, progress)
+                    async with contextlib.aclosing(events) as stream:
+                        async for event in stream:
+                            if (event := progress.forward(event)) is not None:
+                                yield event
+                    return
                 async with pool.acquire(deadline, avoid, key) as replica:
                     owner = replica.owner
-                    async with contextlib.aclosing(replica.transport.stream(body)) as events:
+                    request = progress.request(body)
+                    async with contextlib.aclosing(replica.transport.stream(request)) as events:
                         async for event in events:
-                            yield event
+                            if (event := progress.forward(event)) is not None:
+                                yield event
                 return
             except WorkerError as exc:
-                # transport clears ``retryable`` once any event reached us: never run twice.
-                if attempt or not exc.retryable or owner is None or not pool._others(owner):
+                if exc.migrated and owner is not None:
+                    pool.mark_draining(owner)  # out of routing now, not at its next heartbeat
+                if not progress.started:
+                    # Nothing reached the client: run it once more elsewhere, as before.
+                    if retried or not exc.retryable or owner is None or not pool._others(owner):
+                        raise
+                    retried = True
+                    logger.warning(
+                        "Lambda %s stream on %s failed; retrying once", base_model, owner
+                    )
+                    avoid = owner
+                    continue
+                if owner is None and progress.failure is not None:
+                    raise progress.failure from exc  # no replica took the resume in time
+                if owner == "modal" or not progress.can_resume():
                     raise
-                logger.warning("Lambda %s stream on %s failed; retrying once", base_model, owner)
-                avoid = owner
+                progress.begin_resume(exc)
+                avoid, deadline = owner, time.monotonic() + RESUME_WAIT_SECONDS
+                logger.warning(
+                    "Lambda %s stream on %s %s after %d tokens; resuming (%d/%d)",
+                    base_model,
+                    owner,
+                    "migrated" if exc.migrated else "failed",
+                    len(progress.token_ids),
+                    progress.resumes,
+                    MAX_STREAM_RESUMES,
+                )
+            except (ValueError, TimeoutError, ModalResumeError) as exc:
+                # A resume the target cannot take (structured output, image prompt, older
+                # engine) or no replica in time: the client gets the original failure.
+                if progress.failure is None:
+                    raise
+                logger.warning("Lambda %s stream resume failed: %r", base_model, exc)
+                raise progress.failure from exc
+
+    async def _modal_resume_stream(self, base_model, body, progress):
+        import uuid
+
+        from flash.serving.src.stream_channel.client import CancellableStreamChannel
+
+        engine = self._modal_engine(base_model)
+        channel = CancellableStreamChannel(
+            spawn_method=engine.stream_generate_call,
+            payload_dict=body["payload"],
+            record_dict=body["record"],
+            expected_checkpoint=body["expected_checkpoint"],
+            generation_id=body["generation_id"],
+            dispatch_deadline_unix=time.time() + ROUTER_TIMEOUT_SECONDS,
+            invocation_nonce=uuid.uuid4().hex,
+            resume=progress.resume() if progress.token_ids else None,
+        )
+        try:
+            async with contextlib.aclosing(channel) as events:
+                async for event in events:
+                    yield event
+        except (ValueError, WorkerError):
+            raise
+        except Exception as exc:
+            raise ModalResumeError(repr(exc)) from exc
 
     async def register(self, base_model, record):
         payload = self._record_payload(record)
@@ -400,6 +525,8 @@ class VmEnginePool:
                             "affinity_picks": pool.affinity.picks[r.owner],
                             "affinity_spills": pool.affinity.spills[r.owner],
                             "reserved_slot": r.reserved_slot,
+                            "provider": r.provider,
+                            "site": r.site,
                         }
                         for r in pool.replicas.values()
                     ],
@@ -407,7 +534,23 @@ class VmEnginePool:
                 for model, pool in self.pools.items()
                 if pool.replicas or pool.target or pool.waiters
             },
+            "nebius_spot": self._spot_status(),
             "reserved_h100": (
                 None if self.reserved is None else self.reserved.status(self.pools[reserved.MODEL])
+            ),
+        }
+
+    def _spot_status(self):
+        if not self._chooser:
+            return None
+        storm, now = self.fleet.nebius.storm, time.time()
+        return {
+            "mode": self.nebius.mode,
+            "max_usd": str(self.nebius.max_usd),
+            "sites": [site.key for site in self.nebius.sites],
+            "blocked": sorted(
+                key
+                for key, until in {**storm.site_until, **storm.model_until}.items()
+                if until > now
             ),
         }

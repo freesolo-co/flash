@@ -16,7 +16,10 @@ Each runs `python -m flash.serving.vm.server`: the serving router (`build_servin
 - provider choice per request (Lambda when active and ready, else the Modal GPU engine);
 - in main, the DeepSeek pool floor controller (former Modal `scale_pool` cron);
 - in main, the reserved 9B Base H100s when `FLASH_VM_RESERVED_H100` is `acquire` or `serve`
-  ([docs/reserved-h100-serving.md](../../docs/reserved-h100-serving.md)).
+  ([docs/reserved-h100-serving.md](../../docs/reserved-h100-serving.md));
+- Nebius Spot GPU workers ahead of on-demand Lambda when `FLASH_VM_NEBIUS_SPOT=serve`
+  ([docs/nebius-spot-serving.md](../../docs/nebius-spot-serving.md): variables and the CLI
+  profiles mounted at `/etc/flash-serving/nebius`).
 
 Modal hosts only the on-demand GPU engines. Env files (mode 600, root) carry the router
 credentials, `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET`, `LAMBDA_API_KEY` and the switches

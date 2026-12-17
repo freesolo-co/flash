@@ -9,6 +9,9 @@ Modal hosts only the GPU engines. Environment (``deploy/vm-serving/README.md``):
 - ``FLASH_VM_LAMBDA_CONTROL`` (1: this host owns the Lambda fleet and shared capacity; 0: route
   every Qwen request to the Modal GPU engines only), with ``LAMBDA_API_KEY`` when 1;
 - ``FLASH_VM_DEEPSEEK_SCALER`` (1 in main once Modal's ``scale_pool`` is gone);
+- ``FLASH_VM_NEBIUS_SPOT`` (off|serve; Lambda control only), ``FLASH_VM_NEBIUS_SITES``,
+  ``FLASH_VM_NEBIUS_SPOT_MODELS``, ``FLASH_VM_NEBIUS_MAX_USD``: Nebius Spot workers ahead of
+  on-demand Lambda (``nebius_cloud``, docs/nebius-spot-serving.md);
 - ``FLASH_VM_RESERVED_H100`` (off|acquire|serve; main with Lambda control only): reserved
   9B Base H100s (``reserved.py``, docs/reserved-h100-serving.md);
 - ``MODAL_TOKEN_ID``/``MODAL_TOKEN_SECRET`` for the GPU engines, ``PORT`` (default 8100).
@@ -91,6 +94,9 @@ def create_app():
         environment=environment,
         lambda_control=lambda_control,
     )
+    from flash.serving.nebius_cloud.config import settings_from_env
+
+    nebius = settings_from_env(os.environ, lambda_control=lambda_control)
     settings = Settings()
     pool = VmEnginePool(
         environment=environment,
@@ -102,6 +108,7 @@ def create_app():
         lambda_control=lambda_control,
         deepseek_scaler=_flag("FLASH_VM_DEEPSEEK_SCALER") and environment == "main",
         reserved_mode=reserved_mode,
+        nebius=nebius,
     )
     app = build_serving_app(
         pool,
