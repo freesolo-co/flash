@@ -255,10 +255,18 @@ async def test_modal_load_selects_actual_profile_and_isolates_compiled_cache(mon
     await engine._load()
     assert engine.pinned_gpu == "L40S"
     assert engine.engine_overrides["serve_model_id"] == "Freesolo-Co/Qwen3.5-9B-FP8"
+    assert engine.engine_overrides["load_format"] == "fastsafetensors"
     assert os.environ["VLLM_CACHE_ROOT"] == "/cache/vllm/L40S"
     # Triton binaries and autotune results persist on the volume, split per card.
     assert os.environ["TRITON_CACHE_DIR"] == "/cache/triton/L40S"
     load.assert_awaited_once()
+    # a catalog load_format opts the model out of the Modal default.
+    monkeypatch.setattr(
+        "flash.serving.app.modal_engine.engine_profile", lambda *_: {"load_format": "auto"}
+    )
+    engine.pinned_gpu = policy.modal_gpus_for(engine.base_model)
+    await engine._load()
+    assert engine.engine_overrides["load_format"] == "auto"
 
 
 @pytest.mark.parametrize(
