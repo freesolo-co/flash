@@ -6,6 +6,7 @@ and checkpoints without holding cuda while torchrun owns the devices.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -24,6 +25,7 @@ from flash.adapters.lora_rank import alpha_from_adapter_config, rank_from_adapte
 from flash.engine.worker.runtime.kernel_warmup import KERNEL_CACHE_ENV_SUBDIRS
 from flash.engine.worker.runtime.phases import training_phase
 from flash.engine.worker.runtime.state import WorkerContext
+from flash.engine.worker.train.core.child import preemption as _preemption
 from flash.engine.worker.verl.checkpoints import restore_verl_resume
 from flash.engine.worker.verl.parallelism import ULYSSES_SEQUENCE_PARALLEL_SIZE
 
@@ -109,6 +111,29 @@ def _warmstart_adapter_path(
 
 
 _restore_verl_resume = partial(restore_verl_resume, job_label="SFT")
+
+
+@contextlib.contextmanager
+def _spot_preemption_guard(*, context: WorkerContext):
+    """Keep the parent alive through a Spot SIGTERM and report the stop as a preemption.
+
+    The parent must outlive the notice: the checkpoint watcher uploads the ranks' emergency save
+    from this process while the bootstrap's grace runs. A child that then exits non-zero (or a
+    watcher that fails) under a notice is a reclaimed VM, not a model failure, so it is raised as
+    retriable infrastructure and resumes from the newest durable checkpoint.
+    """
+    from flash.core.checkpoint_policy import is_spot_spec
+
+    notice = _preemption.notice_path() if is_spot_spec(context.config.spec) else None
+    with _preemption.sigterm_records_notice(notice, source="worker"):
+        try:
+            yield
+        except Exception as error:
+            if notice is None or not _preemption.received(notice):
+                raise
+            raise _worker_perf.RetriableInfraError(
+                f"spot preemption notice received during SFT training ({error})"
+            ) from error
 
 
 def _durable_required_save_steps(
@@ -231,6 +256,10 @@ def _build_verl_child_env(*, wandb_enabled: bool, context: WorkerContext) -> dic
 
     if is_spot_spec(context.config.spec):
         child["FLASH_SPOT_CHECKPOINT_SECONDS"] = str(SPOT_CHECKPOINT_SECONDS)
+        # set by the Spot bootstrap; its presence is what arms the ranks' emergency checkpoint.
+        notice = _preemption.notice_path()
+        if notice:
+            child[_preemption.NOTICE_ENV] = notice
     if wandb_enabled:
         child.update({key: value for key, value in os.environ.items() if key.startswith("WANDB_")})
     # retained runtime namespaces are filtered by applied-secret provenance. authenticated child-side
@@ -671,9 +700,10 @@ def run_sft_train(spec=None, *, context: WorkerContext) -> None:
             context=context,
         )
 
-    train_wall, device_peak_gpu_gb = _run_sft_child(
-        child, model.update_horizon, child_progress, on_line, context=context
-    )
+    with _spot_preemption_guard(context=context):
+        train_wall, device_peak_gpu_gb = _run_sft_child(
+            child, model.update_horizon, child_progress, on_line, context=context
+        )
     verified = _verify_sft_run(options, data, model, child_progress, child.resume_step)
     _publish_sft_result(
         options,
