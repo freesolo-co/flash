@@ -96,6 +96,7 @@ def _install_vllm_stub() -> None:
         scheduler_cls: str | None = None
         enable_prefix_caching: bool = False
         disable_log_stats: bool = False
+        load_format: str = "auto"
 
     class AsyncLLMEngine:
         @staticmethod
