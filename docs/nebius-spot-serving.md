@@ -1,9 +1,28 @@
-# Nebius spot GPU serving (design)
+# Nebius spot GPU serving
 
-> **Status (2026-12-16): design only, nothing implemented. Revision 2**, after review:
+> **Status (2026-12-17): implemented and tested live on Nebius (see "Live test" below); off by
+> default (`FLASH_VM_NEBIUS_SPOT=off`), not yet switched on anywhere.** Design revision 2, after review:
 > on-demand pools only (reserved 9B Base slots untouched), share the training Nebius projects,
 > $2.00/h cap, H100 and H200, and streams cut by a preemption are **resumed** on another
 > worker, not failed.
+
+## Live test (2026-12-17, `scripts/live_nebius_serving.py`, run in the Flash container)
+
+| Check | Result |
+|---|---|
+| Spot GPUs ≤ $2.00 right now | only **H100 in eu-north1 ($1.767)**. us-central1 has no Spot H100 (H200 $2.062), other H200s $2.10–2.50, so the US-first order finds nothing today |
+| Launch (fleet code, real CLI) | placed on `second/eu-north1`, skipped sites without an offer, created in 63–70 s, bid $2.00 |
+| Network | default Nebius security group accepts the router's TLS on :8443; nothing to configure |
+| Boot to serving | cold (no cache filesystem) **14.1–14.3 min**; restart of a stopped VM (weights on its disk) **3.1–4 min** |
+| Serving (Azure → eu-north1) | 32-token generate 0.62 s; stream TTFT 0.26 s, 203 tok/s |
+| Preemption seen | a real `Preempt Instance` 29 min after create (price unchanged, under the bid) |
+| Drain | SIGTERM reaches the worker 4–5 s after `stop`/`delete` (`/health` `draining`); a stream that finishes within the grace completes on the draining worker |
+| Resume (real router, 2 workers) | 3 runs: migrated after ~5,600 tokens, continued on the other worker, client saw **no error**, largest pause **0.9–1.0 s**, all 12,000 tokens, usage prompt 38 / completion 12,000, final text = streamed text, counted 1…2191 with **no break** across the seam |
+| Fleet lifecycle | launch → inspect `active` → serve → stop → `preempted` logged, inspect `terminated` → reap deleted the VM |
+| Bug found live | the price API returns currency `"usd"`; the fleet dropped every price (fixed, with a test) |
+
+Not exercised live: a worker vanishing with no SIGTERM at all (Nebius `stop` and `delete` both
+drain first); the router path for it (resume from the tokens received) is covered by unit tests.
 
 ## Why
 
