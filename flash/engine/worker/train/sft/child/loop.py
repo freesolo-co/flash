@@ -5,6 +5,7 @@ from tensordict import NonTensorData
 from verl.utils import tensordict_utils as tu
 
 from flash.engine.worker.runtime.phases import training_phase
+from flash.engine.worker.train.core.child import preemption
 from flash.engine.worker.train.core.child.tracking import OwnedTracking
 
 
@@ -79,6 +80,11 @@ def fit_sft(trainer):
                 if last:
                     succeeded = True
                     return
+                if preemption.requested(distributed=True):
+                    # Spot reclaim imminent: persist this step, then stop instead of starting a
+                    # step the VM cannot finish. The parent uploads the save and requeues.
+                    trainer.ckpt_handler.emergency_checkpoint(step=step)
+                    raise SystemExit(preemption.EMERGENCY_EXIT_CODE)
         if step < trainer.total_training_steps:
             raise RuntimeError("SFT dataset exhausted before the requested training horizon")
         succeeded = True
