@@ -696,3 +696,50 @@ def test_host_wires_the_chooser_only_when_spot_is_on(tmp_path):
         make(settings(US), lambda_control=False)
     with pytest.raises(NoCapacityError, match="off"):
         run(off.fleet_call("launch", OWNER, BASE, bootstrap, REV, providers=("nebius",)))
+
+
+def test_live_prices_read_the_public_price_list_as_nebius_returns_it(monkeypatch):
+    """The live API sends lowercase currency and string values across pages (seen 2026-12-17)."""
+    import httpx
+
+    from flash.serving.nebius_cloud import fleet as fleet_module
+
+    pages = {
+        "": {
+            "items": [
+                {
+                    "region": "eu-north1",
+                    "computeInstance": {"platform": "gpu-h100-sxm"},
+                    "price": {"value": "1.767", "currency": "usd", "unitTitle": "GPU hour"},
+                }
+            ],
+            "nextPageToken": "p2",
+        },
+        "p2": {
+            "items": [
+                {
+                    "region": "us-central1",
+                    "computeInstance": {"platform": "gpu-h200-sxm"},
+                    "price": {"value": "2.062", "currency": "USD", "unitTitle": "GPU hour"},
+                },
+                {
+                    "region": "eu-west1",
+                    "computeInstance": {"platform": "gpu-h200-sxm"},
+                    "price": {"value": "9", "currency": "eur", "unitTitle": "GPU hour"},
+                },
+            ]
+        },
+    }
+
+    def handler(request):
+        return httpx.Response(200, json=pages[request.url.params.get("pageToken", "")])
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw)
+    )
+    prices = fleet_module._live_prices()
+    assert prices == {
+        ("eu-north1", "gpu-h100-sxm"): fleet_module.Decimal("1.767"),
+        ("us-central1", "gpu-h200-sxm"): fleet_module.Decimal("2.062"),
+    }

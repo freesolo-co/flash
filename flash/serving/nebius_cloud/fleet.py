@@ -90,7 +90,7 @@ def _live_prices():
             data = response.json()
             for item in data["items"]:
                 price = item["price"]
-                if price.get("currency", "USD") != "USD":
+                if str(price.get("currency", "USD")).upper() != "USD":
                     continue
                 key = (item["region"], item["computeInstance"]["platform"])
                 prices[key] = Decimal(str(price["value"]))

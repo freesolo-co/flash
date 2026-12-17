@@ -323,7 +323,7 @@ async def resume(args, states):
             call,
             "compute",
             "instance",
-            "stop",
+            "delete" if args.kill else "stop",
             "--id",
             first["instance_id"],
             timeout_s=300,
@@ -377,12 +377,132 @@ async def resume(args, states):
         f"delta tokens={sum(len(e.get('token_ids') or []) for _, e in deltas)}"
     )
     print(f"final text == streamed text: {final.get('choices', [{}])[0].get('text') == text}")
+    numbers = [int(n) for n in re.findall(r"\d+", "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12," + text)]
+    breaks = [(a, b) for a, b in itertools.pairwise(numbers) if b != a + 1]
+    print(
+        f"counted 1..{numbers[-1] if numbers else None}: {len(numbers)} numbers, breaks in the sequence: {breaks[:5]}"
+    )
     seam = len(owners_text["before"])
     print(
         f"text around the stop request: ...{text[max(0, seam - 150) : seam]!r} || {text[seam : seam + 150]!r}..."
     )
     for replica in replicas.values():
         await replica.transport.aclose()
+
+
+async def fleet(args, state):
+    """The real NebiusFleet: place, launch, inspect, serve, preempt (stop), inspect, reap."""
+    import os
+
+    from flash.serving.nebius_cloud import config as spot_config
+    from flash.serving.nebius_cloud.bootstrap import worker_user_data
+    from flash.serving.nebius_cloud.fleet import NebiusFleet
+    from flash.serving.vm.ledger import SqliteLedger, open_database
+
+    accounts = json.loads(os.environ["FLASH_NEBIUS_ACCOUNTS"])
+    sites = {}
+    for account in ("second", "third"):
+        entry = accounts[account]
+        regions = {}
+        for region in ("us-central1", "eu-north1", "eu-west1"):
+            config = entry["regions"].get(region)
+            if config:
+                regions[region] = {
+                    key: config[key] for key in ("project_id", "subnet_id", "image_id")
+                } | {"preemptible_vm_limit": config["preemptible_vm_limit"], "public_ip_limit": 10}
+        sites[account] = {
+            "profile": entry["profile"],
+            "tenant_id": entry["tenant_id"],
+            "regions": regions,
+        }
+    settings = spot_config.Settings(mode="serve", sites=spot_config.parse_sites(json.dumps(sites)))
+    print("site order:", [site.key for site in settings.sites])
+    ledger = SqliteLedger(
+        open_database(f"/tmp/nst/fleet-{uuid.uuid4().hex[:6]}.db"), "nebius_leases"
+    )
+    spot = NebiusFleet(settings, ledger, "dev")
+    candidates = await spot._candidates(MODEL)
+    print(
+        "candidates:",
+        [
+            (c[0].key if hasattr(c[0], "key") else c[0], *c[1:]) if isinstance(c, tuple) else c
+            for c in candidates
+        ][:6],
+    )
+    owner, tls = uuid.uuid4().hex, identity()
+    state.update(owner=owner, tls=tls)
+    started = time.time()
+    result = await spot.launch(
+        owner,
+        MODEL,
+        lambda site: worker_user_data(MODEL, args.revision, {}, tls, site),
+        args.revision,
+    )
+    record = await ledger.get(owner)
+    print(
+        f"launch -> {result} in {time.time() - started:.0f}s; record site={record.get('site')} gpu={record.get('gpu')} bid={record.get('bid_usd')} id={record.get('instance_id')}"
+    )
+    state.update(
+        instance_id=record.get("instance_id"),
+        profile=next(s.profile for s in settings.sites if s.key == record.get("site")),
+    )
+    transport = None
+    while time.time() - started < args.timeout:
+        info = await spot.inspect(owner)
+        if info.get("ip") and transport is None:
+            transport = WorkerTransport(info["ip"], tls)
+            state["ip"] = info["ip"]
+        if transport is not None:
+            try:
+                health = await transport.call("/health")
+                if health.get("ok"):
+                    print(
+                        f"{time.time() - started:.0f}s worker ready ({info['status']}, {info['ip']})"
+                    )
+                    break
+            except Exception:
+                pass
+        await asyncio.sleep(20)
+    else:
+        raise SystemExit("fleet worker never became ready")
+    await spot.heartbeat(owner, health)
+    print("allocated", await spot.allocated_count(MODEL), "ready", await spot.ready_count(MODEL))
+    count = 0
+    async for event in transport.stream(request("The three primary colors are", 48)):
+        count += len(event.get("token_ids") or [])
+    print(f"served a stream of {count} tokens through the fleet's worker")
+    print("simulating preemption: stop")
+    await asyncio.to_thread(
+        call,
+        "compute",
+        "instance",
+        "stop",
+        "--id",
+        state["instance_id"],
+        timeout_s=300,
+        profile=state["profile"],
+    )
+    print("inspect after stop ->", (await spot.inspect(owner)).get("status"))
+    await spot.reap()
+    gone = time.time() + 300
+    while time.time() < gone:
+        try:
+            item = await asyncio.to_thread(
+                call,
+                "compute",
+                "instance",
+                "get",
+                "--id",
+                state["instance_id"],
+                profile=state["profile"],
+            )
+            print("after reap:", item.get("status", {}).get("state"))
+        except Exception as exc:
+            print("after reap: VM gone", type(exc).__name__)
+            break
+        await asyncio.sleep(15)
+        await spot.reap()
+    await transport.aclose()
 
 
 def delete(args, state):
@@ -401,10 +521,11 @@ def delete(args, state):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "step", choices=["launch", "wait", "probe", "preempt", "resume", "delete", "show"]
+        "step", choices=["launch", "wait", "probe", "preempt", "resume", "fleet", "delete", "show"]
     )
     parser.add_argument("--second", default="")
     parser.add_argument("--max-tokens", type=int, default=12000)
+    parser.add_argument("--kill", action="store_true", help="delete instead of stop: no drain")
     parser.add_argument("--state", required=True)
     parser.add_argument("--gpu", default="H100")
     parser.add_argument("--region", default="us-central1")
@@ -427,6 +548,8 @@ def main():
             asyncio.run(probe(args, state))
         elif args.step == "preempt":
             asyncio.run(preempt(args, state))
+        elif args.step == "fleet":
+            asyncio.run(fleet(args, state))
         elif args.step == "resume":
             asyncio.run(resume(args, (state, json.loads(Path(args.second).read_text()))))
         elif args.step == "delete":
