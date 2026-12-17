@@ -968,3 +968,23 @@ def test_a_slow_spot_reap_never_holds_up_scaling(tmp_path, monkeypatch):
         await asyncio.gather(*host._tasks, return_exceptions=True)
 
     run(go())
+
+
+def test_a_failing_spot_reap_still_reaps_lambda(tmp_path, monkeypatch):
+    fleets = chooser(tmp_path, FakeCli({}))
+
+    async def broken():
+        raise NebiusApiError(code="PermissionDenied")
+
+    monkeypatch.setattr(fleets.nebius, "reap", broken)
+    assert run(fleets.reap()) == {"expired_owners": 1}  # the fake Lambda fleet's reap ran
+
+
+def test_releasing_a_drained_worker_counts_the_preemption(tmp_path):
+    _, fleet, _ = _launched(tmp_path)
+    health = {"ok": True, "base_model": BASE, "deployment_sha": REV, "configured_gpu": "H100"}
+    run(fleet.heartbeat(OWNER, health))
+    run(fleet.heartbeat(OWNER, {**health, "ok": False, "draining": True}))  # SIGTERM notice
+    run(fleet.release(OWNER))  # drained, then let go while the VM still runs
+    assert run(fleet.ledger.get(OWNER))["preempted"]
+    assert fleet.storm.sites[US.key]

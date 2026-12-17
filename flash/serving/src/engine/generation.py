@@ -525,14 +525,22 @@ def _resume_state(
     return token_ids, text
 
 
-def _resume_prompt(
-    owner: Any, prompt_input: dict[str, Any], resume_ids: list[int]
+def _resume_request(
+    owner: Any, prompt_input: dict[str, Any], sampling: Any, resume_ids: list[int]
 ) -> dict[str, Any]:
     """The rendered prompt continued by the resumed tokens (a new dict and list: the rendered ids
-    may be a cached object)."""
-    if "prompt_token_ids" not in prompt_input:
+    may be a cached object), with ``max_tokens`` reduced by their count."""
+    eos = getattr(getattr(owner, "tokenizer", None), "eos_token_id", None)
+    ends = {*(sampling.stop_token_ids or ()), *([eos] if isinstance(eos, int) else [])}
+    reason = None
+    if ends.intersection(resume_ids):
+        reason = "the resumed tokens already end the generation"
+    elif "prompt_token_ids" not in prompt_input:
+        reason = "resume is not supported for image prompts"
+    if reason:
         owner._close_prompt_images(prompt_input)
-        raise ResumeUnsupportedError("resume is not supported for image prompts")
+        raise ResumeUnsupportedError(reason)
+    sampling.max_tokens -= len(resume_ids)
     return {**prompt_input, "prompt_token_ids": [*prompt_input["prompt_token_ids"], *resume_ids]}
 
 
@@ -636,8 +644,7 @@ async def stream_generate(
     start = time.monotonic()
     prompt_input = await owner._prepare_prompt_input(payload, thinking)
     if resume_ids:
-        prompt_input = _resume_prompt(owner, prompt_input, resume_ids)
-        sampling.max_tokens = payload.max_tokens - len(resume_ids)
+        prompt_input = _resume_request(owner, prompt_input, sampling, resume_ids)
     if payload._cache_namespace is not None:
         prompt_input["cache_salt"] = payload._cache_namespace
     # the new interval starts at engine submission, excluding prompt and image preparation.

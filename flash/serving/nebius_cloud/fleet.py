@@ -500,6 +500,8 @@ class NebiusFleet:
         record["gpu"] = health.get("configured_gpu") if ready else None
         if ready:
             record["ever_ready"] = True
+        if health and health.get("draining"):
+            record["draining"] = True  # a preemption notice (SIGTERM), counted at release
         await self.ledger.put(owner, record)
 
     async def _delete(self, site, instance_id):
@@ -519,6 +521,10 @@ class NebiusFleet:
         await self.ledger.put(owner, record)
         # By ownership, so a create whose response was lost is found and deleted too.
         item = await self._find(owner, record)
+        stopping = item is not None and _state(item) in {"STOPPING", "STOPPED"}
+        if (record.get("draining") or stopping) and self._note_preemption(owner, record):
+            # Let go after a preemption notice (drained first): the storm guard still counts it.
+            await self.ledger.put(owner, record)
         site = self.sites.get(record["site"])
         if item is not None and site is not None and _state(item) != "DELETING":
             await self._delete(site, item["metadata"]["id"])

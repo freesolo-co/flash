@@ -538,3 +538,11 @@ def test_migrating_worker_hands_back_buffered_generations():
         response = client.post("/generate", json=BODY, headers=headers)
     assert response.status_code == 503
     assert response.json() == {"kind": "migrate"}
+
+
+def test_resume_is_refused_after_an_end_of_sequence_token(modal_app_module):
+    eng = _resumed_engine(modal_app_module, [_batch([1], "x", "stop", prompt=[1])])
+    eng.tokenizer.eos_token_id = 7
+    with pytest.raises(ValueError, match="already end"):
+        _stream(eng, {"model_id": "r1", "prompt": "hi"}, resume={"token_ids": [5, 7], "text": ""})
+    assert eng.engine.prompts == []

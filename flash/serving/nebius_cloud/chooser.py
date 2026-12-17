@@ -8,9 +8,12 @@ launches, releases or the capacity controller.
 """
 
 import asyncio
+import logging
 
 from flash.serving.app.inference_provider import capacity_for
 from flash.serving.lambda_cloud.config import NoCapacityError
+
+logger = logging.getLogger(__name__)
 
 PROVIDERS = ("nebius", "lambda")
 
@@ -140,10 +143,14 @@ class FleetChooser:
             await fleet.release(owner)
 
     async def reap(self):
+        """Every provider each time: one provider's failure never blocks the other's cleanup."""
         count = 0
         for provider, fleet in self.fleets.items():
-            async with self.locks[provider]:
-                count += (await fleet.reap()).get("expired_owners", 0)
+            try:
+                async with self.locks[provider]:
+                    count += (await fleet.reap()).get("expired_owners", 0)
+            except Exception:
+                logger.exception("%s reap failed", provider)
         return {"expired_owners": count}
 
     async def allocated_count(self, model, *, exclude_revision=None):
