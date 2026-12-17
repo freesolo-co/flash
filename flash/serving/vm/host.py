@@ -27,7 +27,6 @@ from flash.serving.lambda_cloud.transport import WorkerError
 from flash.serving.src.engine.model_config import gpu_for
 
 from . import reserved
-from .affinity import affinity_key
 from .lambda_pool import LambdaPool, PrimaryPool, Replica
 from .ledger import SqliteLedger, open_database
 
@@ -284,7 +283,7 @@ class VmEnginePool:
                 body["payload"], body["record"], expected_checkpoint, body["generation_id"]
             )
         pool, deadline, avoid = self.pools[base_model], self._deadline(), None
-        key = affinity_key(record)
+        key = reserved.affinity_key(record)
         for attempt in range(2):
             owner = None
             try:
@@ -309,7 +308,7 @@ class VmEnginePool:
             stream = self._lambda_stream(
                 base_model,
                 self._body(payload, record, expected_checkpoint),
-                affinity_key(record),
+                reserved.affinity_key(record),
             )
         try:
             async for event in stream:
@@ -364,7 +363,7 @@ class VmEnginePool:
             body = {"record": payload, "deployment_generation": generation}
             pool = self.pools[base_model]
             if pool.exclusive:
-                key = affinity_key(record)
+                key = reserved.affinity_key(record)
                 await pool.register_reserved(lambda t: t.call("/register", body), key)
                 return
             await pool.each_routable(lambda t: t.call("/register", body))

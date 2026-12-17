@@ -28,7 +28,7 @@ from flash.serving.lambda_cloud.config import HEARTBEAT_SECONDS, NoCapacityError
 from flash.serving.lambda_cloud.pool_capacity import sequence_capacity
 from flash.serving.lambda_cloud.transport import WorkerError, WorkerTransport
 
-from . import affinity
+from . import reserved
 
 logger = logging.getLogger(__name__)
 
@@ -76,8 +76,7 @@ class LambdaPool:
         self._changed = asyncio.Condition()
         self.capacity = sequence_capacity(model)
         self.router = None  # reserved.Router once reserved replicas are synced in
-        # On-demand workers: adapter affinity keyed by owner id (vm/affinity.py).
-        self.affinity = affinity.Router()
+        self.affinity = reserved.Router(node=lambda replica: replica.owner)  # on-demand workers
 
     # ---- reserved H100 slots (vm/reserved.py) -------------------------------------------------
     def _reserved(self):
@@ -90,8 +89,6 @@ class LambdaPool:
 
     async def sync_reserved(self, serving, transport_factory):
         """Make the pool's reserved replicas match ``serving`` (qualified records by slot)."""
-        from . import reserved
-
         if self.router is None:
             self.router = reserved.Router()
         for slot, record in serving.items():
@@ -158,21 +155,17 @@ class LambdaPool:
     def _pick(self, avoid=None, key=None):
         if reserved := self._reserved():
             return self.router.pick(reserved, self.capacity, avoid, key)
-        routable = [r for r in self.replicas.values() if r.routable() and r.owner != avoid]
-        # Prefer this release's workers (adapter affinity among them); older releases only drain,
-        # taking requests only while every current worker is full.
+        # Adapter affinity among this release's workers; older releases only take overflow.
+        routable = [r for r in self.replicas.values() if r.routable()]
         newest = [r for r in routable if r.revision == self.host.revision]
-        replica = self.affinity.choose(newest, self.capacity, key)
-        if replica is None:
-            replica = self.affinity.choose(routable, self.capacity, key)
-        return replica
+        replica = self.affinity.pick(newest, self.capacity, avoid, key)
+        return replica or self.affinity.pick(routable, self.capacity, avoid, key)
 
     @contextlib.asynccontextmanager
     async def acquire(self, deadline, avoid=None, key=None):
         """A routable replica with a free sequence slot, waiting (as a queued Modal input did).
 
-        ``key``: the checkpoint's affinity key (``vm/affinity.py``): it places the request on the
-        worker, reserved or on-demand, most likely to hold that adapter; None for base requests.
+        ``key``: the checkpoint's affinity key (``reserved.affinity_key``); None for base requests.
         """
         replica = self._pick(avoid, key)
         if replica is None:
@@ -361,7 +354,8 @@ class LambdaPool:
 
     async def _release(self, replica):
         self.replicas.pop(replica.owner, None)
-        self.affinity.forget(replica.owner)
+        self.affinity.picks.pop(replica.owner, None)
+        self.affinity.spills.pop(replica.owner, None)
         await replica.aclose()
         # Always: a launch cancelled mid-call may still have created the VM. Release is by owner
         # and a no-op without a lease; the durable lease and the reaper cover a failed release.

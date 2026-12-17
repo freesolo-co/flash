@@ -23,21 +23,21 @@ worker's canary lane. Two failed probes quarantine a slot (routing avoids it, fa
 the slots if all are quarantined); after ``RESTART_AFTER_UNHEALTHY_SECONDS`` it is rebooted
 through the Lambda API, at most one per cycle, only if another slot passed, with a cooldown.
 
-Routing (``vm/affinity.py``, shared with the on-demand pool): a checkpoint goes to the first slot
-of its rendezvous order whose in-flight count is under
-``max(LOAD_FLOOR, ceil((1 + LOAD_EPSILON) * (in_flight + 1) / slots))`` (consistent hashing with
-bounded loads), so each engine keeps a small set of adapters loaded; base-model requests go
+Routing: a checkpoint goes to the first slot of its rendezvous order whose in-flight count is
+under ``max(LOAD_FLOOR, ceil((1 + LOAD_EPSILON) * (in_flight + 1) / slots))`` (consistent hashing
+with bounded loads), so each engine keeps a small set of adapters loaded; base-model requests go
 to the least-loaded slot. Registration preloads a checkpoint on its ``HOME_SLOTS`` first slots.
 """
 
 import asyncio
+import hashlib
+import itertools
 import logging
+import math
 import time
 import uuid
+from collections import Counter
 from dataclasses import asdict, dataclass
-
-from . import affinity
-from .affinity import affinity_order
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +69,8 @@ RESTART_AFTER_UNHEALTHY_SECONDS = 10 * 60
 RESTART_COOLDOWN_SECONDS = 30 * 60  # booting the VM and reloading the model takes minutes
 REGISTER_TIMEOUT_SECONDS = 10 * 60
 HOME_SLOTS = 3
+LOAD_EPSILON = 0.1
+LOAD_FLOOR = 4
 # engine_stats: vLLM KV-cache use, prefix-cache hits and preemptions (logged only).
 LOAD_FIELDS = ("running", "waiting", "in_flight", "capacity", "engine_unfinished", "engine_stats")
 OK, BUSY, FAILED = "ok", "busy", "failed"
@@ -215,18 +217,69 @@ async def probe_status(transport, observed=None):
         return FAILED, f"{type(exc).__name__}: {exc}"[:200]
 
 
-# ---- routing (shared with the on-demand pool: vm/affinity.py) ---------------------------------
-class Router(affinity.Router):
-    """Slot choice among the pool's routable reserved replicas."""
+# ---- routing (pure) --------------------------------------------------------------------------
+def affinity_key(record):
+    """A checkpoint adapter's key; None for base-model serving (no adapter)."""
+    if record is None or getattr(record, "serve_base_model", False):
+        return None
+    org_id, model_id = getattr(record, "org_id", None), getattr(record, "model_id", None)
+    return f"{org_id}/{model_id}" if org_id and model_id else None
 
-    def __init__(self):
-        super().__init__(node=lambda replica: replica.reserved_slot)
+
+def affinity_order(key, slots):
+    """``slots`` in rendezvous-hash order for ``key``: stable, and removing a slot only moves
+    the keys that ranked it first."""
+    return sorted(
+        slots, key=lambda slot: hashlib.sha256(f"{key}\0{slot}".encode()).digest(), reverse=True
+    )
+
+
+def load_bound(load, usable, *, epsilon=LOAD_EPSILON, floor=LOAD_FLOOR):
+    total = sum(load[s] for s in usable) + 1  # counting the request being placed
+    return max(floor, math.ceil((1 + epsilon) * total / len(usable)), 1)
+
+
+def bounded_slot(order, load):
+    """The first slot of ``order`` under the load bound (one always is)."""
+    if not order:
+        raise ValueError("bounded_slot needs at least one slot")
+    bound = load_bound(load, order)
+    return next((s for s in order if load[s] < bound), order[0])
+
+
+def least_loaded(slots, load, turn=0):
+    slots = list(slots)
+    offset = turn % len(slots)
+    return min(slots[offset:] + slots[:offset], key=lambda s: load[s])
+
+
+class Router:
+    """Replica choice among routable replicas (load = in-flight, global here: the serving host
+    is a single process). ``node`` names a replica stably: its reserved slot, or for on-demand
+    workers its owner id."""
+
+    def __init__(self, node=lambda replica: replica.reserved_slot):
+        self.node = node
+        self._turn = itertools.count()
+        self.picks, self.spills = Counter(), Counter()
 
     def pick(self, replicas, capacity, avoid=None, key=None):
         """The replica for one request, or None when every candidate is full (wait)."""
         candidates = [r for r in replicas if r.owner != avoid]
         healthy = [r for r in candidates if not r.quarantined] or candidates  # fail open
-        return self.choose(healthy, capacity, key)
+        load = Counter({self.node(r): r.in_flight for r in healthy})
+        by_slot = {self.node(r): r for r in healthy if r.in_flight < capacity}
+        if not by_slot:
+            return None
+        if key is None:
+            slot, spilled = least_loaded(sorted(by_slot), load, next(self._turn)), False
+        else:
+            order = [s for s in affinity_order(key, sorted(load)) if s in by_slot]
+            slot = bounded_slot(order, load)
+            spilled = slot != affinity_order(key, sorted(load))[0]
+        self.picks[slot] += 1
+        self.spills[slot] += spilled
+        return by_slot[slot]
 
     @staticmethod
     def home(replicas, key):

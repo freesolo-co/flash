@@ -64,11 +64,8 @@ recreate: `sudo flash-serving-deploy main <deployed 40-hex sha> manual-<n>`.
   slots load it on first use. Unregister clears every slot.
 - A request whose worker fails before any output runs once more on another slot.
 - The serving host is one process, so load is exact across all traffic.
-- The same router (`flash/serving/vm/affinity.py`) places checkpoints on the on-demand Lambda
-  pool when no slot is reserved, keyed by worker owner id among current-release workers (older
-  releases take requests only while every current worker is full). Modal fallback engines keep
-  Modal's own input routing: a Modal function call cannot be addressed to one container.
-  `scripts/simulate_adapter_affinity.py` compares adapter cache hits against least-loaded routing.
+- The on-demand Lambda pool uses the same router, keyed by worker owner id, among current-release
+  workers. Modal fallback keeps Modal's own routing (a call cannot target one container).
 
 ## Switching on (operator)
 1. Merge to `dev`, promote `dev` to `main`; the main deploy runs "Deploy serving Modal app"
