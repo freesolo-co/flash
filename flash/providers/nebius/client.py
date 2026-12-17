@@ -14,11 +14,15 @@ class NebiusApiError(RuntimeError):
     The CLI's error text is never stored: request bodies carry runtime credentials.
     """
 
-    def __init__(self, message: str = "Nebius operation failed", *, code: str = "") -> None:
+    def __init__(
+        self, message: str = "Nebius operation failed", *, code: str = "", exhausted: str = ""
+    ) -> None:
         super().__init__(message)
         self.code = code
         # the queue and requeue lines read ``reason``; only the status name is safe to show.
         self.reason = code
+        # for ResourceExhausted, which limit ran out: EXHAUSTED_QUOTA or EXHAUSTED_STOCK.
+        self.exhausted = exhausted
 
 
 # A create Nebius refused for quota or capacity provisions nothing, so it is safe to wait and retry.
@@ -35,22 +39,33 @@ _STATUS_CODES = (
     "Unimplemented",
 )
 _CAPACITY_PHRASES = ("quota", "not enough resources", "insufficient capacity", "out of capacity")
+# Nebius answers ResourceExhausted both when an account or project quota is full and when the
+# region simply has no GPUs of the type in stock. Only a refusal that names a quota is a quota
+# refusal: calling a stock-out "quota full" (2026-12-16: eu-south1 refused with 0 of 16 preemptible
+# slots in use) sends operators chasing quota that is not the limit.
+EXHAUSTED_QUOTA = "quota"
+EXHAUSTED_STOCK = "stock"
+
+
+def _status(stderr: bytes) -> tuple[str, str]:
+    """Return ``(gRPC status name, exhaustion kind)`` from CLI error output; "" when unknown.
+
+    Only these fixed labels leave this function; the text itself is discarded.
+    """
+    text = stderr.decode("utf-8", "replace")
+    lowered = text.lower()
+    compact = lowered.replace("_", "")
+    code = next((code for code in _STATUS_CODES if code.lower() in compact), "")
+    if not code and any(phrase in lowered for phrase in _CAPACITY_PHRASES):
+        code = "ResourceExhausted"
+    if code != "ResourceExhausted":
+        return code, ""
+    return code, EXHAUSTED_QUOTA if "quota" in lowered else EXHAUSTED_STOCK
 
 
 def _status_code(stderr: bytes) -> str:
-    """Return a definitive gRPC status name from CLI error output, or "" when unknown.
-
-    Only the status name leaves this function; the text itself is discarded.
-    """
-    text = stderr.decode("utf-8", "replace")
-    compact = text.replace("_", "").lower()
-    for code in _STATUS_CODES:
-        if code.lower() in compact:
-            return code
-    lowered = text.lower()
-    if any(phrase in lowered for phrase in _CAPACITY_PHRASES):
-        return "ResourceExhausted"
-    return ""
+    """Return a definitive gRPC status name from CLI error output, or "" when unknown."""
+    return _status(stderr)[0]
 
 
 def call(*args, body=None, deadline_at=None, timeout_s=60, profile=""):
@@ -83,9 +98,8 @@ def call(*args, body=None, deadline_at=None, timeout_s=60, profile=""):
             return json.loads(result.stdout) if result.stdout.strip() else {}
     except subprocess.CalledProcessError as error:
         # The CLI exited after Nebius answered: keep only a definitive status name, if any.
-        raise NebiusApiError(
-            "Nebius operation failed", code=_status_code(error.stderr or b"")
-        ) from None
+        code, exhausted = _status(error.stderr or b"")
+        raise NebiusApiError("Nebius operation failed", code=code, exhausted=exhausted) from None
     except (OSError, subprocess.SubprocessError, ValueError):
         raise NebiusApiError("Nebius operation failed or timed out") from None
 

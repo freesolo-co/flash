@@ -4,7 +4,8 @@ Nebius does not queue Spot creates, so Flash keeps a small board of its own queu
 when each joined (its position is its order among runs waiting for an overlapping GPU class), when
 recent queued runs actually got a VM created (the only honest basis for an ETA), and when Nebius
 last refused a create for quota (a recent quota refusal is the evidence that the queue is
-quota-bound even when the slot count looked free).
+quota-bound even when the slot count looked free) or because the region had no GPUs of the type in
+stock (a stock-out, which is not a quota problem and is never reported as one).
 
 State lives under ``RUNS_DIR`` in its own directory (never a top-level ``*.json``, which the run
 scanners would read as a run record), guarded by an exclusive lock for read-modify-write. Every
@@ -36,18 +37,22 @@ ALLOCATION_WINDOW_S = 3 * 3600.0
 MIN_ALLOCATIONS_FOR_ETA = 2
 # A quota refusal keeps describing the queue for as long as the refused shape is skipped.
 QUOTA_REFUSAL_WINDOW_S = 3600.0
+# Spot stock comes and goes within minutes, so a stock-out describes the queue for a shorter time.
+STOCKOUT_WINDOW_S = 1800.0
 
 REASON_QUOTA = "gpu_quota_full"
 REASON_PRICE = "no_gpu_below_price_cap"
 REASON_LOOKUP = "capacity_lookup_failed"
 REASON_ACCOUNT = "provider_account_problem"
 REASON_CYCLING = "spot_capacity_cycling"
+REASON_STOCK = "spot_out_of_stock"
 REASON_TEXT = {
     REASON_ACCOUNT: "provider account billing problem",
     REASON_QUOTA: "GPU quota full",
     REASON_PRICE: "waiting for a lower Spot price",
     REASON_LOOKUP: "Spot market temporarily unreadable",
     REASON_CYCLING: "no Spot capacity yet; retrying every GPU and region",
+    REASON_STOCK: "Spot GPUs out of stock",
 }
 
 
@@ -58,7 +63,7 @@ def _path() -> Path:
 
 
 def _empty() -> dict:
-    return {"waiting": {}, "allocations": [], "quota_refusals": {}}
+    return {"waiting": {}, "allocations": [], "quota_refusals": {}, "stockouts": {}}
 
 
 def _load(path: Path) -> dict:
@@ -91,11 +96,14 @@ def _load(path: Path) -> dict:
             and _number(item[0])
             and isinstance(item[1], str)
         ]
-    refusals = raw.get("quota_refusals")
-    if isinstance(refusals, dict):
-        board["quota_refusals"] = {
-            gpu: float(ts) for gpu, ts in refusals.items() if isinstance(gpu, str) and _number(ts)
-        }
+    for key in ("quota_refusals", "stockouts"):
+        refusals = raw.get(key)
+        if isinstance(refusals, dict):
+            board[key] = {
+                gpu: float(ts)
+                for gpu, ts in refusals.items()
+                if isinstance(gpu, str) and _number(ts)
+            }
     return board
 
 
@@ -140,6 +148,9 @@ def _prune(board: dict, now: float) -> None:
     board["quota_refusals"] = {
         gpu: ts for gpu, ts in board["quota_refusals"].items() if now - ts <= QUOTA_REFUSAL_WINDOW_S
     }
+    board["stockouts"] = {
+        gpu: ts for gpu, ts in board["stockouts"].items() if now - ts <= STOCKOUT_WINDOW_S
+    }
 
 
 @dataclass(frozen=True)
@@ -153,6 +164,7 @@ class QueueView:
     recent_allocations: int
     allocation_span_s: float
     quota_refused_at: float | None
+    stockout_at: float | None = None
 
     def eta_seconds(self) -> float | None:
         """Position over the recent allocation rate, or None when there is too little to go on."""
@@ -224,6 +236,11 @@ def _view(board: dict, run_id: str, gpus: tuple[str, ...], now: float) -> QueueV
         for gpu, ts in board["quota_refusals"].items()
         if gpu in gpus and now - ts <= QUOTA_REFUSAL_WINDOW_S
     ]
+    stockouts = [
+        ts
+        for gpu, ts in board["stockouts"].items()
+        if gpu in gpus and now - ts <= STOCKOUT_WINDOW_S
+    ]
     return QueueView(
         at=now,
         entered_at=entry["entered_at"],
@@ -232,6 +249,7 @@ def _view(board: dict, run_id: str, gpus: tuple[str, ...], now: float) -> QueueV
         recent_allocations=len(recent),
         allocation_span_s=(now - recent[0]) if recent else 0.0,
         quota_refused_at=max(refusals) if refusals else None,
+        stockout_at=max(stockouts) if stockouts else None,
     )
 
 
@@ -279,6 +297,14 @@ def record_quota_refusal(gpu: str) -> None:
         return
     with contextlib.suppress(Exception), _locked_board() as board:
         board["quota_refusals"][gpu] = time.time()
+
+
+def record_stockout(gpu: str) -> None:
+    """Nebius refused a create on ``gpu`` because the region had none in stock (quota had room)."""
+    if not isinstance(gpu, str) or not gpu:
+        return
+    with contextlib.suppress(Exception), _locked_board() as board:
+        board["stockouts"][gpu] = time.time()
 
 
 def is_quota_refusal(text: object) -> bool:

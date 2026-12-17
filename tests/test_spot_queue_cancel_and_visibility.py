@@ -424,7 +424,9 @@ def test_quota_refusal_is_recorded_and_logged_as_a_requeue(monkeypatch):
     from flash.runner.supervise import execution
 
     fake = FakeNebius()
-    fake.create_error = client.NebiusApiError(code="ResourceExhausted")
+    fake.create_error = client.NebiusApiError(
+        code="ResourceExhausted", exhausted=client.EXHAUSTED_QUOTA
+    )
     monkeypatch.setattr(client, "call", fake)
     monkeypatch.setattr(api, "call", fake)
     with pytest.raises(CapacityUnavailableError) as error:
@@ -441,6 +443,37 @@ def test_quota_refusal_is_recorded_and_logged_as_a_requeue(monkeypatch):
         "nothing was provisioned or billed"
     )
     assert "failed" not in line.splitlines()[0]
+
+
+def test_stockout_is_queued_and_logged_as_out_of_stock_not_quota(monkeypatch):
+    """2026-12-16: Nebius stock-outs read "GPU quota full" while every account had quota to spare."""
+    from flash.providers.core.base import CapacityUnavailableError
+    from flash.runner.supervise import execution
+
+    fake = FakeNebius()
+    fake.create_error = client.NebiusApiError(
+        code="ResourceExhausted", exhausted=client.EXHAUSTED_STOCK
+    )
+    monkeypatch.setattr(client, "call", fake)
+    monkeypatch.setattr(api, "call", fake)
+    with pytest.raises(CapacityUnavailableError) as error:
+        launch(monkeypatch)
+    assert "quota" not in error.value.cause.lower()
+    board = queue_board._load(queue_board._path())
+    assert board["quota_refusals"] == {}
+    assert board["stockouts"].keys() == {"H200"}
+
+    detail = f"provider refused the create for capacity (CapacityUnavailableError after {error.value.cause})"
+    line = execution._spot_requeue_line(RUN_ID, 3, detail)
+    assert line.startswith("Spot attempt 3: provider refused (capacity);")
+    assert "quota" not in line.lower()
+
+    queue_board.join(RUN_ID, ("H200",))
+    reason, text = queue._queue_reason(False, False, queue_board.view(RUN_ID))
+    assert reason == queue_board.REASON_STOCK == "spot_out_of_stock"
+    assert "in stock" in text
+    assert "not a quota limit" in text
+    assert queue_board.status_extra(None, reason) == "Spot: Spot GPUs out of stock"
 
 
 def test_account_refusal_is_a_distinct_visible_requeue_not_capacity(monkeypatch):
