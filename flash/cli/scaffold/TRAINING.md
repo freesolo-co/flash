@@ -937,16 +937,16 @@ within the group, so only the judge's relative order matters.
 class MyEnv(EnvironmentSingleTurn):  # or EnvironmentMultiTurn: whole episodes are judged
     relative_judge = {
         "rubric": "Correct and complete beats partial; partial beats wrong.",
-        "model": "moonshotai/Kimi-K3.1-Pro",  # optional; any River chat model, this is the default
+        "model": "moonshotai/Kimi-K3.1-Pro",  # optional; the default
         "score_weight": 0.0,  # reward = score_weight * score_response + judge_weight * judge
         "judge_weight": 1.0,
     }
 ```
 
-`relative_judge = True` uses RULER's default rubric; a string is a rubric. The judge calls
-River's OpenAI-compatible API, so add `secrets = ["RIVER_API_KEY"]` under `[environment]`; a
-missing key fails the run at launch. Rate limits (429) are retried with jittered backoff, and at
-most 4 groups are judged at once.
+`relative_judge = True` uses RULER's default rubric; a string is a rubric. Flash runs the judge
+for you on River (default `moonshotai/Kimi-K3.1-Pro`): there is no API key to supply, and your
+environment code never sees Flash's key. At most 4 groups of a run are judged at once, and rate
+limits are retried with backoff.
 
 - `score_response` still runs for every rollout, so its metrics keep logging. Set
   `score_weight` to mix in a deterministic reward and let the judge break ties.

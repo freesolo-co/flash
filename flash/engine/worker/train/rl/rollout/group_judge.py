@@ -12,7 +12,6 @@ import hashlib
 import json
 import math
 import os
-import random
 import re
 import threading
 import time
@@ -34,15 +33,15 @@ DEFAULT_RUBRIC = (
 # equal for the whole group, so it adds zero advantage after GRPO's group centring.
 NEUTRAL_SCORE = 0.5
 MAX_GROUP_SIZE = 16
-# River (OpenAI-compatible); the key is shared with other workloads, so stay modest and back off.
-RIVER_BASE_URL = "https://api.river.ai/v1"
+# judged on River through the Flash plane's proxy (flash.server.domain.ops.judge): the platform
+# key never reaches this worker, which also runs customer code. One key serves every run, so
+# concurrency stays modest and rate limits back off.
 DEFAULT_MODEL = "moonshotai/Kimi-K3.1-Pro"
 _MAX_ATTEMPTS = 3
 _MAX_CONCURRENCY = 4
-_HTTP_RETRIES = 6  # per attempt, on 429 / 5xx / transport errors
+_HTTP_RETRIES = 6  # per attempt, on 429 / 5xx / transport errors from the proxy
 _BACKOFF_CAP_S = 60.0
-_TIMEOUT_S = 180.0
-_MAX_TOKENS = 8192
+_TIMEOUT_S = 900.0  # the proxy itself backs off on River's 429s
 # a safety valve against a lost rollout: its siblings are judged without it after this long.
 _GROUP_WAIT_S = 1800.0
 _GROUPS_KEPT = 4096
@@ -187,49 +186,30 @@ def parse_judge_scores(text: str, count: int) -> list[float]:
 
 
 @functools.cache
-def _river_client():
+def _proxy_client():
     import httpx
 
     return httpx.Client(timeout=_TIMEOUT_S)
 
 
-def river_complete(
-    messages: list[dict[str, str]], config: RelativeJudgeConfig, *, client=None, sleep=time.sleep
+def proxy_complete(
+    messages: list[dict[str, str]], config: RelativeJudgeConfig, *, client=None, sleep=None
 ) -> str:
-    """One chat completion from River, retrying 429s, 5xx and transport errors with jitter."""
-    import httpx
+    """One judge completion through the Flash plane's proxy, with jittered backoff."""
+    from flash._internal.http_backoff import post_with_backoff
 
-    client = client or _river_client()
-    body = {
-        "model": config.model,
-        "messages": messages,
-        "max_tokens": _MAX_TOKENS,
-        "response_format": {"type": "json_object"},
-    }
-    headers = {"Authorization": f"Bearer {os.environ['RIVER_API_KEY'].strip()}"}
-    for retry in range(_HTTP_RETRIES + 1):
-        try:
-            response = client.post(f"{RIVER_BASE_URL}/chat/completions", json=body, headers=headers)
-        except httpx.TransportError as exc:
-            if retry == _HTTP_RETRIES:
-                raise
-            reason, wait = type(exc).__name__, None
-        else:
-            if response.status_code != 429 and response.status_code < 500:
-                response.raise_for_status()
-                return response.json()["choices"][0]["message"]["content"] or ""
-            if retry == _HTTP_RETRIES:
-                response.raise_for_status()
-            reason, wait = f"HTTP {response.status_code}", response.headers.get("retry-after")
-        try:
-            delay = min(_BACKOFF_CAP_S, float(wait)) if wait else None
-        except ValueError:
-            delay = None
-        # full jitter, so judges sharing the key don't retry in lockstep.
-        delay = delay or random.uniform(0, min(_BACKOFF_CAP_S, 2.0 * 2**retry))
-        print(f"[relative-judge] River {reason}; retry in {delay:.1f}s", flush=True)
-        sleep(delay)
-    raise AssertionError("unreachable")
+    response = post_with_backoff(
+        client or _proxy_client(),
+        os.environ["FLASH_JUDGE_URL"],
+        json={"model": config.model, "messages": messages},
+        headers={"Authorization": f"Bearer {os.environ['FLASH_JUDGE_TOKEN']}"},
+        retries=_HTTP_RETRIES,
+        cap_s=_BACKOFF_CAP_S,
+        label="relative-judge",
+        **({"sleep": sleep} if sleep else {}),
+    )
+    response.raise_for_status()
+    return str(response.json()["content"])
 
 
 class _Group:
@@ -250,7 +230,7 @@ class GroupJudge:
         group_size: int,
         cache_dir: str | None = None,
         tools=None,
-        complete: Callable[[list[dict[str, str]], RelativeJudgeConfig], str] = river_complete,
+        complete: Callable[[list[dict[str, str]], RelativeJudgeConfig], str] = proxy_complete,
         wait_s: float = _GROUP_WAIT_S,
     ) -> None:
         self.config = config
@@ -295,7 +275,7 @@ class GroupJudge:
                 try:
                     scores = parse_judge_scores(self._complete(messages, self.config), count)
                     break
-                except Exception as exc:  # River error after its retries, or bad JSON
+                except Exception as exc:  # proxy/River error after retries, or bad JSON
                     error = f"{type(exc).__name__}: {exc}"
         latency = time.monotonic() - started
         self._count("latency_s", latency)
@@ -409,10 +389,9 @@ def resolve_run_judge(env, multi_turn: bool, options: dict) -> RelativeJudgeConf
         )
     if group_size > 8:
         print(f"[relative-judge][warn] group_size {group_size}: RULER recommends 4-8", flush=True)
-    if not os.environ.get("RIVER_API_KEY", "").strip():
+    if not all(os.environ.get(k, "").strip() for k in ("FLASH_JUDGE_URL", "FLASH_JUDGE_TOKEN")):
         raise RuntimeError(
-            'relative_judge needs RIVER_API_KEY: add secrets = ["RIVER_API_KEY"] under '
-            "[environment] and export it when submitting"
+            "relative_judge is not available: this Flash plane does not offer the judge proxy"
         )
     print(
         f"[relative-judge] enabled: model={config.model} judge_weight="

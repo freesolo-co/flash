@@ -18,9 +18,9 @@ from flash.engine.worker.train.rl.rollout.group_judge import (
     bridge_threads,
     build_judge_messages,
     parse_judge_scores,
+    proxy_complete,
     relative_judge_config,
     resolve_run_judge,
-    river_complete,
     single_turn_judged_scorer,
 )
 from flash.engine.worker.train.rl.rollout.identity import RolloutIdentityLedger
@@ -188,16 +188,15 @@ def test_gate_judges_a_partial_group_after_the_wait_and_late_members_are_neutral
     assert "arrived late" in out
 
 
-def test_river_client_backs_off_on_rate_limits_with_jitter(monkeypatch):
+def test_worker_judges_through_the_plane_proxy_with_backoff(monkeypatch):
     import httpx
 
-    monkeypatch.setenv("RIVER_API_KEY", "secret")
-    answer = {"choices": [{"message": {"content": _answer([1.0, 0.0])}}]}
+    monkeypatch.setenv("FLASH_JUDGE_URL", "https://flash.example/v1/runs/r1/judge")
+    monkeypatch.setenv("FLASH_JUDGE_TOKEN", "run-token")
     replies = [
-        httpx.Response(429, json={"error": "account_rate"}, headers={"retry-after": "3"}),
-        httpx.Response(429, json={"error": "rank_occupancy"}),
+        httpx.Response(429, headers={"retry-after": "3"}),
         httpx.Response(503),
-        httpx.Response(200, json=answer),
+        httpx.Response(200, json={"content": _answer([1.0, 0.0])}),
     ]
     seen = []
 
@@ -205,27 +204,27 @@ def test_river_client_backs_off_on_rate_limits_with_jitter(monkeypatch):
         seen.append(request)
         return replies.pop(0)
 
-    client = httpx.Client(transport=httpx.MockTransport(handle))
     sleeps: list[float] = []
-    config = RelativeJudgeConfig()
-    text = river_complete(
-        [{"role": "user", "content": "x"}], config, client=client, sleep=sleeps.append
-    )
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+    messages = [{"role": "user", "content": "x"}]
+    text = proxy_complete(messages, RelativeJudgeConfig(), client=client, sleep=sleeps.append)
     assert parse_judge_scores(text, 2) == [1.0, 0.0]
-    assert len(sleeps) == 3
+    assert len(sleeps) == 2
     assert sleeps[0] == 3.0
-    assert all(0 <= s <= 60 for s in sleeps)
-    assert str(seen[0].url) == "https://api.river.ai/v1/chat/completions"
-    assert seen[0].headers["authorization"] == "Bearer secret"
+    assert str(seen[0].url) == "https://flash.example/v1/runs/r1/judge"
+    assert seen[0].headers["authorization"] == "Bearer run-token"
     assert json.loads(seen[0].content)["model"] == "moonshotai/Kimi-K3.1-Pro"
 
-    always = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(429)))
-    with pytest.raises(httpx.HTTPStatusError):
-        river_complete([], config, client=always, sleep=lambda _: None)
-    bad_request = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(400)))
-    with pytest.raises(httpx.HTTPStatusError):
-        river_complete([], config, client=bad_request, sleep=sleeps.append)
-    assert len(sleeps) == 3  # a 4xx other than 429 is not retried
+    # a refused run (finished, wrong token) is not retried and ends neutral, never a crash.
+    refused = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(409)))
+    judge = GroupJudge(
+        RelativeJudgeConfig(),
+        group_size=2,
+        complete=lambda m, c: proxy_complete(m, c, client=refused),
+    )
+    scores, metrics = judge.score_group([_traj("4"), _traj("5")])
+    assert scores == [NEUTRAL_SCORE, NEUTRAL_SCORE]
+    assert metrics["relative_judge.failed"] == 1.0
 
 
 def test_declarations_and_launch_validation(monkeypatch, capsys):
@@ -243,10 +242,11 @@ def test_declarations_and_launch_validation(monkeypatch, capsys):
     env = SimpleNamespace(relative_judge="rubric")
     options = {"per_turn_credit": False, "group_size": 8}
     assert resolve_run_judge(SimpleNamespace(), False, options) is None
-    monkeypatch.delenv("RIVER_API_KEY", raising=False)
-    with pytest.raises(RuntimeError, match="RIVER_API_KEY"):
+    monkeypatch.delenv("FLASH_JUDGE_URL", raising=False)
+    with pytest.raises(RuntimeError, match="judge proxy"):
         resolve_run_judge(env, False, options)
-    monkeypatch.setenv("RIVER_API_KEY", "k")
+    monkeypatch.setenv("FLASH_JUDGE_URL", "https://flash.example/v1/runs/r/judge")
+    monkeypatch.setenv("FLASH_JUDGE_TOKEN", "t")
     with pytest.raises(ValueError, match="per_turn"):
         resolve_run_judge(env, True, {**options, "per_turn_credit": True})
     with pytest.raises(ValueError, match="group_size"):
