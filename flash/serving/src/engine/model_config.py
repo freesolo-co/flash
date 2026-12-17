@@ -149,14 +149,17 @@ SERVING_MODELS: list[dict[str, Any]] = [
             "processor_revision": "68c46c4b3498877f3ef123c856ecfde50c39f404",
             "quantization": None,
             "gpu_memory_utilization": 0.90,
-            # Same rank-128 / 16 hot LoRA caps as the 9B instruct, so any adapter trainable on one
-            # 9B serves on the other.
+            # GPU LoRA buffers are pre-allocated at max_loras x max_lora_rank, whatever the adapter's
+            # real rank. Training defaults to rank 32 and RL needs little rank, so rank 64 covers
+            # every live 9B Base adapter (2026-12-16 prod: 14182 rank-32, 535 rank-64, 26 rank-16;
+            # the only ready rank-128 adapter last served 2026-11-03) and halves the LoRA buffers.
+            # Training rank is capped at this value (flash.schema).
             "max_loras": 16,
             # Host-RAM LRU behind the 16 GPU slots. Reserved workers hold 9-31 registered adapters
             # each (2026-11-28), so a 16-entry pool reloaded evicted adapters from disk; 64 (as on
             # the reserved fleet 2026-11-19..23) keeps them all in RAM.
             "max_cpu_loras": 64,
-            "max_lora_rank": 128,
+            "max_lora_rank": 64,
             "max_model_len": 262144,
             # Keep Modal admission aligned with this per-container scheduler capacity.
             "max_num_seqs": 64,
