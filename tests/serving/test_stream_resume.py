@@ -110,6 +110,21 @@ def test_resume_emits_text_the_failed_worker_held_back(modal_app_module):
     assert events[-1]["choices"][0]["text"] == "abcde"
 
 
+def test_resume_with_tools_emits_the_parsers_held_back_text():
+    from flash.serve.runtime.tool_calls import ToolCallStreamParser
+    from flash.serving.src.engine.generation import ReasoningTokenCounter, _seed_resume
+
+    owner = SimpleNamespace(tokenizer=_DecodingTok())
+    payload = SimpleNamespace(stop="END")
+    parsers = {0: ToolCallStreamParser(())}
+    choice = {0: {"text": "", "token_ids": [], "finish_reason": None}}
+    ids = [ord(c) for c in "hello"]
+    held = _seed_resume(
+        owner, payload, ids, "hel", choice, [], ReasoningTokenCounter(None), parsers
+    )
+    assert held == "lo"  # generated, not yet released by the stop buffer, not a tool call
+
+
 @pytest.mark.parametrize(
     ("payload", "resume", "match"),
     [

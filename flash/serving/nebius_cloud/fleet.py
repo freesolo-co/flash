@@ -41,8 +41,9 @@ OPERATION_TIMEOUT_SECONDS = 300
 # Storm guard (docs/nebius-spot-serving.md §6).
 SITE_STORM = (2, 30 * 60, 2 * 3600)  # preemptions, within seconds, skip seconds
 MODEL_STORM = (3, 60 * 60, 2 * 3600)
-STARTING_STATES = {"CREATING", "STARTING", "UPDATING", ""}
-STOPPED_STATES = {"STOPPED", "STOPPING"}
+# In transit: a fresh VM reads STOPPED while Nebius still reconciles it (``_state``), and a
+# stopping VM settles in STOPPED, the only state that means stopped or preempted.
+STARTING_STATES = {"CREATING", "STARTING", "UPDATING", "STOPPING", ""}
 
 
 class NebiusCli:
@@ -111,7 +112,10 @@ def _labels(item):
 
 
 def _state(item):
-    return str((item.get("status") or {}).get("state", "")).upper()
+    """As ``providers.nebius.api._state``: a STOPPED VM still reconciling is in transit."""
+    status = item.get("status") or {}
+    state = str(status.get("state", "")).upper()
+    return "STOPPING" if state == "STOPPED" and status.get("reconciling") else state
 
 
 def _public_ip(item):
@@ -475,7 +479,7 @@ class NebiusFleet:
             return {**instance, "status": "active", "ip": _public_ip(item)}
         if state in STARTING_STATES:
             return {**instance, "status": "booting"}
-        if state in STOPPED_STATES and self._note_preemption(owner, record):
+        if state == "STOPPED" and self._note_preemption(owner, record):
             await self.ledger.put(owner, record)
         return {**instance, "status": "terminated"}
 
@@ -540,7 +544,7 @@ class NebiusFleet:
             if rows is None:
                 continue  # listing failed: decide next time
             owned = [row for row in rows if self.owns(row, owner)]
-            if any(_state(row) in STOPPED_STATES for row in owned) and not record.get("released"):
+            if any(_state(row) == "STOPPED" for row in owned) and not record.get("released"):
                 self._note_preemption(owner, record)  # its next heartbeat sees the release
                 record["released"] = True
             elif now - record["heartbeat"] > LEASE_SECONDS:

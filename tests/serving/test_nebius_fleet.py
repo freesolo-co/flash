@@ -376,6 +376,15 @@ def test_inspect_maps_nebius_states(tmp_path):
     assert run(fleet.inspect(OWNER))["status"] == "terminated"
 
 
+def test_a_fresh_vm_nebius_reports_stopped_while_reconciling_is_not_preempted(tmp_path):
+    cli, fleet, vm = _launched(tmp_path)
+    vm["status"] = {"state": "STOPPED", "reconciling": True}  # just created
+    assert run(fleet.inspect(OWNER))["status"] == "booting"
+    run(fleet.reap())
+    assert cli.deleted == []
+    assert not run(fleet.ledger.get(OWNER)).get("released")
+
+
 def test_heartbeat_marks_ready_only_for_the_right_worker(tmp_path):
     _, fleet, _ = _launched(tmp_path)
     health = {"ok": True, "base_model": BASE, "deployment_sha": REV, "configured_gpu": "H100"}

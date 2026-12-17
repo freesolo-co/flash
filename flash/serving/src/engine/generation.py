@@ -561,12 +561,11 @@ def _seed_resume(
     choice_state[0]["token_ids"].extend(resume_ids)
     choice_state[0]["text"] = resume_text
     reasoning_counter.consume(0, resume_ids)
-    if 0 in tool_parsers:
-        tool_parsers[0].feed(generated)
+    # What the client would have seen by now: the tool parser releases only non-call text.
+    visible = tool_parsers[0].feed(generated) if 0 in tool_parsers else generated
+    if not visible.startswith(resume_text):
         return ""
-    if not generated.startswith(resume_text):
-        return ""
-    return generated[len(resume_text) :].rstrip("\ufffd")
+    return visible[len(resume_text) :].rstrip("\ufffd")
 
 
 def _stop_may_span(text: str, stop: str | list[str] | None) -> bool:

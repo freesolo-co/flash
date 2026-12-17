@@ -192,9 +192,15 @@ async def main_async(args):
     )
     workers = []
     try:
-        workers = await asyncio.gather(
-            *(launch_ready(spot, args.revision, args.timeout) for _ in range(2))
+        # Settle both launches before anything else: cleanup must see every VM that was created.
+        launched = await asyncio.gather(
+            *(launch_ready(spot, args.revision, args.timeout) for _ in range(2)),
+            return_exceptions=True,
         )
+        workers = [w for w in launched if not isinstance(w, BaseException)]
+        for failure in launched:
+            if isinstance(failure, BaseException):
+                raise failure
         await probe(workers[0][2])
         resumed = await preempt_mid_stream(spot, workers, args)
         preempted = workers[0][0]
