@@ -232,8 +232,7 @@ def run():
     seconds=int(BUNDLE['deadline_at']-time.time())
     if seconds<=0:
         raise RuntimeError('deadline reached')
-    # Nebius SIGTERMs a preemptible VM 60 s before stopping it; Docker's default 10 s stop timeout
-    # would SIGKILL the worker before its emergency checkpoint, so let the VM's own clock decide.
+    # Docker's 10 s default stop timeout would kill the Spot emergency checkpoint; the VM gives 60 s.
     command=['timeout','--signal=TERM','--kill-after=30',str(seconds),
         'docker','run','--rm','--stop-timeout','60','--gpus','all','--ipc=host',
         '--env-file',str(root/'payload.env'),

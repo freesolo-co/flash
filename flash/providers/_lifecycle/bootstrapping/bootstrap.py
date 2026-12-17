@@ -71,8 +71,7 @@ _PREEMPTION = _bootstrap_preemption.PreemptionGrace()
 
 
 def _interrupt_worker(signum, _frame) -> None:
-    # A Spot attempt raises once: later signals (Docker and systemd can both deliver one) must not
-    # cut short the grace the first one opened for the worker's emergency checkpoint.
+    # Spot raises once: a second signal (Docker and systemd both send one) must not cut the grace.
     if _PREEMPTION.on_signal() or not _PREEMPTION.armed:
         raise WorkerInterrupted(f"worker interrupted by signal {signum}")
 
@@ -762,9 +761,7 @@ def run_mode(payload: dict, env: dict, mode: str, deadline_ts: float) -> int:
                         "console uploader exceeded its shutdown allowance; terminated", flush=True
                     )
         except BaseException as exc:
-            if isinstance(exc, WorkerInterrupted) and _bootstrap_preemption.wait_for_worker(
-                proc, _PREEMPTION.worker_deadline()
-            ):
+            if isinstance(exc, WorkerInterrupted) and _PREEMPTION.wait_for_worker(proc):
                 print("bootstrap: worker stopped within the Spot preemption grace", flush=True)
             if stop_pump is not None:
                 stop_pump()

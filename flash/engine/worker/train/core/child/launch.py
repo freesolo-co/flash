@@ -119,8 +119,6 @@ def run_sft(config, options):
             distributed.barrier()
         if distributed.get_rank() == 0:
             publish_ready(options)
-        # torchrun forwards its own SIGTERM to the ranks and SIGKILLs them after its close timeout;
-        # a rank that records the notice instead of dying reaches the next step boundary and saves.
         with preemption.sigterm_records_notice(preemption.notice_path(), source="trainer_rank"):
             trainer.fit()
     finally:
