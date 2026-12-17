@@ -98,6 +98,7 @@ def _install_vllm_stub() -> None:
         disable_log_stats: bool = False
         enable_sleep_mode: bool = False
         worker_extension_cls: str = ""
+        load_format: str = "auto"
 
     class AsyncLLMEngine:
         @staticmethod

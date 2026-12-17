@@ -257,19 +257,11 @@ class _VerlCheckpointWatcher:
         )
         return None
 
-    def _resume_only(self, step: int) -> bool:
-        """Persist only resume state: an unrequested step, or any optional step after a Spot notice.
-
-        Under a preemption notice the emergency checkpoint must reach storage inside the provider's
-        grace, so the adapter export (a merge subprocess) is skipped for steps nobody required; the
-        resumed attempt publishes adapters as usual.
-        """
-        if not self._should_publish(step):
-            return True
-        return step not in self.required_steps and _preemption.received()
-
     def _publish(self, step: int, checkpoint_dir: str) -> None:
-        if self._resume_only(step):
+        # Under a Spot notice, optional steps skip the slow adapter export to beat the grace.
+        if not self._should_publish(step) or (
+            step not in self.required_steps and _preemption.received()
+        ):
             from flash.core.checkpoint_policy import is_spot_spec
 
             self.lifecycle.mark_discovered(step)

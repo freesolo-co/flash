@@ -60,7 +60,12 @@ class HostedModalEngine(_LoraEngineImpl):
         # EngineCore is spawned after this point, so it inherits the per-card path.
         _per_gpu_cache("TRITON_CACHE_DIR", "/vol/hosting-cache/triton", self.pinned_gpu)
         gpu = "A10" if self.pinned_gpu == "A10G" else self.pinned_gpu
-        self.engine_overrides = engine_profile(self.base_model, gpu)
+        # fastsafetensors loaded weights fastest from the Volume (PR #2106); a catalog
+        # "load_format" (e.g. "auto") opts a model out.
+        self.engine_overrides = {
+            "load_format": "fastsafetensors",
+            **engine_profile(self.base_model, gpu),
+        }
         if snapshot:
             os.environ.update(SNAPSHOT_ENGINE_ENVIRONMENT)
             # vLLM binds its IPC sockets in this directory but never creates it.

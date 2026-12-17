@@ -130,9 +130,23 @@ class _LoraEngineImpl(TextPromptTokenizer):
         # vLLM's own loggers stay off (DISABLE_LOG_STATS); this one only keeps the latest
         # scheduler stats for /health (KV-cache use, queue, prefix cache, preemptions).
         self.engine_stats = EngineStats()
-        self.engine = AsyncLLMEngine.from_engine_args(
-            AsyncEngineArgs(**kwargs), stat_loggers=[self.engine_stats.factory]
-        )
+        try:
+            self.engine = AsyncLLMEngine.from_engine_args(
+                AsyncEngineArgs(**kwargs), stat_loggers=[self.engine_stats.factory]
+            )
+        except Exception as exc:
+            # a fast weight loader must never keep the engine down: retry once with vLLM's
+            # default. The failed EngineCore has exited by now, so its GPU memory is released.
+            if kwargs.get("load_format", "auto") == "auto":
+                raise
+            print(
+                f"serving: load_format={kwargs.pop('load_format')!r} failed ({exc!r}); "
+                "retrying with vLLM's default loader",
+                flush=True,
+            )
+            self.engine = AsyncLLMEngine.from_engine_args(
+                AsyncEngineArgs(**kwargs), stat_loggers=[self.engine_stats.factory]
+            )
         from flash.serving.src.engine.warmup import warmup, warmup_images
 
         await warmup(self.engine, self.tokenizer, int(kwargs.get("max_num_seqs", 8)))
