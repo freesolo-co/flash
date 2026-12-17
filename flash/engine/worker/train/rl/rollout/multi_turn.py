@@ -27,6 +27,7 @@ from flash.engine.worker.train.core.child.glue import (
 )
 from flash.engine.worker.train.entry.backend_common import BoundedThreadingHTTPServer
 from flash.engine.worker.train.entry.score_batcher import ScoreBatcher
+from flash.engine.worker.train.rl.rollout.group_judge import bridge_threads, group_key
 from flash.engine.worker.train.rl.rollout.scoring import RolloutScoreRequest, score_rollouts
 from flash.engine.worker.train.rl.rollout.service_outage import (
     ENV_SERVICE_OUTAGE_MARKER,
@@ -213,6 +214,7 @@ class MultiTurnBridge:
         on_episode_scored: Callable[[object, object, float], None] | None = None,
         parent_work: ParentWorkGauge | None = None,
         identity_ledger=None,
+        group_judge=None,
         score_batch_size: int = _MULTI_TURN_SCORE_BATCH_SIZE,
         score_flush_wait_s: float = _MULTI_TURN_SCORE_FLUSH_WAIT_S,
         session_lease_s: float = _MULTI_TURN_SESSION_LEASE_S,
@@ -248,6 +250,7 @@ class MultiTurnBridge:
         # it stays byte-identical to the child's; None keeps the tool-free transcript contract.
         self._tools = tools
         self._max_turns = int(max_turns)
+        self._group_judge = group_judge
         self._per_turn_credit = bool(per_turn_credit)
         self._on_episode_scored = on_episode_scored
         self._parent_work = parent_work or ParentWorkGauge()
@@ -675,6 +678,13 @@ class MultiTurnBridge:
         if not math.isfinite(episode):
             print("[rl-verl] multi-turn episode unscorable; scoring 0.0", flush=True)
             episode = 0.0
+        if self._group_judge is not None:  # blocks until the episode's group is judged
+            episode, _ = self._group_judge.submit(
+                group_key(expected_identity),
+                expected_identity.rollout_ordinal,
+                [*prompt, *transcript],
+                episode,
+            )
         if self._on_episode_scored is not None:
             # outside the lock: the callback is the caller's buffer, which has its own lock, and
             # nesting them in this order would invert the single-turn path's acquisition order.
@@ -730,6 +740,7 @@ def multi_turn_child_env(inp: dict, *, reward_url: str, thinking: bool) -> dict[
         "FLASH_VERL_THINKING": "1" if thinking else "0",
         # the tool environment's declarations, already in serving wire form; empty for none.
         "FLASH_VERL_TOOLS": json.dumps(inp["tools"]) if inp.get("tools") else "",
+        "FLASH_VERL_REWARD_THREADS": str(bridge_threads(inp) or 0),
     }
 
 
@@ -741,11 +752,14 @@ def start_reward_server(
     rollout_batch: int = 0,
     score_batch=None,
     identity_ledger=None,
+    judged_score=None,
+    worker_threads: int | None = None,
 ):
     """start the localhost reward server and return ``(server, base_url)``.
 
     call ``server.shutdown()`` when done. multi-turn adds four episode routes beside ``/score``;
-    ``rollout_batch`` sizes the accept queue for the simultaneous episode burst.
+    ``rollout_batch`` sizes the accept queue for the simultaneous episode burst. ``judged_score``
+    (relative judge) blocks until the group is judged, so ``worker_threads`` must cover a step.
     """
     # the scalar compatibility path serializes top-level env calls. training supplies score_batch,
     # which keeps that same one-call-at-a-time boundary while coalescing concurrent verl requests into
@@ -784,10 +798,14 @@ def start_reward_server(
             solution_str = ScoredResponseText(
                 solution_str, raw=solution_str, thinking=None, rollout_context=rollout_context
             )
+        identity = None
         if identity_ledger is not None:
-            identity_ledger.record(payload.get("identity"), index)
+            identity = identity_ledger.record(payload.get("identity"), index)
         if score_batcher is not None:
-            return {"score": float(score_batcher.submit((index, solution_str)))}
+            scored = score_batcher.submit((index, solution_str))
+            if judged_score is not None:
+                return {"score": float(judged_score(index, solution_str, identity, scored))}
+            return {"score": float(scored)}
         with score_lock:
             return {"score": float(score_by_index(index, solution_str))}
 
@@ -863,7 +881,8 @@ def start_reward_server(
                 finally:
                     self.server_close()
 
-    server = _RewardBridgeHTTPServer(("127.0.0.1", 0), _Handler)
+    pool = {"worker_threads": worker_threads} if worker_threads else {}
+    server = _RewardBridgeHTTPServer(("127.0.0.1", 0), _Handler, **pool)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_address[1]
     return server, f"http://127.0.0.1:{port}"

@@ -57,6 +57,7 @@ from flash.engine.worker.train.rl.launch.verl_config import (
     _processor_expanded_prompt,
     _verl_epochs_for_horizon,
 )
+from flash.engine.worker.train.rl.rollout.group_judge import resolve_run_judge
 
 
 def _validate_grpo_environment(env):
@@ -524,6 +525,7 @@ def _assemble_grpo_inputs(
         "loss_agg_mode": options["loss_agg_mode"],
         "loss_horizon": options["loss_horizon"],
         "rollout_mode": options["rollout_mode"],
+        "relative_judge": options.get("relative_judge"),
         "temperature": options["temperature"],
         "top_p": float(RECIPE.rl.sampling_top_p),
         "think_penalty": options["think_penalty"],
@@ -576,6 +578,7 @@ def _resolve_grpo_inputs(*, context: WorkerContext):
     mask_truncated_completions = _worker_config.grpo_mask_truncated_completions(_t)
     options["mask_truncated_completions"] = mask_truncated_completions
     options["zero_signal_abort_steps"] = resolve_zero_signal_abort_steps(_t)
+    options["relative_judge"] = resolve_run_judge(env, multi_turn, options)
     warmstart_adapter = ""
     if _t and getattr(_t, "init_from_adapter", ""):
         from flash.engine.worker.model.adapter import _download_adapter
@@ -675,6 +678,7 @@ def _resolve_grpo_inputs(*, context: WorkerContext):
         prompt_count=len(prompts),
         prompts_per_step=int(schedule["prompts_per_step"]),
         max_completion_tokens=int(lengths["max_completion"]),
+        relative_judge=options["relative_judge"] is not None,
     )
     pinned = {
         # verl always checkpoints (enable_gradient_checkpointing=True) and always asks for

@@ -835,9 +835,9 @@ def sum_preemptions(current: int, value: int | None) -> int:
     return current + int(value)
 
 
-async def run_executor_call(loop, callback):
+async def run_executor_call(loop, callback, executor=None):
     """finish a bridge request before propagating task cancellation."""
-    task = asyncio.ensure_future(loop.run_in_executor(None, callback))
+    task = asyncio.ensure_future(loop.run_in_executor(executor, callback))
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:

@@ -19,6 +19,7 @@ from uuid import uuid4
 import flash.engine.worker.io.artifacts as _worker_hf
 import flash.engine.worker.io.heartbeat as _worker_heartbeat
 import flash.engine.worker.io.wandb_log as _worker_wandb_log
+import flash.engine.worker.model.decoding as _worker_decoding
 import flash.engine.worker.train.rl.launch.checkpoints as rl_checkpoints
 import flash.engine.worker.train.rl.launch.config as _worker_config
 import flash.engine.worker.train.rl.launch.inputs as rl_inputs
@@ -64,6 +65,11 @@ from flash.engine.worker.train.entry.sft_train import (
 from flash.engine.worker.train.rl.launch.signal_guard import (
     RewardFaultTally,
     ZeroLearningSignalGuard,
+)
+from flash.engine.worker.train.rl.rollout.group_judge import (
+    bridge_threads,
+    build_group_judge,
+    single_turn_judged_scorer,
 )
 from flash.engine.worker.train.rl.rollout.identity import (
     PartialRolloutIdentityLedger,
@@ -432,6 +438,7 @@ def _start_reward_runtime(
     )
 
     faults = RewardFaultTally()
+    group_judge = build_group_judge(inp, files.get("workdir"))
 
     def _score_batch(requests: list[tuple[int, str]]) -> list[float]:
         # grade the whole batch before touching the observability lock. the env's scorer may block on
@@ -448,6 +455,8 @@ def _start_reward_runtime(
                 context=context,
                 on_fault=faults.record_fault,
             )
+        if group_judge is not None:
+            return list(scored)  # judged_score records them once the reward is final
         results = []
         for (index, solution_str), (score, breakdowns) in zip(requests, scored, strict=True):
             observability.record(message_prompts[int(index)], solution_str, score, breakdowns)
@@ -487,8 +496,23 @@ def _start_reward_runtime(
             on_episode_scored=observability.record,
             parent_work=observability.parent_work,
             identity_ledger=identity_ledger,
+            group_judge=group_judge,
         )
         if inp["multi_turn"]
+        else None
+    )
+    judged_score = (
+        single_turn_judged_scorer(
+            group_judge,
+            message_prompts=message_prompts,
+            graded_text=lambda solution_str: _worker_decoding.graded_text(
+                solution_str,
+                prompt_opened_thinking=inp["prompt_opened_thinking"],
+                context=context,
+            ),
+            record=observability.record,
+        )
+        if group_judge is not None and not inp["multi_turn"]
         else None
     )
     server, reward_url = start_reward_server(
@@ -498,6 +522,8 @@ def _start_reward_runtime(
         rollout_batch=int(inp["prompts_per_step"]) * int(inp["group_size"]),
         score_batch=None if inp["multi_turn"] else _score_batch,
         identity_ledger=identity_ledger,
+        judged_score=judged_score,
+        worker_threads=bridge_threads(inp),
     )
     return _RewardRuntime(
         observability=observability,
@@ -605,6 +631,8 @@ def _build_rl_child_env(inp, files, loggers, reward_url, *, context: WorkerConte
     # still cross through _CHILD_ENV_PREFIXES.
     env_for_verl = _build_verl_child_env(wandb_enabled="wandb" in loggers, context=context)
     env_for_verl["FLASH_VERL_REWARD_URL"] = reward_url
+    if bridge_threads(inp):
+        env_for_verl["FLASH_VERL_REWARD_THREADS"] = str(bridge_threads(inp))
     env_for_verl["VERL_FILE_LOGGER_PATH"] = os.path.join(files["runtime_dir"], "step_metrics.jsonl")
     # where each rank records the gpu it opened. ray fans this env to every actor, which is what
     # makes the file a rendezvous point: the actor constructor compares ranks before a process

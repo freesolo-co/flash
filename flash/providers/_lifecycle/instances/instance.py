@@ -151,6 +151,11 @@ def build_payload(
     attempt_id = _attempt_int(attempt)
     if attempt_id is None:
         raise ValueError("instance attempt identity is invalid")
+    if spec.algorithm == "grpo":
+        from flash.server.domain.ops.judge import worker_env
+
+        # a run-scoped token for the plane's judge proxy; the River key itself stays on the plane.
+        env.update(worker_env(spec.run_id))
     if spec.algorithm == "custom":
         from flash.custom.billing import PRIOR_SESSION_SECONDS_ENV
         from flash.custom.managed import session_token
