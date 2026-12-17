@@ -687,6 +687,7 @@ def spec_from_dict(
             kl_penalty_coef=_train_float(train_raw, "kl_penalty_coef", minimum=0.0),
             policy_loss=train_raw.get("policy_loss"),
             loss_agg_mode=train_raw.get("loss_agg_mode"),
+            loss_horizon=train_raw.get("loss_horizon"),
             zero_signal_abort_steps=_train_int(train_raw, "zero_signal_abort_steps", minimum=0),
             thinking_length_penalty_coef=_train_float(
                 train_raw, "thinking_length_penalty_coef", minimum=0.0, maximum=1.0
@@ -760,6 +761,9 @@ _INAPPLICABLE_TRAIN_KNOBS: dict[str, dict[str, str]] = {
             "only applies to grpo; SFT trains with cross-entropy on dataset completions"
         ),
         "loss_agg_mode": (
+            "only applies to grpo; SFT's cross-entropy aggregation is fixed by the trainer"
+        ),
+        "loss_horizon": (
             "only applies to grpo; SFT's cross-entropy aggregation is fixed by the trainer"
         ),
         "zero_signal_abort_steps": (
