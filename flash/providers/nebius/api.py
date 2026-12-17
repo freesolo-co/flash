@@ -10,7 +10,13 @@ from datetime import datetime
 from decimal import Decimal
 
 from flash.providers.core.base import CapacityUnavailableError, UnreconciledCreateError
-from flash.providers.nebius.client import CAPACITY_CODES, NebiusApiError, call, items
+from flash.providers.nebius.client import (
+    CAPACITY_CODES,
+    EXHAUSTED_QUOTA,
+    NebiusApiError,
+    call,
+    items,
+)
 from flash.providers.nebius.config import accounts, regions
 from flash.providers.nebius.pricing import SPOT_GPUS
 
@@ -375,8 +381,13 @@ def _cancel_earlier_attempts(run_id, attempt, *, deadline_at):
             terminate(item["metadata"]["id"])
 
 
+def _is_quota(error) -> bool:
+    """A ResourceExhausted that named a quota; anything else is the region out of GPU stock."""
+    return getattr(error, "exhausted", "") == EXHAUSTED_QUOTA
+
+
 def _raise_definitive_refusal(error, cause, gpu, run_id, region):
-    """Requeue a create Nebius definitively refused, naming account blocks and quota refusals.
+    """Requeue a create Nebius definitively refused, naming account blocks, quota and stock-outs.
 
     Reconciliation found no VM under this attempt's name, so nothing was created: requeue (a new
     attempt name) instead of failing.
@@ -396,9 +407,12 @@ def _raise_definitive_refusal(error, cause, gpu, run_id, region):
         from flash.providers.nebius.queue import set_account_error
 
         set_account_error(run_id, cause)
-    elif code in CAPACITY_CODES:
+    elif code in CAPACITY_CODES and _is_quota(error):
         # The preemptible-VM or GPU quota was full when the create landed; the queue reports it.
         queue_board.record_quota_refusal(gpu)
+    elif code in CAPACITY_CODES:
+        # The region had no Spot GPUs of this type: stock, not quota; the queue reports that.
+        queue_board.record_stockout(gpu)
     if account or code in CAPACITY_CODES:
         # This account will refuse the pair again: rule it out now, so the next attempt takes the
         # same class in the next account (then the next class) instead of retrying it.
@@ -670,9 +684,12 @@ def create(
             if existing:
                 return existing
             code = getattr(error, "code", "")
-        if code in CAPACITY_CODES:
+        if code in CAPACITY_CODES and _is_quota(error):
             # "quota" lets the queue and requeue lines say the quota was full, not "capacity".
             cause = f"nebius {code}: preemptible VM or GPU quota full"
+        elif code in CAPACITY_CODES:
+            # never "quota": the requeue line reads "capacity" and nobody chases a quota increase.
+            cause = f"nebius {code}: no {gpu} Spot GPUs in stock in {offer.region}"
         elif code:
             cause = f"nebius {code}"
         elif isinstance(error, NebiusApiError):
