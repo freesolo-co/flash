@@ -7,10 +7,12 @@ group is complete; any judge failure gives the whole group the same neutral scor
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
 import os
+import random
 import re
 import threading
 import time
@@ -32,9 +34,14 @@ DEFAULT_RUBRIC = (
 # equal for the whole group, so it adds zero advantage after GRPO's group centring.
 NEUTRAL_SCORE = 0.5
 MAX_GROUP_SIZE = 16
+# River (OpenAI-compatible); the key is shared with other workloads, so stay modest and back off.
+RIVER_BASE_URL = "https://api.river.ai/v1"
+DEFAULT_MODEL = "moonshotai/Kimi-K3.1-Pro"
 _MAX_ATTEMPTS = 3
-_MAX_CONCURRENCY = 8
-_TIMEOUT_S = 120.0
+_MAX_CONCURRENCY = 4
+_HTTP_RETRIES = 6  # per attempt, on 429 / 5xx / transport errors
+_BACKOFF_CAP_S = 60.0
+_TIMEOUT_S = 180.0
 _MAX_TOKENS = 8192
 # a safety valve against a lost rollout: its siblings are judged without it after this long.
 _GROUP_WAIT_S = 1800.0
@@ -50,13 +57,15 @@ class RelativeJudgeConfig:
     """``reward = score_weight * score_response + judge_weight * judge_score``."""
 
     rubric: str = DEFAULT_RUBRIC
-    model: str | None = None  # None: FREESOLO_JUDGE_MODEL, else the SDK default
+    model: str = DEFAULT_MODEL  # any chat model River serves
     judge_weight: float = 1.0
     score_weight: float = 0.0
 
     def __post_init__(self) -> None:
         if not isinstance(self.rubric, str) or not self.rubric.strip():
             raise ValueError("relative_judge rubric must be a non-empty string")
+        if not isinstance(self.model, str) or not self.model.strip():
+            raise ValueError("relative_judge model must be a non-empty string")
         weights = (self.judge_weight, self.score_weight)
         if self.judge_weight == 0 or not all(
             isinstance(w, (int, float)) and not isinstance(w, bool) and 0 <= w < math.inf
@@ -79,11 +88,6 @@ class RelativeJudgeConfig:
             return cls(**value)
         except TypeError as exc:
             raise ValueError(f"relative_judge: {exc}") from None
-
-    def resolved_model(self) -> str:
-        from freesolo.utils.judge import resolve_judge_model
-
-        return resolve_judge_model(self.model)
 
 
 def relative_judge_config(env: object) -> RelativeJudgeConfig | None:
@@ -182,16 +186,50 @@ def parse_judge_scores(text: str, count: int) -> list[float]:
     return [found[i] for i in range(1, count + 1)]
 
 
-def _sdk_complete(messages: list[dict[str, str]], config: RelativeJudgeConfig) -> str:
-    from freesolo.utils.judge import generate_judge_text
+@functools.cache
+def _river_client():
+    import httpx
 
-    return generate_judge_text(
-        messages=messages,
-        max_tokens=_MAX_TOKENS,
-        timeout_seconds=_TIMEOUT_S,
-        response_format={"type": "json_object"},
-        model=config.resolved_model(),
-    )
+    return httpx.Client(timeout=_TIMEOUT_S)
+
+
+def river_complete(
+    messages: list[dict[str, str]], config: RelativeJudgeConfig, *, client=None, sleep=time.sleep
+) -> str:
+    """One chat completion from River, retrying 429s, 5xx and transport errors with jitter."""
+    import httpx
+
+    client = client or _river_client()
+    body = {
+        "model": config.model,
+        "messages": messages,
+        "max_tokens": _MAX_TOKENS,
+        "response_format": {"type": "json_object"},
+    }
+    headers = {"Authorization": f"Bearer {os.environ['RIVER_API_KEY'].strip()}"}
+    for retry in range(_HTTP_RETRIES + 1):
+        try:
+            response = client.post(f"{RIVER_BASE_URL}/chat/completions", json=body, headers=headers)
+        except httpx.TransportError as exc:
+            if retry == _HTTP_RETRIES:
+                raise
+            reason, wait = type(exc).__name__, None
+        else:
+            if response.status_code != 429 and response.status_code < 500:
+                response.raise_for_status()
+                return response.json()["choices"][0]["message"]["content"] or ""
+            if retry == _HTTP_RETRIES:
+                response.raise_for_status()
+            reason, wait = f"HTTP {response.status_code}", response.headers.get("retry-after")
+        try:
+            delay = min(_BACKOFF_CAP_S, float(wait)) if wait else None
+        except ValueError:
+            delay = None
+        # full jitter, so judges sharing the key don't retry in lockstep.
+        delay = delay or random.uniform(0, min(_BACKOFF_CAP_S, 2.0 * 2**retry))
+        print(f"[relative-judge] River {reason}; retry in {delay:.1f}s", flush=True)
+        sleep(delay)
+    raise AssertionError("unreachable")
 
 
 class _Group:
@@ -212,7 +250,7 @@ class GroupJudge:
         group_size: int,
         cache_dir: str | None = None,
         tools=None,
-        complete: Callable[[list[dict[str, str]], RelativeJudgeConfig], str] = _sdk_complete,
+        complete: Callable[[list[dict[str, str]], RelativeJudgeConfig], str] = river_complete,
         wait_s: float = _GROUP_WAIT_S,
     ) -> None:
         self.config = config
@@ -241,7 +279,7 @@ class GroupJudge:
         serialized = [[serialize_message(m) for m in t] for t in trajectories]
         if count < 2 or all(t == serialized[0] for t in serialized):
             return neutral, _metrics()  # nothing to rank: no paid call
-        material = [self.config.resolved_model(), self.config.rubric, self._tools, serialized]
+        material = [self.config.model, self.config.rubric, self._tools, serialized]
         key = hashlib.sha256(json.dumps(material, sort_keys=True, default=str).encode()).hexdigest()
         path = os.path.join(self._cache_dir, f"{key}.json") if self._cache_dir else None
         cached = _read_cache(path) if path else None
@@ -257,7 +295,7 @@ class GroupJudge:
                 try:
                     scores = parse_judge_scores(self._complete(messages, self.config), count)
                     break
-                except Exception as exc:  # provider error after its own retries, or bad JSON
+                except Exception as exc:  # River error after its retries, or bad JSON
                     error = f"{type(exc).__name__}: {exc}"
         latency = time.monotonic() - started
         self._count("latency_s", latency)
@@ -371,13 +409,13 @@ def resolve_run_judge(env, multi_turn: bool, options: dict) -> RelativeJudgeConf
         )
     if group_size > 8:
         print(f"[relative-judge][warn] group_size {group_size}: RULER recommends 4-8", flush=True)
-    if not os.environ.get("OPENROUTER_API_KEY", "").strip():
+    if not os.environ.get("RIVER_API_KEY", "").strip():
         raise RuntimeError(
-            'relative_judge needs OPENROUTER_API_KEY: add secrets = ["OPENROUTER_API_KEY"] under '
+            'relative_judge needs RIVER_API_KEY: add secrets = ["RIVER_API_KEY"] under '
             "[environment] and export it when submitting"
         )
     print(
-        f"[relative-judge] enabled: model={config.resolved_model()} judge_weight="
+        f"[relative-judge] enabled: model={config.model} judge_weight="
         f"{config.judge_weight} score_weight={config.score_weight} multi_turn={multi_turn}",
         flush=True,
     )

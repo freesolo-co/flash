@@ -931,21 +931,22 @@ explicitly inspect the separated completion, reasoning, or original raw model ou
 When quality is easy to recognize but hard to score in code, let Flash judge each GRPO group
 together, following OpenPipe ART's [RULER](https://art.openpipe.ai/fundamentals/ruler): one
 judge call sees all `group_size` rollouts of a prompt and scores each 0-1. GRPO centres rewards
-within the group, so only the judge's relative order matters and a cheap judge works.
+within the group, so only the judge's relative order matters.
 
 ```python
 class MyEnv(EnvironmentSingleTurn):  # or EnvironmentMultiTurn: whole episodes are judged
     relative_judge = {
         "rubric": "Correct and complete beats partial; partial beats wrong.",
-        "model": "openai/gpt-oss-120b",  # optional; default FREESOLO_JUDGE_MODEL, else this
+        "model": "moonshotai/Kimi-K3.1-Pro",  # optional; any River chat model, this is the default
         "score_weight": 0.0,  # reward = score_weight * score_response + judge_weight * judge
         "judge_weight": 1.0,
     }
 ```
 
-`relative_judge = True` uses RULER's default rubric; a string is a rubric. The judge uses the
-Freesolo SDK's OpenRouter judge client, so add `secrets = ["OPENROUTER_API_KEY"]` under
-`[environment]`; a missing key fails the run at launch.
+`relative_judge = True` uses RULER's default rubric; a string is a rubric. The judge calls
+River's OpenAI-compatible API, so add `secrets = ["RIVER_API_KEY"]` under `[environment]`; a
+missing key fails the run at launch. Rate limits (429) are retried with jittered backoff, and at
+most 4 groups are judged at once.
 
 - `score_response` still runs for every rollout, so its metrics keep logging. Set
   `score_weight` to mix in a deterministic reward and let the judge break ties.
