@@ -24,10 +24,6 @@ DROP_LOSS_MODES = frozenset({"vanilla", FLASH_IMPORTANCE_SAMPLING, "cispo", "gsp
 SKIP_LOSS_MODES = DROP_LOSS_MODES | {"clip_cov"}
 DROP_AGG_MODES = frozenset({"seq-mean-token-mean", "seq-mean-token-sum"})
 
-ZERO_ADVANTAGE_GROUP_FRACTION = "flash/zero_adv_frac"
-DROPPED_ROW_COUNT = "flash/zero_adv_rows_dropped"
-UPDATE_SKIPPED = "flash/update_skipped"
-
 
 @dataclass(frozen=True)
 class Row:
@@ -80,10 +76,7 @@ def group_signal(rows: list[Row]) -> dict[str, bool]:
 
 
 def plan_update(rows: list[Row], *, skip_allowed: bool, drop_allowed: bool, dp_size: int = 1):
-    """(skip, rows to keep or None for the whole batch, metrics).
-
-    Kept rows are refilled to a ``dp_size`` multiple with the shortest gradient-free rows.
-    """
+    """(skip, kept row indices or None for all, metrics); refills kept rows to a dp multiple."""
     signal = group_signal(rows)
     inert = sum(not live for live in signal.values())
     skip = bool(signal) and inert == len(signal) and skip_allowed
@@ -95,9 +88,9 @@ def plan_update(rows: list[Row], *, skip_allowed: bool, drop_allowed: bool, dp_s
         if len(keep) % dp_size:  # the batch itself is not a dp multiple; leave it as verl split it
             keep = None
     metrics = {
-        ZERO_ADVANTAGE_GROUP_FRACTION: inert / len(signal) if signal else 0.0,
-        DROPPED_ROW_COUNT: 0.0 if keep is None else float(len(rows) - len(keep)),
-        UPDATE_SKIPPED: float(skip),
+        "flash/zero_adv_frac": inert / len(signal) if signal else 0.0,
+        "flash/zero_adv_rows_dropped": 0.0 if keep is None else float(len(rows) - len(keep)),
+        "flash/update_skipped": float(skip),
     }
     return skip, keep, metrics
 

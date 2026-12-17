@@ -141,7 +141,8 @@ def queue_rows(batch, *, per_turn=False):
     turns = [None] * len(uids)
     if per_turn:
         extras = list(fields["extra_fields"])
-        columns = {key: [item.get(key) for item in extras] for key in _TURN_KEYS}
+        keys = ("flash_turn_spans", "flash_turn_rewards")
+        columns = {key: [item.get(key) for item in extras] for key in keys}
         turns = credit_rows(columns, len(extras)) or turns
     data = fields.select("response_mask", "rm_scores", "advantages").to_padded_tensor()
     trainable = data["response_mask"] != 0
@@ -161,9 +162,6 @@ def queue_rows(batch, *, per_turn=False):
         )
         for i, tag in enumerate(batch.tags)
     ]
-
-
-_TURN_KEYS = ("flash_turn_spans", "flash_turn_rewards")
 
 
 def actor_dp_size(trainer):
