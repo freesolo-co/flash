@@ -151,6 +151,71 @@ def test_grpo_rejects_mask_emptied_after_advantage_calculation(monkeypatch):
         trainer._update_actor(SimpleNamespace(keys=["a", "b"], partition_id="train"), {})
 
 
+@pytest.mark.parametrize("loss_agg_mode", [None, "seq-mean-token-mean"])
+def test_zero_advantage_groups_through_the_upstream_actor_update(monkeypatch, loss_agg_mode):
+    import torch
+    from tensordict import NonTensorStack, TensorDict
+    from transfer_queue import KVBatchMeta
+
+    from flash.engine.worker.train.core.child.options import RuntimeOptions
+    from flash.engine.worker.train.rl.child import trainer as recipe
+
+    config = _config("grpo")
+    if loss_agg_mode:
+        config.actor_rollout_ref.actor.loss_agg_mode = loss_agg_mode
+    prompts = int(config.data.train_batch_size)
+    group = int(config.actor_rollout_ref.rollout.n)
+    rows = prompts * group
+    # only prompt 0's group has distinct rewards (1, 0) and a nonzero advantage.
+    advantages = torch.zeros(rows, 3)
+    advantages[0], advantages[1] = 0.5, -0.5
+    scores = torch.zeros(rows, 3)
+    scores[0, -1] = 1.0
+    keys = [f"p{index // group}_{index % group}_0" for index in range(rows)]
+    fields = TensorDict(
+        {
+            "uid": NonTensorStack(*[key.split("_")[0] for key in keys]),
+            "response_mask": torch.ones(rows, 3, dtype=torch.int64),
+            "rm_scores": scores,
+            "advantages": advantages,
+        },
+        batch_size=rows,
+    )
+    monkeypatch.setattr(recipe.tq, "kv_batch_get", lambda **kw: fields.select(*kw["select_fields"]))
+    sent = []
+
+    class Workers:
+        def __init__(self):
+            self._dispatch_info = {"actor": [0]}
+
+        def update_actor(self, batch):
+            sent.append((list(batch.keys), dict(batch.extra_info)))
+            return {"metrics": {"mfu": 0.1, "grad_norm": 0.5, "entropy_loss": 0.2}}
+
+    trainer = recipe.FlashGrpoTrainer.__new__(recipe.FlashGrpoTrainer)
+    trainer.config = config
+    trainer.runtime = RuntimeOptions("grpo", 10, "ready")
+    trainer.global_steps = 1
+    trainer.actor_rollout_wg = Workers()
+    batch = KVBatchMeta(keys=keys, tags=[{"seq_len": 9} for _ in keys], partition_id="train")
+    metrics = {}
+    assert trainer._update_actor(batch, metrics) is batch
+    ((sent_keys, info),) = sent
+    assert info["global_batch_size"] == rows
+    kept = rows if loss_agg_mode is None else group  # default sum-norm keeps the batch whole
+    assert (sent_keys, info["mini_batch_size"]) == (keys[:kept], kept)
+    assert metrics["actor/entropy_loss"] == pytest.approx(0.2 * rows / kept)
+    assert metrics["flash/zero_adv_frac"] == pytest.approx((prompts - 1) / prompts)
+
+    advantages.zero_()
+    sent.clear()
+    metrics = {}
+    trainer._update_actor(batch, metrics)
+    assert sent == []
+    assert metrics["actor/grad_norm"] == 0.0
+    assert metrics["flash/update_skipped"] == 1.0
+
+
 @pytest.mark.parametrize("failed", [False, True])
 def test_native_replay_returns_whole_groups_or_fails_before_consuming(monkeypatch, failed):
     from omegaconf import OmegaConf

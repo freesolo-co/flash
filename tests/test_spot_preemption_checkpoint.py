@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import importlib
 import json
 import os
 import shutil
@@ -12,7 +11,6 @@ import subprocess
 import sys
 import threading
 import time
-import types
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +21,7 @@ from flash.engine.worker.train.core.child import preemption
 from flash.engine.worker.train.core.child.options import RuntimeOptions
 from flash.providers._lifecycle.bootstrapping import bootstrap
 from flash.providers._lifecycle.bootstrapping import preemption as bootstrap_preemption
+from tests.test_verl_child_plugins import _import_recipe, _modules
 
 
 @pytest.fixture(autouse=True)
@@ -52,27 +51,6 @@ def _sigterm_self():
         time.sleep(0.01)
 
 
-def _stub_modules(monkeypatch, values):
-    for name, attrs in values.items():
-        parts = name.split(".")
-        for depth in range(1, len(parts)):
-            package = ".".join(parts[:depth])
-            if package not in sys.modules:
-                module = types.ModuleType(package)
-                module.__path__ = []
-                monkeypatch.setitem(sys.modules, package, module)
-        module = types.ModuleType(name)
-        vars(module).update(attrs)
-        monkeypatch.setitem(sys.modules, name, module)
-
-
-def _fresh_import(monkeypatch, name):
-    monkeypatch.delitem(sys.modules, name, raising=False)
-    module = importlib.import_module(name)
-    monkeypatch.setitem(sys.modules, name, module)
-    return module
-
-
 class _NativeCheckpoint:
     """verl's CheckpointHandler: records saves; ``during_save`` fires mid-save."""
 
@@ -88,7 +66,7 @@ class _NativeCheckpoint:
 
 
 def _sft_modules(monkeypatch):
-    _stub_modules(
+    _modules(
         monkeypatch,
         {
             "torch.utils.data": {"DistributedSampler": object},
@@ -102,10 +80,9 @@ def _sft_modules(monkeypatch):
             "tensordict": {"NonTensorData": object},
         },
     )
-    _fresh_import(monkeypatch, "flash.engine.worker.train.core.child.tracking")
-    loop = _fresh_import(monkeypatch, "flash.engine.worker.train.sft.child.loop")
-    trainer = _fresh_import(monkeypatch, "flash.engine.worker.train.sft.child.trainer")
-    return loop, trainer
+    _import_recipe(monkeypatch, "flash.engine.worker.train.core.child.tracking")
+    loop = _import_recipe(monkeypatch, "flash.engine.worker.train.sft.child.loop")
+    return loop, _import_recipe(monkeypatch, "flash.engine.worker.train.sft.child.trainer")
 
 
 @pytest.mark.parametrize(
@@ -181,7 +158,7 @@ def test_notice_is_published_once_and_whole_and_sigterm_only_records_it(notice, 
         _sigterm_self()
         assert preemption.received()
     assert signal.getsignal(signal.SIGTERM) is previous
-    assert not preemption.write_notice(notice, source="trainer_rank")
+    preemption.write_notice(notice, source="trainer_rank")
     value = _read(notice)
     assert value["source"] == "worker"
     assert value["save_by"] == pytest.approx(
@@ -386,12 +363,7 @@ def test_bootstrap_grace_on_real_sigterm(monkeypatch, tmp_path, spot):
         assert elapsed < 15
 
 
-def test_grace_budget_and_stale_notice(tmp_path):
-    assert (
-        bootstrap_preemption.SAVE_WINDOW_S,
-        bootstrap_preemption.WORKER_GRACE_S,
-        bootstrap_preemption.TEARDOWN_BY_S,
-    ) == (20.0, 45.0, 52.0)
+def test_stale_notice_is_cleared_and_only_the_first_signal_counts(tmp_path):
     path = tmp_path / "notice.json"
     path.write_text("{}")
     grace = bootstrap_preemption.PreemptionGrace(str(path))

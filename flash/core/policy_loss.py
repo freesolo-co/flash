@@ -29,6 +29,11 @@ LOSS_AGG_MODES = (
     "seq-mean-token-sum",
 )
 
+# ``[train] loss_horizon``: what "seq-mean-token-sum-norm" divides by. "micro_batch" (verl's
+# default) is each micro-batch's longest response; "max_response" is the response cap (Dr. GRPO).
+LOSS_HORIZONS = ("micro_batch", "max_response")
+DEFAULT_LOSS_HORIZON = "micro_batch"
+
 DEFAULT_POLICY_LOSS = "ppo"
 # Registered by flash/engine/worker/train/rl/child/policy_losses.py in the actor process.
 FLASH_IMPORTANCE_SAMPLING = "flash_importance_sampling"
@@ -98,6 +103,20 @@ def normalize_policy_loss(value: object) -> str | None:
 def normalize_loss_agg_mode(value: object) -> str | None:
     """Canonical aggregation name, None when unset; ValueError names the accepted values."""
     return _normalized_choice(value, LOSS_AGG_MODES, "loss_agg_mode")
+
+
+def normalize_loss_horizon(
+    value: object, policy_loss: str | None, loss_agg_mode: str | None
+) -> str | None:
+    """Canonical loss horizon, None when unset; rejects one the aggregation would ignore."""
+    horizon = _normalized_choice(value, LOSS_HORIZONS, "loss_horizon")
+    agg = resolve_policy_loss(policy_loss, loss_agg_mode)[2]
+    if horizon not in (None, DEFAULT_LOSS_HORIZON) and agg != "seq-mean-token-sum-norm":
+        raise ValueError(
+            f'train.loss_horizon = "{horizon}" only applies to loss_agg_mode '
+            f'"seq-mean-token-sum-norm"; this run aggregates "{agg}"'
+        )
+    return horizon
 
 
 def validate_policy_loss_pair(policy_loss: str | None, loss_agg_mode: str | None) -> None:
