@@ -28,6 +28,7 @@ _INSTANCE_BOOTSTRAP_SOURCES = (
     (f"{_LIFECYCLE}/bootstrapping/console.py", "bootstrap_console.py"),
     (f"{_LIFECYCLE}/bootstrapping/pip.py", "bootstrap_pip.py"),
     (f"{_LIFECYCLE}/bootstrapping/processes.py", "bootstrap_processes.py"),
+    (f"{_LIFECYCLE}/bootstrapping/preemption.py", "bootstrap_preemption.py"),
     ("flash/snapshot/archive.py", "archive.py"),
     ("flash/artifacts/config.py", "artifact_config.py"),
     ("flash/artifacts/manifest.py", "artifact_manifest.py"),
@@ -38,7 +39,7 @@ _INSTANCE_BOOTSTRAP_SOURCES = (
 PROFILES: dict[str, Profile] = {
     "instance-bootstrap": Profile(
         name="instance-bootstrap",
-        version=8,
+        version=9,
         entrypoint="bootstrap.py",
         sources=_INSTANCE_BOOTSTRAP_SOURCES,
     ),
