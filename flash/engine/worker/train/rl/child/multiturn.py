@@ -8,10 +8,10 @@ and response_mask marks model tokens only.
 from __future__ import annotations
 
 import contextlib
+import functools
 import http.client
 import json
 import os
-import threading
 import time
 import urllib.error
 import urllib.request
@@ -34,30 +34,20 @@ from flash.engine.worker.train.core.child.glue import (
 # driver's token budget, which reserved the same slack for the same reason.
 _NEXT_TURN_SLACK = 8
 
-_REWARD_EXECUTOR = None
-_REWARD_EXECUTOR_LOCK = threading.Lock()
 
-
+@functools.cache
 def reward_executor():
-    """A dedicated pool for reward-bridge calls, or None for the loop's default executor.
+    """A step-sized reward pool when the relative judge holds reward calls, else None (default).
 
-    Set only when the parent's relative judge holds each reward call until the rollout's whole
-    group is scored: those calls must not queue behind their own waiting siblings in the loop's
-    default executor (min(32, cpus + 4) threads, shared with everything else), or a group whose
-    last members never get a thread deadlocks. Threads start lazily, so idle capacity is free.
+    The loop's default executor is too small: a group's last members would queue behind their own
+    waiting siblings and deadlock. Threads start lazily.
     """
-    global _REWARD_EXECUTOR
     threads = int(os.environ.get("FLASH_VERL_REWARD_THREADS") or 0)
     if threads <= 0:
         return None
-    with _REWARD_EXECUTOR_LOCK:
-        if _REWARD_EXECUTOR is None:
-            from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor
 
-            _REWARD_EXECUTOR = ThreadPoolExecutor(
-                max_workers=threads, thread_name_prefix="flash-reward"
-            )
-        return _REWARD_EXECUTOR
+    return ThreadPoolExecutor(max_workers=threads, thread_name_prefix="flash-reward")
 
 
 def post_json(url: str, path: str, payload: dict, *, error_style: str = "multi-turn") -> dict:

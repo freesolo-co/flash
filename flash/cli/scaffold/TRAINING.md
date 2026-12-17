@@ -928,56 +928,37 @@ explicitly inspect the separated completion, reasoning, or original raw model ou
 
 ### Relative LLM judge (RULER-style group ranking)
 
-When quality is easy to recognize but hard to score in code (open-ended answers, agent
-trajectories, writing), let Flash judge each GRPO group **together** instead of writing an
-absolute judge into `score_response`. Following OpenPipe ART's
-[RULER](https://art.openpipe.ai/fundamentals/ruler), one judge call sees all `group_size`
-rollouts of a prompt (the shared prompt once, each rollout's tail tagged by id) and returns a
-0-1 score per rollout. GRPO centres rewards within the group, so only the judge's _relative_
-order and spacing matter — no calibrated scale is needed, and a cheap judge works.
+When quality is easy to recognize but hard to score in code, let Flash judge each GRPO group
+together, following OpenPipe ART's [RULER](https://art.openpipe.ai/fundamentals/ruler): one
+judge call sees all `group_size` rollouts of a prompt and scores each 0-1. GRPO centres rewards
+within the group, so only the judge's relative order matters and a cheap judge works.
 
 ```python
 class MyEnv(EnvironmentSingleTurn):  # or EnvironmentMultiTurn: whole episodes are judged
     relative_judge = {
-        "rubric": "Correct and complete beats partial; partial beats wrong. Penalize padding.",
-        # optional — every key below has a default:
-        # "model": "openai/gpt-oss-120b",   # default: FREESOLO_JUDGE_MODEL, else gpt-oss-120b
-        # "judge_weight": 1.0,              # reward = score_weight * score_response
-        # "score_weight": 0.0,              #        + judge_weight * judge score
-        # "api_key_env": "OPENROUTER_API_KEY", "base_url": None (OpenRouter),
-        # "max_attempts": 3, "timeout_s": 120, "max_concurrency": 8, "max_tokens": 8192,
+        "rubric": "Correct and complete beats partial; partial beats wrong.",
+        "model": "openai/gpt-oss-120b",  # optional; default FREESOLO_JUDGE_MODEL, else this
+        "score_weight": 0.0,  # reward = score_weight * score_response + judge_weight * judge
+        "judge_weight": 1.0,
     }
 ```
 
-`relative_judge = True` uses RULER's default rubric; a string is a rubric. The judge goes through
-the Freesolo SDK's judge client (`freesolo.utils.judge`, OpenRouter-compatible), so add
-`secrets = ["OPENROUTER_API_KEY"]` under `[environment]` — a missing key fails the run at
-launch, before any GPU work.
+`relative_judge = True` uses RULER's default rubric; a string is a rubric. The judge uses the
+Freesolo SDK's OpenRouter judge client, so add `secrets = ["OPENROUTER_API_KEY"]` under
+`[environment]`; a missing key fails the run at launch.
 
-- **When to use it:** no verifiable answer, or a rule-based reward that is flat across most
-  groups. Keep a deterministic `score_response` when you have one: set `score_weight` to mix
-  it in (e.g. `score_weight = 1.0` with a hard validity gate), so the judge breaks ties instead
-  of carrying the whole signal. `score_response` always runs, so its `RewardMetric`s (your
-  `success` metric) keep logging; return a cheap `0.0` there if you have nothing to compute, and
-  do not also call a paid judge from it.
-- **Group size:** `4`-`8` (RULER's recommendation). `16` is allowed with a warning; one prompt
-  then holds 16 rollouts, which costs more and ranks less reliably.
-- **What it changes:** the run is scheduled synchronously (never APRIL), and it cannot be
-  combined with `credit_assignment = "per_turn"`. `thinking_length_penalty_coef` applies
-  through `score_weight`. Each finished rollout waits for its siblings — the step waits for them
-  anyway — plus one judge call per group (`max_concurrency` at a time).
-- **Never fails the run:** a provider error or malformed judge JSON is retried
-  (`max_attempts`), then the whole group gets an equal neutral judge score (`0.5`), which adds
-  zero advantage. Single-turn runs log `relative_judge.score`, `.failed` (failure rate),
-  `.cache_hit` and `.latency_s` beside your own metrics; every run prints a
-  `[relative-judge]` summary line (groups, calls, cache hits, failure rate, mean latency).
-  A rising failure rate means the judge is giving you no signal — fix it, don't wait it out.
-- **Cache:** judgments are cached on disk keyed by (judge model, rubric, rollouts), so a
-  resumed run does not pay again for groups it already judged. Fresh samples rarely repeat, so
-  do not expect hits otherwise.
-- **Cost:** one call per group per step, i.e. `prompts_per_step` calls per step (64 by
-  default), each ~`group_size x` completion length of input. Check one step's spend on your
-  provider dashboard before a long run.
+- `score_response` still runs for every rollout, so its metrics keep logging. Set
+  `score_weight` to mix in a deterministic reward and let the judge break ties.
+- Use `group_size` 4-8; up to 16 is allowed with a warning.
+- The run is scheduled synchronously (never APRIL) and cannot use
+  `credit_assignment = "per_turn"`.
+- A judge error or malformed answer is retried, then the whole group gets an equal neutral
+  score (`0.5`, zero advantage); the run never fails. Single-turn runs log
+  `relative_judge.score`, `.failed`, `.cache_hit` and `.latency_s`; every run prints a
+  `[relative-judge]` summary line. A rising failure rate means the judge gives no signal.
+- Judgments are cached in the run's workdir, so a resumed run does not pay twice.
+- Cost: one call per group, `prompts_per_step` calls per step, each ~`group_size` completions
+  of input.
 
 ### Reward rules that prevent silent failure
 

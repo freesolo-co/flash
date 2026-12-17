@@ -87,8 +87,7 @@ class FlashGrpoPolicy:
             output = await super().run(params, **kwargs)
             if output.reward_score is None:
                 extra["flash_rollout_context"] = self.observations.reward_context()
-                # asyncio.to_thread semantics (context copied into the thread), on the dedicated
-                # reward pool when the relative judge holds reward calls for a whole group.
+                # asyncio.to_thread, but on the relative judge's step-sized pool when it is set.
                 output.reward_score = await asyncio.get_running_loop().run_in_executor(
                     reward_executor(),
                     functools.partial(

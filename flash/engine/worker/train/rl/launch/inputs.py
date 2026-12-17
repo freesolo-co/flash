@@ -571,7 +571,6 @@ def _resolve_grpo_inputs(*, context: WorkerContext):
     mask_truncated_completions = _worker_config.grpo_mask_truncated_completions(_t)
     options["mask_truncated_completions"] = mask_truncated_completions
     options["zero_signal_abort_steps"] = resolve_zero_signal_abort_steps(_t)
-    # before any download: a judge this run cannot honour fails here, not after model load.
     options["relative_judge"] = resolve_run_judge(env, multi_turn, options)
     warmstart_adapter = ""
     if _t and getattr(_t, "init_from_adapter", ""):

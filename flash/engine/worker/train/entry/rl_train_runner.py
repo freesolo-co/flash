@@ -68,7 +68,7 @@ from flash.engine.worker.train.rl.launch.signal_guard import (
 )
 from flash.engine.worker.train.rl.rollout.group_judge import (
     bridge_threads,
-    build_group_gate,
+    build_group_judge,
     single_turn_judged_scorer,
 )
 from flash.engine.worker.train.rl.rollout.identity import (
@@ -438,7 +438,7 @@ def _start_reward_runtime(
     )
 
     faults = RewardFaultTally()
-    judge_gate = build_group_gate(inp, files.get("workdir"))
+    group_judge = build_group_judge(inp, files.get("workdir"))
 
     def _score_batch(requests: list[tuple[int, str]]) -> list[float]:
         # grade the whole batch before touching the observability lock. the env's scorer may block on
@@ -455,9 +455,8 @@ def _start_reward_runtime(
                 context=context,
                 on_fault=faults.record_fault,
             )
-        if judge_gate is not None:
-            # rows go on to the group judge, which records them once the reward is final.
-            return list(scored)
+        if group_judge is not None:
+            return list(scored)  # judged_score records them once the reward is final
         results = []
         for (index, solution_str), (score, breakdowns) in zip(requests, scored, strict=True):
             observability.record(message_prompts[int(index)], solution_str, score, breakdowns)
@@ -497,14 +496,14 @@ def _start_reward_runtime(
             on_episode_scored=observability.record,
             parent_work=observability.parent_work,
             identity_ledger=identity_ledger,
-            group_judge=judge_gate,
+            group_judge=group_judge,
         )
         if inp["multi_turn"]
         else None
     )
     judged_score = (
         single_turn_judged_scorer(
-            judge_gate,
+            group_judge,
             message_prompts=message_prompts,
             graded_text=lambda solution_str: _worker_decoding.graded_text(
                 solution_str,
@@ -513,7 +512,7 @@ def _start_reward_runtime(
             ),
             record=observability.record,
         )
-        if judge_gate is not None and not inp["multi_turn"]
+        if group_judge is not None and not inp["multi_turn"]
         else None
     )
     server, reward_url = start_reward_server(
@@ -633,7 +632,6 @@ def _build_rl_child_env(inp, files, loggers, reward_url, *, context: WorkerConte
     env_for_verl = _build_verl_child_env(wandb_enabled="wandb" in loggers, context=context)
     env_for_verl["FLASH_VERL_REWARD_URL"] = reward_url
     if bridge_threads(inp):
-        # judged rollouts hold their reward call until the group is judged; see group_judge.py.
         env_for_verl["FLASH_VERL_REWARD_THREADS"] = str(bridge_threads(inp))
     env_for_verl["VERL_FILE_LOGGER_PATH"] = os.path.join(files["runtime_dir"], "step_metrics.jsonl")
     # where each rank records the gpu it opened. ray fans this env to every actor, which is what
