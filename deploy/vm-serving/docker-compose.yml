@@ -16,11 +16,12 @@ services:
     image: flash-serving:main
     env_file: [/etc/flash-serving/main.env]
     environment: {PORT: "8100", FLASH_SERVING_ENVIRONMENT: main, FLASH_SERVING_DB: /state/main.db}
-    volumes: ["/var/lib/flash-serving:/state"]
+    # Nebius CLI profiles (flash, flash-2, flash-3, flash-4) for Spot workers; read-only.
+    volumes: ["/var/lib/flash-serving:/state", "/etc/flash-serving/nebius:/root/.nebius:ro"]
 
   serving-dev:
     <<: *common
     image: flash-serving:dev
     env_file: [/etc/flash-serving/dev.env]
     environment: {PORT: "8101", FLASH_SERVING_ENVIRONMENT: dev, FLASH_SERVING_DB: /state/dev.db}
-    volumes: ["/var/lib/flash-serving:/state"]
+    volumes: ["/var/lib/flash-serving:/state", "/etc/flash-serving/nebius:/root/.nebius:ro"]

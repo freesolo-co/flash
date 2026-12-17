@@ -53,6 +53,8 @@ class VmEnginePool:
         lambda_api=None,
         modal_engine=None,
         deepinfer=None,
+        nebius=None,
+        nebius_cli=None,
     ):
         if environment not in {"main", "dev"}:
             raise ValueError("serving host environment must be main or dev")
@@ -60,19 +62,30 @@ class VmEnginePool:
         self.lambda_control, self.deepseek_scaler = lambda_control, deepseek_scaler
         db = open_database(database_path)
         self.tls_store = SqliteLedger(db, "worker_tls")
+        self._lock = asyncio.Lock()  # Modal ran LambdaFleet with max_inputs=1
+        self.nebius = nebius
+        if nebius is not None and nebius.enabled and not lambda_control:
+            raise ValueError("Nebius Spot serving needs FLASH_VM_LAMBDA_CONTROL=1")
         if lambda_control:
             if lambda_api is None:
                 from flash.serving.lambda_cloud.api import LambdaAPI
 
                 lambda_api = LambdaAPI(credentials["LAMBDA_API_KEY"])
             self.fleet = Fleet(lambda_api, SqliteLedger(db, "leases"), environment)
+            if nebius is not None and nebius.enabled:
+                from flash.serving.nebius_cloud.chooser import FleetChooser
+                from flash.serving.nebius_cloud.fleet import NebiusFleet
+
+                spot = NebiusFleet(
+                    nebius, SqliteLedger(db, "nebius_leases"), environment, cli=nebius_cli
+                )
+                self.fleet = FleetChooser(self.fleet, spot, nebius, capacity_lock=self._lock)
         else:
             self.fleet = None
         self._lambda_api = lambda_api
         self._modal_engine = modal_engine or self._modal_gpu_engine
         self._engines = {}
         self.pools = {m: LambdaPool(m, self) for m in lambda_models()}
-        self._lock = asyncio.Lock()  # Modal ran LambdaFleet with max_inputs=1
         self.capacity = SharedCapacity(
             self.fleet,
             lambda m: (PrimaryPool(self.pools[m]), self._modal_engine(m)),
@@ -114,9 +127,36 @@ class VmEnginePool:
         return engine
 
     # ---- Lambda fleet control (formerly freesolo-lambda-serving-control) ------------------------
-    async def fleet_call(self, name, *args):
+    @property
+    def _chooser(self):
+        return hasattr(self.fleet, "fleets")
+
+    async def fleet_call(self, name, *args, providers=None, shadow=False):
+        if self._chooser:
+            # Per-provider locks inside the chooser: a slow Spot create never blocks the rest.
+            kwargs = {"providers": providers, "shadow": shadow} if name == "launch" else {}
+            return await getattr(self.fleet, name)(*args, **kwargs)
+        if providers or shadow:
+            from flash.serving.lambda_cloud.config import NoCapacityError
+
+            raise NoCapacityError("Nebius Spot serving is off")
         async with self._lock:
             return await getattr(self.fleet, name)(*args)
+
+    def spot_serves(self, model):
+        """``serve`` mode: Spot workers are the first launch provider for ``model``."""
+        pool = self.pools.get(model)
+        return self._chooser and self.fleet.spot_serves(model) and not (pool and pool.exclusive)
+
+    def spot_shadow(self, model):
+        """``shadow`` mode: one never-routed Spot worker per enabled model."""
+        return (
+            self._chooser
+            and self.active
+            and self.nebius.mode == "shadow"
+            and self.nebius.serves(model)
+            and not self.fleet.nebius.storm.model_blocked(model)
+        )
 
     async def _refresh_capacity(self, model):
         if not self.active:
@@ -157,9 +197,14 @@ class VmEnginePool:
             try:
                 if time.monotonic() - last_reconcile >= RECONCILE_SECONDS:
                     last_reconcile = time.monotonic()
-                    async with self._lock:
-                        reaped = await self.fleet.reap()
-                        await self.capacity.reconcile()
+                    if self._chooser:
+                        reaped = await self.fleet.reap()  # per-provider locks
+                        async with self._lock:
+                            await self.capacity.reconcile()
+                    else:
+                        async with self._lock:
+                            reaped = await self.fleet.reap()
+                            await self.capacity.reconcile()
                     if reaped.get("expired_owners"):
                         logger.warning("Reaped %s expired Lambda leases", reaped["expired_owners"])
                 for pool in self.pools.values():
@@ -185,7 +230,12 @@ class VmEnginePool:
             pool = self.pools.get(record["model"])
             if tls is None or pool is None:
                 continue  # the reaper releases it once the lease expires
-            pool.start(Replica(owner, record["model"], record["revision"], tls), adopted=True)
+            replica = Replica(owner, record["model"], record["revision"], tls)
+            replica.provider = record.get("provider", "lambda")
+            replica.shadow = bool(record.get("shadow"))
+            replica.site, replica.spot_gpu = record.get("site"), record.get("spot_gpu")
+            replica.bid_usd = record.get("bid_usd")
+            pool.start(replica, adopted=True)
             logger.info("Adopted Lambda %s worker %s", record["model"], owner)
 
     async def _scale_deepseek(self):
@@ -370,7 +420,9 @@ class VmEnginePool:
                     if retried or not exc.retryable or owner is None or not pool._others(owner):
                         raise
                     retried = True
-                    logger.warning("Lambda %s stream on %s failed; retrying once", base_model, owner)
+                    logger.warning(
+                        "Lambda %s stream on %s failed; retrying once", base_model, owner
+                    )
                     avoid = owner
                     continue
                 if owner is None and progress.failure is not None:
@@ -466,6 +518,11 @@ class VmEnginePool:
                             "affinity_picks": pool.affinity.picks[r.owner],
                             "affinity_spills": pool.affinity.spills[r.owner],
                             "reserved_slot": r.reserved_slot,
+                            "provider": r.provider,
+                            "site": r.site,
+                            "spot_gpu": r.spot_gpu,
+                            "bid_usd": r.bid_usd,
+                            "shadow": r.shadow,
                         }
                         for r in pool.replicas.values()
                     ],
@@ -473,7 +530,24 @@ class VmEnginePool:
                 for model, pool in self.pools.items()
                 if pool.replicas or pool.target or pool.waiters
             },
+            "nebius_spot": self._spot_status(),
             "reserved_h100": (
                 None if self.reserved is None else self.reserved.status(self.pools[reserved.MODEL])
             ),
+        }
+
+    def _spot_status(self):
+        if not self._chooser:
+            return None
+        spot = self.fleet.nebius
+        now = time.time()
+        return {
+            "mode": self.nebius.mode,
+            "max_usd": str(self.nebius.max_usd),
+            "sites": [site.key for site in self.nebius.sites],
+            "blocked_sites": sorted(k for k, until in spot.storm.site_until.items() if until > now),
+            "blocked_models": sorted(
+                k for k, until in spot.storm.model_until.items() if until > now
+            ),
+            "preemptions": {k: len(v) for k, v in spot.storm.models.items()},
         }
