@@ -443,7 +443,9 @@ class NebiusFleet:
         return None
 
     def _note_preemption(self, owner, record):
-        if record.get("ready_at") and not record.get("preempted"):
+        # ``ever_ready``, not ``ready_at``: a failed heartbeat clears readiness before the stop
+        # is seen, and that preemption must still count for the storm guard.
+        if (record.get("ever_ready") or record.get("ready_at")) and not record.get("preempted"):
             record["preempted"] = self.clock()
             self.storm.preempted(record["site"], record["model"])
             logger.warning("Nebius %s worker %s preempted", record["site"], owner)
@@ -484,6 +486,8 @@ class NebiusFleet:
         )
         record["ready_at"] = self.clock() if ready else 0
         record["gpu"] = health.get("configured_gpu") if ready else None
+        if ready:
+            record["ever_ready"] = True
         await self.ledger.put(owner, record)
 
     async def _delete(self, site, instance_id):
