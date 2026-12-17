@@ -22,6 +22,7 @@ _METRIC_KEYS = (
     "response_length/mean",
     "response_length/clip_ratio",
     "timing_s/step",
+    "flash/zero_adv_frac",
 )
 
 

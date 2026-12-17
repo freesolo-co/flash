@@ -31,7 +31,7 @@ from flash.content.structured_outputs import (
 )
 from flash.content.thinking import messages_for_chat_template
 from flash.content.training_template import training_template_kwargs
-from flash.core.policy_loss import resolve_policy_loss
+from flash.core.policy_loss import DEFAULT_LOSS_HORIZON, resolve_policy_loss
 from flash.core.spec import DEFAULT_CREDIT_ASSIGNMENT, gpu_count_of
 from flash.engine.plan.recipe import RECIPE
 from flash.engine.plan.steps import (
@@ -205,10 +205,16 @@ def _resolve_grpo_options(train_spec, rl, multi_turn, *, context: WorkerContext)
     policy_loss, _, loss_agg_mode = resolve_policy_loss(
         getattr(train_spec, "policy_loss", None), getattr(train_spec, "loss_agg_mode", None)
     )
-    print(f"[rl-verl] policy loss: {policy_loss} (loss_agg_mode={loss_agg_mode})", flush=True)
+    loss_horizon = getattr(train_spec, "loss_horizon", None) or DEFAULT_LOSS_HORIZON
+    print(
+        f"[rl-verl] policy loss: {policy_loss} (loss_agg_mode={loss_agg_mode}, "
+        f"loss_horizon={loss_horizon})",
+        flush=True,
+    )
     return {
         "policy_loss": policy_loss,
         "loss_agg_mode": loss_agg_mode,
+        "loss_horizon": loss_horizon,
         "structured_outputs": structured_outputs,
         "stop_sequences": stop_sequences,
         "per_turn_credit": per_turn_credit,
@@ -516,6 +522,7 @@ def _assemble_grpo_inputs(
         "zero_signal_abort_steps": options["zero_signal_abort_steps"],
         "policy_loss": options["policy_loss"],
         "loss_agg_mode": options["loss_agg_mode"],
+        "loss_horizon": options["loss_horizon"],
         "rollout_mode": options["rollout_mode"],
         "temperature": options["temperature"],
         "top_p": float(RECIPE.rl.sampling_top_p),

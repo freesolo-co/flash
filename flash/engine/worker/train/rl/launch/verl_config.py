@@ -18,7 +18,7 @@ from flash.content.multimodal import messages_with_decoded_images
 from flash.content.structured_outputs import reasoning_parser_for
 from flash.content.thinking import messages_for_chat_template
 from flash.content.training_template import training_template_kwargs
-from flash.core.policy_loss import resolve_policy_loss
+from flash.core.policy_loss import DEFAULT_LOSS_HORIZON, resolve_policy_loss
 from flash.engine.worker.runtime.state import WorkerContext
 from flash.engine.worker.train.entry.backend_common import (
     actor_fsdp_strategy_overrides,
@@ -191,6 +191,11 @@ def _algorithm_overrides(cfg: dict) -> list[str]:
         # scale_rewards=none + loss_type=dr_grpo.
         "algorithm.norm_adv_by_std_in_grpo=False",
         f"actor_rollout_ref.actor.loss_agg_mode={cfg['loss_agg_mode']}",
+        *(
+            [f"actor_rollout_ref.actor.loss_scale_factor={int(cfg['max_response_len'])}"]
+            if cfg.get("loss_horizon") == "max_response"
+            else []
+        ),
         *_policy_loss_overrides(cfg),
         "algorithm.use_kl_in_reward=False",
         # truncated importance sampling (token-level, cap 2.0): corrects the vllm-rollout vs
@@ -792,6 +797,7 @@ def _build_verl_training_cfg(
         "thinking": thinking,
         "policy_loss": policy_loss,
         "loss_agg_mode": loss_agg_mode,
+        "loss_horizon": inp.get("loss_horizon") or DEFAULT_LOSS_HORIZON,
         "seed": inp["seed"],
         "ppo_epochs": inp["ppo_epochs"],
         "steps": int(inp["steps"]),
@@ -939,6 +945,7 @@ def _build_verl_train_notes(
             "seed": inp["seed"],
             "policy_loss": policy_loss,
             "loss_agg_mode": loss_agg_mode,
+            "loss_horizon": inp.get("loss_horizon") or DEFAULT_LOSS_HORIZON,
             "norm_adv_by_std_in_grpo": False,
         },
     }
