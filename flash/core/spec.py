@@ -28,7 +28,9 @@ from flash._internal.diagnostics import SECRET_ENV_KEYS_ENV
 from flash.core.catalog import DEFAULT_MODEL, normalize_algorithm
 from flash.core.policy_loss import (
     normalize_loss_agg_mode,
+    normalize_loss_horizon,
     normalize_policy_loss,
+    validate_loss_horizon,
     validate_policy_loss_pair,
 )
 from flash.core.spec_persistence import (
@@ -399,6 +401,9 @@ class TrainSpec:
     # grpo: how per-token losses reduce to the step loss. None -> the loss's own default
     # (Dr. GRPO's "seq-mean-token-sum-norm" for most, "seq-mean-token-mean" for gspo/sapo).
     loss_agg_mode: str | None = field(default=None, metadata={"introduced_in": "1.5.48"})
+    # grpo: the length "seq-mean-token-sum-norm" divides by (flash/core/policy_loss.py). None ->
+    # "micro_batch", each update micro-batch's longest response; "max_response" pins the run's cap.
+    loss_horizon: str | None = field(default=None, metadata={"introduced_in": "1.5.67"})
     # grpo: fail the run after this many optimizer steps with a zero actor gradient and no positive
     # one yet (every group's rewards identical, usually a reward function that always fails).
     # None -> the worker default; 0 disables the early stop, leaving only the publish refusal.
@@ -427,6 +432,8 @@ class TrainSpec:
         object.__setattr__(self, "policy_loss", normalize_policy_loss(self.policy_loss))
         object.__setattr__(self, "loss_agg_mode", normalize_loss_agg_mode(self.loss_agg_mode))
         validate_policy_loss_pair(self.policy_loss, self.loss_agg_mode)
+        object.__setattr__(self, "loss_horizon", normalize_loss_horizon(self.loss_horizon))
+        validate_loss_horizon(self.policy_loss, self.loss_agg_mode, self.loss_horizon)
         if self.zero_signal_abort_steps is not None:
             if isinstance(self.zero_signal_abort_steps, bool) or not isinstance(
                 self.zero_signal_abort_steps, int
@@ -780,7 +787,7 @@ class JobSpec:
             data["train"].pop("zero_signal_abort_steps")
         if data["train"]["rollout_mode"] is None:
             data["train"].pop("rollout_mode")
-        for key in ("policy_loss", "loss_agg_mode"):
+        for key in ("policy_loss", "loss_agg_mode", "loss_horizon"):
             if data["train"][key] is None:
                 data["train"].pop(key)
         # missing and unset are the same internal state. omitting the empty value preserves that state
@@ -909,6 +916,7 @@ class JobSpec:
                 kl_penalty_coef=opt_float(train.get("kl_penalty_coef")),
                 policy_loss=train.get("policy_loss"),
                 loss_agg_mode=train.get("loss_agg_mode"),
+                loss_horizon=train.get("loss_horizon"),
                 zero_signal_abort_steps=opt_int(train.get("zero_signal_abort_steps")),
                 thinking_length_penalty_coef=opt_float(train.get("thinking_length_penalty_coef")),
                 stop_sequences=str_tuple(train.get("stop_sequences")),

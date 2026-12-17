@@ -179,6 +179,7 @@ def test_train_key_registry_is_derived_from_trainspec_metadata() -> None:
     assert TRAIN_KEY_MIN_VERSIONS["zero_signal_abort_steps"] == "1.4.56"
     assert TRAIN_KEY_MIN_VERSIONS["policy_loss"] == "1.5.48"
     assert TRAIN_KEY_MIN_VERSIONS["loss_agg_mode"] == "1.5.48"
+    assert TRAIN_KEY_MIN_VERSIONS["loss_horizon"] == "1.5.67"
     assert {
         value
         for key, value in TRAIN_KEY_MIN_VERSIONS.items()
@@ -195,6 +196,7 @@ def test_train_key_registry_is_derived_from_trainspec_metadata() -> None:
             "zero_signal_abort_steps",
             "policy_loss",
             "loss_agg_mode",
+            "loss_horizon",
         }
     } == {"0.2.0"}
 
