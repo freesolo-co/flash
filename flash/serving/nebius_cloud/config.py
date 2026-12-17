@@ -192,7 +192,8 @@ def parse_max_usd(raw):
 def settings_from_env(env, *, lambda_control):
     mode = parse_mode(env.get(MODE_ENV), lambda_control=lambda_control)
     if mode == "off":
-        return Settings()
+        # Sites stay known with Spot off so existing workers are still drained and deleted.
+        return Settings(sites=parse_sites(env.get(SITES_ENV)) if lambda_control else ())
     sites = parse_sites(env.get(SITES_ENV))
     if not sites:
         raise ValueError(f"{MODE_ENV}={mode} needs {SITES_ENV}")

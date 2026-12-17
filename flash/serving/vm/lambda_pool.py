@@ -199,6 +199,25 @@ class LambdaPool:
                 await replica.aclose()  # unrouted while this request ran
             await self._notify()
 
+    def mark_draining(self, owner):
+        """A worker announced it is shutting down (Spot preemption notice): stop routing to it.
+
+        It no longer counts toward the pool, so ``tick`` launches a replacement (and the capacity
+        controller sends overflow to Modal meanwhile); it is released once its requests finished.
+        Reserved slots are left to their watchdog.
+        """
+        replica = self.replicas.get(owner)
+        if replica is None or replica.reserved_slot is not None or replica.retiring:
+            return False
+        replica.retiring = True
+        logger.warning("Lambda %s replica %s is draining; replacing it", self.model, owner)
+        self._notify_soon()
+        return True
+
+    def _notify_soon(self):
+        with contextlib.suppress(RuntimeError):  # no running loop: nobody is waiting
+            asyncio.get_running_loop().create_task(self._notify())
+
     def _others(self, avoid):
         candidates = self._reserved() or self.replicas.values()
         return any(r.routable() for r in candidates if r.owner != avoid)
@@ -225,6 +244,7 @@ class LambdaPool:
                 and not replica.task.done()
             ):
                 replica.task.cancel()
+        self._drain_disabled_spot()
         if self.maximum == 0:
             return
         live = [
@@ -256,7 +276,9 @@ class LambdaPool:
             old = not current and newest_ready
             idle = now - replica.last_active > LAMBDA_PROXY_SCALEDOWN_SECONDS
             remaining = [
-                r for r in self.replicas.values() if not r.retiring and r.reserved_slot is None
+                r
+                for r in self.replicas.values()
+                if not r.retiring and r.reserved_slot is None and not r.shadow
             ]
             above_floor = len(remaining) > self.target
             # Never scale away the last current-release worker while an old release drains.
@@ -272,6 +294,17 @@ class LambdaPool:
         """The host's Spot switch for this model; off for hosts without one."""
         check = getattr(self.host, hook, None)
         return bool(check is not None and check(self.model))
+
+    def _drain_disabled_spot(self):
+        """Spot switched off (or the model removed from it): drain its serving Spot workers."""
+        if self._spot("spot_keeps"):
+            return
+        for replica in list(self.replicas.values()):
+            if replica.provider == "nebius" and not replica.shadow and not replica.retiring:
+                logger.info(
+                    "Lambda %s: Spot is off; draining Spot worker %s", self.model, replica.owner
+                )
+                replica.retiring = True
 
     def _rebalance(self, current):
         """Launch one Spot surge while a Lambda worker serves; it replaces that worker once ready."""
@@ -303,9 +336,17 @@ class LambdaPool:
             )
 
     def _shadow_tick(self):
+        # Release soak workers the current mode, model allowlist or release no longer wants.
+        keep = self._spot("spot_shadow_keeps")
+        for replica in [r for r in self.replicas.values() if r.shadow and not r.retiring]:
+            if not keep or replica.revision != self.host.revision:
+                logger.info(
+                    "Lambda %s: obsolete Spot shadow %s released", self.model, replica.owner
+                )
+                self.retire(replica)
         if not self._spot("spot_shadow") or time.monotonic() < self.shadow_after:
             return
-        if any(r.shadow for r in self.replicas.values()):
+        if any(r.shadow and not r.retiring for r in self.replicas.values()):
             return
         replica = self._new_replica()
         replica.only_provider, replica.shadow = ("nebius",), True
@@ -365,7 +406,9 @@ class LambdaPool:
             logger.warning("Lambda %s replica %s stopped: %r", self.model, replica.owner, exc)
         finally:
             replica.ready = False
-            if replica.shadow:
+            if replica.retiring:
+                pass  # released on purpose (drained, obsolete shadow): no Spot back-off
+            elif replica.shadow:
                 self.shadow_after = time.monotonic() + SPOT_RETRY_SECONDS
             elif replica.rebalance:  # the surge never became ready
                 self.rebalance_after = time.monotonic() + SPOT_RETRY_SECONDS
@@ -389,6 +432,7 @@ class LambdaPool:
                     replica.revision,
                     providers=replica.only_provider,
                     shadow=replica.shadow,
+                    rebalance=replica.rebalance,
                 )
                 await self._note_placement(replica, result)
                 return
@@ -429,6 +473,8 @@ class LambdaPool:
                         health = await replica.transport.call("/health")
                 except (WorkerError, TimeoutError):
                     health = {}
+                if health.get("draining"):
+                    raise RuntimeError("Lambda worker is draining (shutting down) at startup")
                 if health.get("ok") is True:
                     if (
                         health.get("base_model") != self.model
@@ -450,6 +496,11 @@ class LambdaPool:
         except Exception:
             replica.health = {"ok": False, "base_model": self.model}
             replica.ready = False
+        reported = replica.health
+        if replica.health.get("draining"):
+            # Preemption notice: unroutable and uncounted now; running requests finish or migrate.
+            self.mark_draining(replica.owner)
+            reported = {**replica.health, "ok": False}
         now = time.monotonic()
         if replica.ready:
             replica.unhealthy_since = None
@@ -458,7 +509,7 @@ class LambdaPool:
         elif now - replica.unhealthy_since > UNHEALTHY_GRACE_SECONDS:
             raise RuntimeError(f"unhealthy for {UNHEALTHY_GRACE_SECONDS} s")
         # Raises once the lease is released (e.g. reaped): the replica then shuts down.
-        await self.host.fleet.heartbeat(replica.owner, replica.health)
+        await self.host.fleet.heartbeat(replica.owner, reported)
 
     async def _release(self, replica):
         self.replicas.pop(replica.owner, None)

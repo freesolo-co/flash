@@ -86,22 +86,27 @@ class FleetChooser:
         provider = await self.provider_of(owner)
         return provider, self.fleets[provider or "lambda"]
 
-    async def _check_capacity(self, model, revision):
+    async def _check_capacity(self, model, revision, *, surge=False):
+        """``surge``: a Spot rebalance may run one worker over the steady-state limit, because it
+        replaces a Lambda worker that is drained as soon as the Spot worker is ready."""
         allocated = occupied = 0
         for fleet in self.fleets.values():
             a, o = await fleet.allocations(model, revision)
             allocated, occupied = allocated + a, occupied + o
         if self._shared_capacity is not None:
             await self._shared_capacity.before_launch(model, revision, allocated)
-        if occupied >= capacity_for(model, "lambda")[1]:
+        if occupied >= capacity_for(model, "lambda")[1] + (1 if surge else 0):
             raise NoCapacityError("model/release replica limit reached; pending cleanup")
 
-    async def launch(self, owner, model, bootstrap, revision, *, providers=None, shadow=False):
+    async def launch(
+        self, owner, model, bootstrap, revision, *, providers=None, shadow=False, rebalance=False
+    ):
         """Launch through the first provider with capacity.
 
         ``bootstrap(provider, site)`` renders the worker's cloud-init; ``providers`` restricts the
         order (a rebalance or shadow launch is Nebius only); a shadow worker skips the shared
-        capacity check and is never counted or routed.
+        capacity check and is never counted or routed; a ``rebalance`` launch (Nebius only) may
+        surge one worker over the limit while it replaces a Lambda worker.
         """
         provider, fleet = await self._fleet_of(owner)
         if provider is not None:  # an earlier (possibly ambiguous) launch: never a second VM
@@ -115,7 +120,7 @@ class FleetChooser:
             order = ("nebius",)
         else:
             async with self.capacity_lock:
-                await self._check_capacity(model, revision)
+                await self._check_capacity(model, revision, surge=rebalance)
         failure = None
         for name in order:
             async with self.locks[name]:
