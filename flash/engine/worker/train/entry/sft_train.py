@@ -123,7 +123,7 @@ def _spot_preemption_guard(*, context: WorkerContext):
         try:
             yield
         except Exception as error:
-            if notice is None or not _preemption.received(notice):
+            if notice is None or not _preemption.received():
                 raise
             raise _worker_perf.RetriableInfraError(
                 f"spot preemption notice received during SFT training ({error})"

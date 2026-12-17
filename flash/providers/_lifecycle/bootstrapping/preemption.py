@@ -23,10 +23,8 @@ WORKER_GRACE_S = 45.0
 TEARDOWN_BY_S = 52.0
 
 
-def write_notice(path: str, *, source: str, save_window_s: float = SAVE_WINDOW_S) -> bool:
-    """Publish the notice once and whole (``os.link`` fails if it exists); True if this call did."""
-    if os.path.exists(path):
-        return False
+def write_notice(path: str, *, source: str, save_window_s: float = SAVE_WINDOW_S) -> None:
+    """Publish the notice once and whole: ``os.link`` fails if another writer got there first."""
     now = time.time()
     temporary = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
@@ -35,9 +33,8 @@ def write_notice(path: str, *, source: str, save_window_s: float = SAVE_WINDOW_S
                 {"source": source, "received_at": now, "save_by": now + save_window_s}, handle
             )
         os.link(temporary, path)
-        return True
     except OSError:
-        return False
+        pass
     finally:
         with contextlib.suppress(OSError):
             os.unlink(temporary)

@@ -27,9 +27,9 @@ def notice_path() -> str | None:
     return os.environ.get(NOTICE_ENV) or None
 
 
-def received(path: str | None = None) -> bool:
+def received() -> bool:
     """Whether this process got SIGTERM or any process published the notice file."""
-    path = notice_path() if path is None else path
+    path = notice_path()
     return _received.is_set() or bool(path and os.path.exists(path))
 
 
@@ -84,8 +84,7 @@ def _collective(value: bool, *, broadcast: bool) -> bool:
 
 def requested() -> bool:
     """Collective: whether any rank has seen the notice. Every rank must call it at the same step."""
-    path = notice_path()
-    return path is not None and _collective(received(path), broadcast=False)
+    return notice_path() is not None and _collective(received(), broadcast=False)
 
 
 def broadcast_decision(decision: bool) -> bool:

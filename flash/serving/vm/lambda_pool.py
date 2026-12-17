@@ -75,7 +75,7 @@ class LambdaPool:
         self.waiters = 0
         self._changed = asyncio.Condition()
         self.capacity = sequence_capacity(model)
-        self.router = None  # reserved.Router once reserved replicas are synced in
+        self.router = reserved.Router()  # reserved slots
         self.affinity = reserved.Router(node=lambda replica: replica.owner)  # on-demand workers
 
     # ---- reserved H100 slots (vm/reserved.py) -------------------------------------------------
@@ -89,8 +89,6 @@ class LambdaPool:
 
     async def sync_reserved(self, serving, transport_factory):
         """Make the pool's reserved replicas match ``serving`` (qualified records by slot)."""
-        if self.router is None:
-            self.router = reserved.Router()
         for slot, record in serving.items():
             replica = self.replicas.get(reserved.owner(slot))
             if replica is not None and (
@@ -124,12 +122,10 @@ class LambdaPool:
 
     async def register_reserved(self, call, key):
         """Register on ``key``'s home slots; succeed if any slot does."""
-        from .reserved import REGISTER_TIMEOUT_SECONDS
-
         homes = self.router.home(self._reserved(), key)
 
         async def bounded(replica):
-            async with asyncio.timeout(REGISTER_TIMEOUT_SECONDS):
+            async with asyncio.timeout(reserved.REGISTER_TIMEOUT_SECONDS):
                 return await call(replica.transport)
 
         results = await asyncio.gather(*(bounded(r) for r in homes), return_exceptions=True)
