@@ -227,7 +227,10 @@ from flash.serving.app.inference_provider import (  # noqa: E402
     capacity_for,
     modal_gpus_for,
 )
-from flash.serving.app.modal_engine import HostedModalEngine  # noqa: E402
+from flash.serving.app.modal_engine import (  # noqa: E402
+    GPU_SNAPSHOT_BASE_MODELS,
+    HostedModalEngine,
+)
 from flash.serving.src.engine.lora_engine import _LoraEngineImpl  # noqa: E402, F401
 
 # ---- One Modal LoraEngine class per GPU tier -----------------------------------------------------
@@ -263,6 +266,7 @@ def _build_engine(
     max_inputs: int,
     target_inputs: int,
     max_capacity: int = 2,
+    snapshot: bool = False,
 ) -> Any:
     """Register a Modal GPU engine class under a stable model name.
 
@@ -273,9 +277,22 @@ def _build_engine(
     class _Engine(implementation):
         base_model: str = modal.parameter()
 
-        @modal.enter()
-        async def load(self) -> None:
-            await self._load()
+        if snapshot:
+            # Boot, warm up and sleep once; Modal snapshots the container after this hook.
+            @modal.enter(snap=True)
+            async def load(self) -> None:
+                await self._load(snapshot=True)
+
+            # Runs in every container, restored or not, before it admits inputs.
+            @modal.enter(snap=False)
+            async def restore(self) -> None:
+                await self._restore_from_snapshot()
+
+        else:
+
+            @modal.enter()
+            async def load(self) -> None:
+                await self._load()
 
         @modal.exit()
         async def shutdown(self) -> None:
@@ -287,6 +304,7 @@ def _build_engine(
             record_dict: dict[str, Any],
             deployment_generation: str | None = None,
         ) -> dict[str, Any]:
+            self._note_input()
             return await self._register(record_dict, deployment_generation)
 
         @modal.method()
@@ -297,6 +315,7 @@ def _build_engine(
             expected_checkpoint: str | None = None,
             generation_id: str | None = None,
         ) -> dict[str, Any]:
+            self._note_input()
             return await self._generate(
                 payload_dict, record_dict, expected_checkpoint, generation_id
             )
@@ -314,6 +333,7 @@ def _build_engine(
         ) -> dict[str, Any]:
             from flash.serving.src.stream_channel.engine import stream_generate_call
 
+            self._note_input()
             # A regular async invocation avoids Modal's generator-output drain on
             # disconnect, which can time out and kill a shared GPU replica.
             return await stream_generate_call(
@@ -334,10 +354,12 @@ def _build_engine(
             model_id: str,
             expected_generation: str | None = None,
         ) -> dict[str, Any]:
+            self._note_input()
             return await self._unregister(org_id, model_id, expected_generation)
 
         @modal.method()
         async def health(self) -> dict[str, Any]:
+            self._note_input()
             result = self._health()
             return await result if hasattr(result, "__await__") else result
 
@@ -353,6 +375,10 @@ def _build_engine(
         "secrets": engine_secrets,
         "volumes": {HOSTING_CACHE_MOUNT: hf_cache_volume},
     }
+    if snapshot:
+        resources.update(
+            enable_memory_snapshot=True, experimental_options={"enable_gpu_snapshot": True}
+        )
     engine = app.cls(
         **resources,
         region="us",
@@ -376,6 +402,7 @@ MODAL_FALLBACK_BY_MODEL: dict[str, Any] = {
         model_engine_name(bm) + "_ModalGPU",
         *_engine_concurrency(bm),
         max_capacity=capacity_for(bm, "modal")[1],
+        snapshot=bm in GPU_SNAPSHOT_BASE_MODELS,
     )
     for bm in base_models()
 }
