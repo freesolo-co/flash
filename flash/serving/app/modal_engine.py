@@ -13,14 +13,16 @@ from flash.serving.src.engine.lora_engine import _LoraEngineImpl
 _DEVICE_NAME_PATTERNS = {"A10G": r"\bA10G?\b"}
 
 # Engines booted from a Modal CPU+GPU memory snapshot (alpha; single-GPU tiers only). Add a model
-# only after a live restore canary on its tiers. Dev canary, 2026-12-16 (restores, failed requests,
-# median first completion after a restore vs a cold boot without a snapshot):
-#   0.8B       18 restores, 0 failed, 5.5 s (A10G; adapter traffic included)
-#   0.8B Base  16 restores, 0 failed, 4.9 s (A10G)
-#   4B         19 restores, 0 failed, 6.4 s (A10G)
-#   9B         15 restores, 0 failed, 8.6 s (L40S; adapter traffic included)
-#   9B Base    52 restores, 0 failed, 9.7-11 s (L40S, A100-80GB; adapter traffic included)
-#   35B-A3B    17 restores, 0 failed, 32 s (H200), vs 340-390 s
+# only after a live restore canary on its tiers. Dev canary 2026-12-16/17, through the dev router,
+# no request failed because of a restore (median first completion after a restore; a cold boot
+# without a snapshot took 95-190 s with warm caches):
+#   0.8B       23 restores: A10G 5.5 s, A100 8.0 s (adapter traffic included)
+#   0.8B Base  23 restores: A10G 4.9 s, A100 6.1 s
+#   4B         27 restores: A10G 6.4 s, L40S 6.8 s, A100 7.6 s
+#   9B         22 restores: L40S 8.6 s, A100 11.4 s (adapter traffic included)
+#   9B Base    58 restores: L40S 9.7 s, A100 10.6 s (adapter traffic included)
+#   35B-A3B    17 restores: H200 32 s
+# On A100, Modal often took a new snapshot instead of restoring (a full-length boot, no failure).
 # Qwen3.8-27B is never canaried and stays off.
 GPU_SNAPSHOT_BASE_MODELS = frozenset(
     {
