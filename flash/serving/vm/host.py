@@ -397,6 +397,8 @@ class VmEnginePool:
                             "in_flight": r.in_flight,
                             "revision": r.revision[:12],
                             "gpu": r.health.get("configured_gpu"),
+                            "affinity_picks": pool.affinity.picks[r.owner],
+                            "affinity_spills": pool.affinity.spills[r.owner],
                             "reserved_slot": r.reserved_slot,
                         }
                         for r in pool.replicas.values()
