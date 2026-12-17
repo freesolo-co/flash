@@ -85,7 +85,23 @@ class Queue:
                 *[self.rows[key][4] if len(self.rows[key]) > 4 else {} for key in keys]
             ),
         }
-        return TensorDict({name: fields[name] for name in select_fields}, batch_size=len(keys))
+        return QueueFields(
+            TensorDict({name: fields[name] for name in select_fields}, batch_size=len(keys))
+        )
+
+
+class QueueFields:
+    """TransferQueue hands non-tensor columns back as a LinkedList (no ``.tolist()``)."""
+
+    def __init__(self, fields):
+        self.fields = fields
+
+    def __getitem__(self, name):
+        column = self.fields[name]
+        return tuple(column) if name in ("uid", "extra_fields") else column
+
+    def select(self, *names):
+        return self.fields.select(*names)
 
 
 class WorkerGroup:

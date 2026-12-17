@@ -273,6 +273,7 @@ def create_app():
             custom,
             env_files,
             envs,
+            judge,
             meta,
             runs,
             score_batches,
@@ -355,6 +356,7 @@ def create_app():
     app.include_router(serving.router)
     app.include_router(score_batches.router)
     app.include_router(adapter_download.router)
+    app.include_router(judge.router)
     return app
 
 

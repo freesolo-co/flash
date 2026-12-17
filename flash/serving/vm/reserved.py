@@ -254,9 +254,8 @@ def least_loaded(slots, load, turn=0):
 
 
 class Router:
-    """Replica choice among routable replicas (load = in-flight, global here: the serving host
-    is a single process). ``node`` names a replica stably: its reserved slot, or for on-demand
-    workers its owner id."""
+    """Replica choice by in-flight load (global: the serving host is one process). ``node`` names
+    a replica stably: its reserved slot, or an on-demand worker's owner id."""
 
     def __init__(self, node=lambda replica: replica.reserved_slot):
         self.node = node
