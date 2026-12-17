@@ -36,7 +36,8 @@ OWNER_LABEL = "flash-serving"
 REFUSAL_SKIP_SECONDS = 600
 PRICE_TTL_SECONDS = 120
 BOOT_DISK_GIB = 279  # NRD disks come in 93-GiB units; the image plus caches fit comfortably
-CREATE_TIMEOUT_SECONDS = 300
+# Create and delete wait for the operation; deleting a running VM first drains it (about 60 s).
+OPERATION_TIMEOUT_SECONDS = 300
 # Storm guard (docs/nebius-spot-serving.md §6).
 SITE_STORM = (2, 30 * 60, 2 * 3600)  # preemptions, within seconds, skip seconds
 MODEL_STORM = (3, 60 * 60, 2 * 3600)
@@ -393,7 +394,7 @@ class NebiusFleet:
                     "instance",
                     "create",
                     body=body,
-                    timeout_s=CREATE_TIMEOUT_SECONDS,
+                    timeout_s=OPERATION_TIMEOUT_SECONDS,
                     profile=site.profile,
                 )
             except NebiusApiError as exc:
@@ -498,10 +499,9 @@ class NebiusFleet:
         await self.ledger.put(owner, record)
 
     async def _delete(self, site, instance_id):
+        delete = ("compute", "instance", "delete", "--id", instance_id)
         try:
-            await self.cli.call(
-                "compute", "instance", "delete", "--id", instance_id, profile=site.profile
-            )
+            await self.cli.call(*delete, timeout_s=OPERATION_TIMEOUT_SECONDS, profile=site.profile)
         except NebiusApiError as exc:
             if exc.code != "NotFound":
                 raise

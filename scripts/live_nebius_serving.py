@@ -212,8 +212,11 @@ async def main_async(args):
         for _, _, transport in workers:
             await transport.aclose()
         async for owner, _ in ledger.items():  # noqa: PERF102 - async ledger
-            await spot.release(owner)  # deletes the VM by ownership
-            print(f"{owner[:8]}: deleted")
+            try:
+                await spot.release(owner)  # deletes the VM by ownership
+                print(f"{owner[:8]}: deleted")
+            except Exception as exc:  # keep deleting the others; reap or an operator finishes it
+                print(f"{owner[:8]}: DELETE FAILED, check Nebius: {exc!r}")
 
 
 def main():

@@ -120,6 +120,7 @@ class FakeCli:
             for item in rows:
                 if item["metadata"]["id"] == rid:
                     if verb == "delete":
+                        assert timeout_s >= 120, "deleting a running VM drains it first"
                         self.deleted.append(rid)
                         item["status"]["state"] = "DELETING"
                         return {}
