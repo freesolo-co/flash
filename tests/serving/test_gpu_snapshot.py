@@ -363,8 +363,12 @@ def test_only_completed_generations_pass_probation(monkeypatch) -> None:
         yield {"type": "final"}
 
     async def drain() -> None:
-        async for _ in engine._stream_generate({}):
-            pass
+        # Like stream_channel: stop at the final event and close the generator.
+        stream = engine._stream_generate({})
+        async for event in stream:
+            if event["type"] == "final":
+                break
+        await stream.aclose()
 
     monkeypatch.setattr(generation, "generate", failing)
     monkeypatch.setattr(generation, "stream_generate", failing_stream)

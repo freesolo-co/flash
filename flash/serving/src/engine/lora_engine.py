@@ -748,8 +748,10 @@ class _LoraEngineImpl(TextPromptTokenizer):
         )
         try:
             async for event in stream:
+                # The stream consumer closes this generator once it has the final event.
+                if isinstance(event, dict) and event.get("type") == "final":
+                    self._note_generation_succeeded()
                 yield event
-            self._note_generation_succeeded()
         finally:
             try:
                 close = getattr(stream, "aclose", None)
