@@ -935,3 +935,36 @@ def test_an_adopted_surge_still_replaces_a_lambda_worker(monkeypatch):
         assert [r.owner for r in lambdas if r.retiring] == ["l2"]  # one, not more
 
     run(go())
+
+
+def test_a_slow_spot_reap_never_holds_up_scaling(tmp_path, monkeypatch):
+    async def go():
+        host = _host(tmp_path, settings(US), "reap")
+        monkeypatch.setattr(host_module, "TICK_SECONDS", 0.01)
+        monkeypatch.setattr(host_module, "RECONCILE_SECONDS", 0.01)
+        reconciled, stuck = [], asyncio.Event()
+
+        async def nothing(*args):
+            return None
+
+        async def reconcile():
+            reconciled.append(1)
+
+        async def slow_reap():
+            await stuck.wait()  # behind a 300 s Spot create
+
+        monkeypatch.setattr(host.capacity, "activate", nothing)
+        monkeypatch.setattr(host.capacity, "reconcile", reconcile)
+        monkeypatch.setattr(host, "_adopt", nothing)
+        monkeypatch.setattr(host.fleet, "reap", slow_reap)
+        for pool in host.pools.values():
+            monkeypatch.setattr(pool, "tick", nothing)
+        await host.start()
+        await asyncio.sleep(0.2)
+        assert len(reconciled) > 3
+        host.shutting_down = True
+        for task in host._tasks:
+            task.cancel()
+        await asyncio.gather(*host._tasks, return_exceptions=True)
+
+    run(go())

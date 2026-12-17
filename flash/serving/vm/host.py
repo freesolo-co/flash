@@ -187,26 +187,37 @@ class VmEnginePool:
                 logger.warning("Capacity activation failed (%r); retrying", exc)
                 await asyncio.sleep(ACTIVATE_RETRY_SECONDS)
         await self._adopt()
+        if self._chooser:
+            # Its own loop: reaping waits on each provider's lock, which a Spot create or delete
+            # holds for up to 300 s, and must never hold up scaling.
+            self._tasks.append(asyncio.create_task(self._reap_loop()))
         last_reconcile = 0.0
         while True:
             try:
                 if time.monotonic() - last_reconcile >= RECONCILE_SECONDS:
                     last_reconcile = time.monotonic()
-                    if self._chooser:
-                        reaped = await self.fleet.reap()  # per-provider locks
-                        async with self._lock:
-                            await self.capacity.reconcile()
-                    else:
-                        async with self._lock:
-                            reaped = await self.fleet.reap()
-                            await self.capacity.reconcile()
-                    if reaped.get("expired_owners"):
-                        logger.warning("Reaped %s expired Lambda leases", reaped["expired_owners"])
+                    async with self._lock:
+                        if not self._chooser:
+                            self._log_reaped(await self.fleet.reap())
+                        await self.capacity.reconcile()
                 for pool in self.pools.values():
                     await pool.tick()
             except Exception:
                 logger.exception("Serving host control tick failed")
             await asyncio.sleep(TICK_SECONDS)
+
+    async def _reap_loop(self):
+        while True:
+            try:
+                self._log_reaped(await self.fleet.reap())
+            except Exception:
+                logger.exception("Serving host reap failed")
+            await asyncio.sleep(RECONCILE_SECONDS)
+
+    @staticmethod
+    def _log_reaped(reaped):
+        if reaped.get("expired_owners"):
+            logger.warning("Reaped %s expired serving leases", reaped["expired_owners"])
 
     async def _adopt(self):
         """Resume heartbeats for this host's live leases after a restart (no orphaned GPUs).

@@ -174,6 +174,7 @@ def test_engine_never_migrates_a_finished_choice(modal_app_module):
         ("END", "the EN", True),  # the resume point may sit inside "END"
         (["xyz", "END"], "the E", True),
         ("END", "the end", False),
+        ("END", "helloEND", True),  # the stop was generated: the generation already ended
         ("END", "the ", False),
     ],
 )

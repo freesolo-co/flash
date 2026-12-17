@@ -555,8 +555,8 @@ def _seed_resume(
     if tokenizer is None:
         raise ResumeUnsupportedError("resume needs the engine tokenizer")
     generated = tokenizer.decode(resume_ids, skip_special_tokens=True)
-    if payload.stop and _stop_may_span(generated, payload.stop):
-        raise ResumeUnsupportedError("a stop sequence may span the resume point")
+    if payload.stop and _stop_blocks_resume(generated, payload.stop):
+        raise ResumeUnsupportedError("a stop sequence is in or may span the resumed text")
     completion_ids.extend(resume_ids)
     choice_state[0]["token_ids"].extend(resume_ids)
     choice_state[0]["text"] = resume_text
@@ -568,12 +568,14 @@ def _seed_resume(
     return visible[len(resume_text) :].rstrip("\ufffd")
 
 
-def _stop_may_span(text: str, stop: str | list[str] | None) -> bool:
-    """Whether ``text`` ends inside a stop sequence, which the resumed request could not match:
-    vLLM matches stops against its own output only. A stop wholly inside ``text`` already ended the
-    earlier generation, so only a proper prefix at the end matters."""
+def _stop_blocks_resume(text: str, stop: str | list[str] | None) -> bool:
+    """Whether a stop sequence is in ``text`` (the generation already ended: resuming would expose
+    it and continue past it) or may span its end (vLLM matches stops only in its own output)."""
     stops = [stop] if isinstance(stop, str) else list(stop or [])
-    return any(text.endswith(value[:k]) for value in stops for k in range(1, len(value)))
+    return any(
+        value in text or any(text.endswith(value[:k]) for k in range(1, len(value)))
+        for value in stops
+    )
 
 
 def _stream_tool_parsers(payload: OpenAIGenerateRequest) -> dict[int, Any]:
