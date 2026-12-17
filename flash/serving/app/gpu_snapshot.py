@@ -14,7 +14,9 @@ Lifecycle when a model is listed in ``GPU_SNAPSHOT_BASE_MODELS``:
 - ``snap=False`` (runs after every restore, and right after the snapshot is first taken): close
   pooled HTTP sessions, rebuild every per-replica object (replica id, settings from the restored
   environment, adapter registry, locks, LoRA entries, prompt cache), ``wake_up()`` (re-allocates and
-  zeroes the KV cache, resets FP8 KV scales), prove one greedy token, then start the liveness monitor.
+  zeroes the KV cache, resets FP8 KV scales), prove one greedy token, then start the liveness monitor
+  and the restore probation (``restore_guard``: until its first generation finishes, a replica that
+  gets no input or whose engine stalls exits so Modal starts a fresh container).
 
 No adapter is ever loaded before the snapshot: warmup uses the base model only, so a restore holds no
 tenant state. A redeploy (new code or config) re-snapshots on the next cold starts; if a GPU restore
@@ -25,14 +27,16 @@ from typing import Any
 
 # Base models whose Modal engines snapshot. Only single-GPU engines qualify (Modal: multi-GPU
 # snapshots are "generally incompatible"). Each entry needs a live restore canary on its tiers.
-# Empty (off) by default. 9B Base, 2026-12-16 (scripts/benchmark_gpu_snapshot.py, isolated app):
-# a restore cut cold start to first completion from 121-136 s to 11-14 s on H100 and from
-# 120-147 s to 12-16 s on L40S, base and LoRA, with base greedy tokens and logprobs bit-identical
-# to the same engine booted without a snapshot. But 2 of ~20 restores misbehaved: one L40S restore
-# died ("futex facility returned an unexpected error code"; Modal retried without the snapshot and
-# the request took 585 s), and one H100 restored container never took its queued input. Turn it on
-# per model once a dev-deployment canary shows a restore failure rate that beats that fallback cost.
-GPU_SNAPSHOT_BASE_MODELS: frozenset[str] = frozenset()
+# 9B Base, 2026-12-16. Isolated bench (scripts/benchmark_gpu_snapshot.py): a restore cut cold start
+# to first completion from 121-136 s to 11-14 s on H100 and from 120-147 s to 12-16 s on L40S, with
+# base greedy tokens and logprobs bit-identical to the same engine booted without a snapshot; 2 of
+# ~20 restores misbehaved (an L40S restore died in Modal's runtime with "futex facility returned an
+# unexpected error code" and fell back to a 585 s boot; an H100 replica woke but held its request,
+# which restore_guard now bounds). Dev-deployment canary through the dev router (8 concurrent base +
+# real-adapter requests per cold start): 42 restores on L40S and A100-80GB, 0 failed requests,
+# first completion median 9.7 s (max 26.6 s). The first cold start per GPU type after a deploy takes
+# the snapshot (176-459 s), and Modal re-took one on 2 of 44 later placements (188 s, 252 s).
+GPU_SNAPSHOT_BASE_MODELS: frozenset[str] = frozenset({"Qwen/Qwen3.5-9B-Base"})
 
 # Set in the engine process before vLLM spawns EngineCore, so both processes inherit them.
 SNAPSHOT_ENGINE_ENVIRONMENT: dict[str, str] = {
