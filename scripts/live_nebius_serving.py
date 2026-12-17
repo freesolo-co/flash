@@ -217,6 +217,98 @@ async def preempt(args, state):
     await transport.aclose()
 
 
+async def resume(args, states):
+    """Stream through the real router (VmEnginePool) over two live workers; preempt the first."""
+    import logging
+    from types import SimpleNamespace
+
+    from flash.serving.vm import host as host_module
+    from flash.serving.vm.lambda_pool import Replica
+
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(message)s")
+    first, second = states
+    pool = host_module.VmEnginePool(
+        environment="dev", revision="0" * 40, credentials={},
+        database_path=f"/tmp/nst/router-{uuid.uuid4().hex[:6]}.db",
+        lambda_control=False, deepseek_scaler=False,
+        modal_engine=lambda model: (_ for _ in ()).throw(RuntimeError("no Modal in this test")),
+        deepinfer=SimpleNamespace(aclose=lambda: None),
+    )
+
+    async def choose(model):
+        return "lambda"
+
+    pool.selection.choose = choose
+    lambda_pool = pool.pools[MODEL]
+    replicas = {}
+    for name, state in (("A", first), ("B", second)):
+        replica = Replica(name, MODEL, "0" * 40, state["tls"])
+        replica.ready = replica.launched = True
+        replica.transport = WorkerTransport(state["ip"], state["tls"])
+        lambda_pool.replicas[name] = replicas[name] = replica
+    replicas["B"].in_flight = 1  # the stream starts on A
+    # A base model keeps counting until max_tokens, so the stream outlives the drain grace.
+    body = request("1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,", args.max_tokens)
+    pool._body = lambda payload, record, checkpoint: body
+
+    started = time.perf_counter()
+    stamp = lambda: round(time.perf_counter() - started, 1)  # noqa: E731
+    stop_at, health_log = None, []
+
+    async def preempt_first():
+        nonlocal stop_at
+        await asyncio.sleep(args.after)
+        replicas["B"].in_flight = 0
+        stop_at = stamp()
+        print(f"{stop_at}s: stopping A (Nebius stop = ACPI shutdown, the preemption path)")
+        await asyncio.to_thread(call, "compute", "instance", "stop", "--id", first["instance_id"],
+                                timeout_s=300, profile=first["profile"])
+        print(f"{stamp()}s: A stop returned")
+
+    async def watch_first():
+        probe = WorkerTransport(first["ip"], first["tls"])
+        while True:
+            try:
+                async with asyncio.timeout(3):
+                    health = await probe.call("/health")
+                health_log.append((stamp(), "draining" if health.get("draining") else "serving"))
+            except Exception as exc:
+                health_log.append((stamp(), type(exc).__name__))
+            await asyncio.sleep(1)
+
+    preempt, watch = asyncio.create_task(preempt_first()), asyncio.create_task(watch_first())
+    events, outcome, owners_text = [], "completed", {"before": "", "after": ""}
+    try:
+        async for event in pool.stream_generate(MODEL, SimpleNamespace(generation_id=body["generation_id"]), None):
+            events.append((stamp(), event))
+            if event.get("type") == "delta":
+                owners_text["before" if stop_at is None else "after"] += event.get("text", "")
+    except Exception as exc:
+        outcome = f"CLIENT ERROR {type(exc).__name__}: {exc}"
+    watch.cancel()
+    await preempt
+    kinds = [e.get("type") for _, e in events]
+    deltas = [(t, e) for t, e in events if e.get("type") == "delta"]
+    gaps = [round(b[0] - a[0], 1) for a, b in zip(deltas, deltas[1:])]
+    final = events[-1][1] if events else {}
+    text = "".join(e.get("text", "") for _, e in deltas)
+    transitions = [h for i, h in enumerate(health_log) if i == 0 or h[1] != health_log[i - 1][1]]
+    print(f"client outcome: {outcome}")
+    print(f"events: {len(events)} ({kinds.count('ready')} ready, {kinds.count('delta')} delta, "
+          f"final={kinds[-1:] == ['final']})")
+    print(f"A /health transitions: {transitions}")
+    print(f"largest pause between deltas: {max(gaps) if gaps else None}s at "
+          f"{deltas[gaps.index(max(gaps)) + 1][0] if gaps else None}s")
+    print(f"final: finish={final.get('choices', [{}])[0].get('finish_reason')} prompt_tokens="
+          f"{final.get('prompt_tokens')} completion_tokens={final.get('completion_tokens')} "
+          f"delta tokens={sum(len(e.get('token_ids') or []) for _, e in deltas)}")
+    print(f"final text == streamed text: {final.get('choices', [{}])[0].get('text') == text}")
+    seam = len(owners_text["before"])
+    print(f"text around the stop request: ...{text[max(0, seam - 150):seam]!r} || {text[seam:seam + 150]!r}...")
+    for replica in replicas.values():
+        await replica.transport.aclose()
+
+
 def delete(args, state):
     call("compute", "instance", "delete", "--id", state["instance_id"], timeout_s=300, profile=state["profile"])
     print("deleted", state["instance_id"])
@@ -224,7 +316,9 @@ def delete(args, state):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("step", choices=["launch", "wait", "probe", "preempt", "delete", "show"])
+    parser.add_argument("step", choices=["launch", "wait", "probe", "preempt", "resume", "delete", "show"])
+    parser.add_argument("--second", default="")
+    parser.add_argument("--max-tokens", type=int, default=12000)
     parser.add_argument("--state", required=True)
     parser.add_argument("--gpu", default="H100")
     parser.add_argument("--region", default="us-central1")
@@ -247,6 +341,8 @@ def main():
             asyncio.run(probe(args, state))
         elif args.step == "preempt":
             asyncio.run(preempt(args, state))
+        elif args.step == "resume":
+            asyncio.run(resume(args, (state, json.loads(Path(args.second).read_text()))))
         elif args.step == "delete":
             delete(args, state)
         else:
