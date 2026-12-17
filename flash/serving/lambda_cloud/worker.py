@@ -279,16 +279,16 @@ def create_app(engine, token, *, canary_lane=None, drain=None):
                         await leases.check(args[-1])
 
                     generator = engine._stream_generate(
-                        *args, pre_generate_check=check_lease, **_resume_kwargs(body)
+                        *args,
+                        pre_generate_check=check_lease,
+                        # The engine hands the generation back between native batches once the
+                        # drain grace runs out (a ``migrate`` event, then the stream ends).
+                        migrate_check=lambda: drain.migrate_now,
+                        **_resume_kwargs(body),
                     )
                     try:
                         async for event in generator:
                             yield json.dumps(event, allow_nan=False) + "\n"
-                            if drain.migrate_now and event.get("type") != "final":
-                                # Closing the generator aborts it in the engine; everything it
-                                # produced was sent, so the router continues from here elsewhere.
-                                yield json.dumps({"type": "migrate"}) + "\n"
-                                return
                     finally:
                         await generator.aclose()
             except ValueError as exc:

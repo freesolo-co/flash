@@ -108,23 +108,10 @@ def launch(args, state):
         public_ip=True,
     )
     started = time.time()
-    result = call("compute", "instance", "create", body=body, timeout_s=300, profile=args.profile)
-    instance_id = result.get("resource_id") or result.get("metadata", {}).get("id")
-    if not instance_id:
-        # the CLI returns the operation; find the VM by name
-        rows = call(
-            "compute",
-            "instance",
-            "get-by-name",
-            "--parent-id",
-            args.project,
-            "--name",
-            name,
-            profile=args.profile,
-        )
-        instance_id = rows["metadata"]["id"]
+    # Record the identity first: if the create's response is lost, ``delete`` still finds the VM
+    # by name (training's cleanup never matches the flash-serving-test label).
     state.update(
-        instance_id=instance_id,
+        instance_id=None,
         name=name,
         tls=tls,
         profile=args.profile,
@@ -135,6 +122,17 @@ def launch(args, state):
         live=str(price),
         created=started,
     )
+    save_state(args, state)
+    instance_id = None
+    try:
+        result = call(
+            "compute", "instance", "create", body=body, timeout_s=300, profile=args.profile
+        )
+        instance_id = result.get("resource_id") or result.get("metadata", {}).get("id")
+    finally:
+        instance_id = instance_id or find_by_name(state)
+        state["instance_id"] = instance_id
+        save_state(args, state)
     print(f"created {name} {instance_id} in {time.time() - started:.0f}s")
 
 
@@ -505,17 +503,45 @@ async def fleet(args, state):
     await transport.aclose()
 
 
+def find_by_name(state):
+    """The VM's id by its recorded name, or None if Nebius never created it."""
+    try:
+        item = call(
+            "compute",
+            "instance",
+            "get-by-name",
+            "--parent-id",
+            state["project"],
+            "--name",
+            state["name"],
+            profile=state["profile"],
+        )
+    except Exception:
+        return None
+    return item.get("metadata", {}).get("id")
+
+
+def save_state(args, state):
+    path = Path(args.state)
+    path.write_text(json.dumps(state))
+    path.chmod(0o600)
+
+
 def delete(args, state):
+    instance_id = state.get("instance_id") or find_by_name(state)
+    if not instance_id:
+        print("no VM named", state.get("name"))
+        return
     call(
         "compute",
         "instance",
         "delete",
         "--id",
-        state["instance_id"],
+        instance_id,
         timeout_s=300,
         profile=state["profile"],
     )
-    print("deleted", state["instance_id"])
+    print("deleted", instance_id)
 
 
 def main():
@@ -558,8 +584,7 @@ def main():
             item = instance(state)
             print(json.dumps({"state": item.get("status", {}).get("state"), "ip": address(item)}))
     finally:
-        path.write_text(json.dumps(state))
-        path.chmod(0o600)
+        save_state(args, state)
 
 
 if __name__ == "__main__":

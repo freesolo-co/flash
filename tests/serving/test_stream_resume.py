@@ -1,6 +1,7 @@
 """Spot preemption: draining workers hand generations back and the router resumes them elsewhere."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -10,6 +11,7 @@ from fastapi.testclient import TestClient
 from flash.serving.lambda_cloud.transport import WorkerError, check_response
 from flash.serving.lambda_cloud.worker import Drain, create_app
 from flash.serving.src.io.schemas import internal_adapter_payload
+from flash.serving.vm import host as host_module
 from flash.serving.vm.resume import MAX_STREAM_RESUMES, StreamProgress
 from tests.serving import test_serve_structured_outputs as structured_helpers
 from tests.serving.test_lambda_worker import fake_engine
@@ -129,6 +131,47 @@ def test_unsupported_resumes_are_refused(modal_app_module, payload, resume, matc
     assert eng.engine.prompts == []  # refused before any GPU work
 
 
+def _two_batches(first_finish=None):
+    return [
+        _batch([ord("a")], "a", first_finish, prompt=[1]),
+        _batch([ord("b")], "b", "stop", prompt=[1]),
+    ]
+
+
+def test_engine_migrates_between_native_batches_only(modal_app_module):
+    eng = _resumed_engine(modal_app_module, _two_batches())
+    events = _stream(eng, {"model_id": "r1", "prompt": "x"}, migrate_check=lambda: True)
+    # the whole first batch went out, then the hand-back; the second batch was never read
+    assert [e["type"] for e in events] == ["ready", "delta", "migrate"]
+
+
+def test_engine_never_migrates_a_finished_choice(modal_app_module):
+    eng = _resumed_engine(modal_app_module, [_batch([ord("a")], "a", "stop", prompt=[1])])
+    events = _stream(eng, {"model_id": "r1", "prompt": "x"}, migrate_check=lambda: True)
+    assert [e["type"] for e in events] == ["ready", "delta", "choice_finished", "final"]
+
+
+@pytest.mark.parametrize(
+    ("stop", "generated", "refused"),
+    [
+        ("END", "the EN", True),  # the resume point may sit inside "END"
+        (["xyz", "END"], "the E", True),
+        ("END", "the end", False),
+        ("END", "the ", False),
+    ],
+)
+def test_resume_is_refused_inside_a_stop_sequence(modal_app_module, stop, generated, refused):
+    tokens = [ord(c) for c in generated]
+    eng = _resumed_engine(modal_app_module, [_batch([ord("!")], "!", "stop", prompt=[1])])
+    payload = {"model_id": "r1", "prompt": "hi", "max_tokens": 50, "stop": stop}
+    resume = {"token_ids": tokens, "text": generated}
+    if refused:
+        with pytest.raises(ValueError, match="stop sequence"):
+            _stream(eng, payload, resume=resume)
+    else:
+        assert _stream(eng, payload, resume=resume)[-1]["type"] == "final"
+
+
 # ---- router: progress and resume -----------------------------------------------------------------
 def test_progress_tracks_what_the_client_received():
     progress = StreamProgress()
@@ -141,6 +184,54 @@ def test_progress_tracks_what_the_client_received():
     assert progress.can_resume()
     progress.forward({"type": "delta", "index": 1, "text": "", "token_ids": [9]})
     assert not progress.can_resume()  # multi-choice streams are not resumed
+
+
+def test_resumed_usage_keeps_the_original_cache_and_timings():
+    progress = StreamProgress()
+    usage = {"cached_tokens": 30, "cached_tokens_reported": True, "time_to_first_token_seconds": 0.2}
+    progress.forward({"type": "ready", **usage, "inference_time_seconds": 0.2})
+    progress.forward(
+        {"type": "delta", "text": "a", "token_ids": [1], **usage, "inference_time_seconds": 5.0}
+    )
+    progress.begin_resume(WorkerError("gone"))
+    resumed = progress.forward(
+        {
+            "type": "final",
+            "cached_tokens": 0,  # the resume target's cache was cold
+            "cached_tokens_reported": True,
+            "time_to_first_token_seconds": 1.5,
+            "queue_wait_seconds": 0.4,  # the original reported none
+            "inference_time_seconds": 2.0,
+        }
+    )
+    assert resumed["cached_tokens"] == 30
+    assert resumed["time_to_first_token_seconds"] == 0.2
+    assert "queue_wait_seconds" not in resumed
+    assert resumed["inference_time_seconds"] == 7.0
+
+
+def test_a_reserved_pool_never_resumes_on_modal(tmp_path, monkeypatch):
+    async def go():
+        pool, _ = make_pool(tmp_path)
+        force_lambda(pool)
+        original = WorkerError("gone", 502)
+        lp = lambda_pool_with(
+            pool,
+            {"a": _BreakingTransport("a", [_broken([_delta("ab", [1, 2])], original)])},
+        )
+        lp.replicas["a"].reserved_slot = 1  # a reserved (exclusive) pool
+        monkeypatch.setattr(host_module, "RESUME_WAIT_SECONDS", 0.05)
+
+        async def modal_resume(*args):
+            raise AssertionError("a reserved pool must not fall back to Modal")
+            yield
+
+        monkeypatch.setattr(pool, "_modal_resume_stream", modal_resume)
+        with pytest.raises(WorkerError) as raised:
+            await _collect(pool)
+        assert raised.value is original
+
+    run(go())
 
 
 class _StreamTransport(FakeTransport):
@@ -368,15 +459,16 @@ def test_draining_worker_refuses_new_generations_but_renews_running_ones():
         assert renewed.json() == {"ok": True}
 
 
-def test_migrating_worker_ends_streams_with_migrate_after_sent_output():
+def test_worker_gives_the_engine_its_drain_state_as_migrate_check():
     engine = fake_engine()
+    checks = []
 
-    async def stream(*args, **kwargs):
+    async def stream(*args, migrate_check, **kwargs):
         yield {"type": "ready"}
+        checks.append(migrate_check())
         drain.migrating.set()  # the drain grace runs out mid-generation
-        yield {"type": "delta", "text": "a"}
-        yield {"type": "delta", "text": "b"}
-        yield {"type": "final"}
+        checks.append(migrate_check())
+        yield {"type": "migrate"}
 
     engine._stream_generate = stream
     drain, app = _draining_app(engine)
@@ -384,9 +476,8 @@ def test_migrating_worker_ends_streams_with_migrate_after_sent_output():
     with TestClient(app) as client:
         client.post("/lease", json={"generation_id": "g1"}, headers=headers)
         lines = client.post("/stream", json=BODY, headers=headers).text.splitlines()
-    import json
-
-    assert [json.loads(line)["type"] for line in lines] == ["ready", "delta", "migrate"]
+    assert checks == [False, True]
+    assert [json.loads(line)["type"] for line in lines] == ["ready", "migrate"]
 
 
 def test_worker_forwards_resume_to_the_engine():

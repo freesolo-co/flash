@@ -114,8 +114,9 @@ and the serving reaper only touches `flash-serving` VMs of its own environment.
 
 **Launch:**
 1. Ledger-first, at most once per owner, exactly as `Fleet.launch`.
-2. Candidates: every (site, GPU) with the GPU allowed for the model (the model's `lambda_gpus`
-   policy ∩ {H100, H200}), a live price ≤ `FLASH_VM_NEBIUS_MAX_USD` ($2.00), a free public
+2. Candidates: every (site, GPU) with the GPU allowed for the model (its resolved Lambda
+   placements, `lambda_cloud.config.placements`, ∩ {H100, H200}; an empty `lambda_gpus` policy
+   means the qualified defaults, not none), a live price ≤ `FLASH_VM_NEBIUS_MAX_USD` ($2.00), a free public
    IP, and preemptible headroom: `in_use + 1 ≤ preemptible_vm_limit − training_reserve` and the
    site's serving VMs below `serving_vm_limit`. Cheapest first, then site order (US first). With
    none, raise `NoCapacityError` and the chooser takes Lambda. At $2.00, H200 is used only when
@@ -144,53 +145,52 @@ serving VMs as used slots (it already counts every preemptible VM), so it simply
 
 ### 3. Preemption and resume
 
-Nebius sends SIGTERM to a preemptible VM 60 s before it stops it (ACPI shutdown: systemd stops
-Docker, which stops the container). Goal: **no client-visible error** for a preempted generation.
+Nebius sends SIGTERM to a preemptible VM about 60 s before it stops it (`stop` and `delete` do
+the same; measured: the worker sees it 4–5 s after the API call). Goal: **no client-visible
+error** for a preempted generation.
 
-**Worker (on SIGTERM):**
-- Enter `draining`: `/health` reports it; `/lease` for a new generation returns a retryable 503.
-  The container runs with `--stop-timeout 55` (Docker's default 10 s would SIGKILL it mid-drain).
-- Generations that finish within `DRAIN_GRACE_S` (20 s) finish normally.
-- At 20 s, every remaining generation is aborted at a token boundary and its stream ends with
-  `{"type": "migrate"}` after the last delta. The worker has sent everything it generated; nothing
-  is lost. Non-streamed `/generate` calls return `{"migrate": true}`.
-- The rest of the 60 s is margin for the router to have read every byte.
+**Worker (`lambda_cloud/worker.py`), on SIGTERM:**
+- `draining`: `/health` reports it, and `/lease` refuses a new generation with a retryable 503
+  `draining`, while leases of running generations keep renewing. The container runs with
+  `--stop-timeout 55` and dockerd with `shutdown-timeout` 55, so nothing is killed mid-drain.
+- Generations that finish within `DRAIN_GRACE_SECONDS` (20 s) finish normally.
+- After 20 s the engine hands each remaining stream back with `{"type": "migrate"}`. It does this
+  **between native output batches only** (`migrate_check`) and never once a choice has finished,
+  so a completed batch and its terminal events are always delivered. Buffered `/generate` calls
+  are refused with a retryable 503 `migrate`.
 
-**Host (router):**
-- A `draining` health or a 503 lease takes the replica out of routing at once. The pool counts it
-  as gone and launches a replacement (Nebius first, then Lambda). Until then `SharedCapacity`
-  sends overflow to Modal as it already does.
-- The host already receives each delta's `token_ids`. Per generation it keeps the completion token
-  ids sent to the client so far. On `migrate`, **or on any mid-stream worker failure** (a
-  connection drop, or a stream ending without `final`; this also covers Lambda and hard VM loss),
-  it resumes:
-  - Pick another ready replica at the same revision (any provider). Wait up to
-    `RESUME_WAIT_S` (60 s) for one. The Modal engines run the same engine code, so a Modal
-    engine at the same revision is also a valid target.
-  - Send the original payload plus `resume: {"completion_token_ids": [...]}` under a fresh
-    generation id. Keep streaming the new deltas into the same client stream, so the client sees one
-    uninterrupted response, only with a pause.
-  - At most 2 resumes per generation. A third failure is the existing 502 error event.
-- Usage: one usage fact per client request, with prompt tokens once and completion tokens = all
-  tokens sent. The extra prefill of a resume is absorbed, not billed.
-- Non-streamed `/generate`: the client has seen nothing, so a migrated or failed call is simply
-  run again from the start on another replica. It counts against the same 2-retry budget.
+**Router (`vm/host.py`, `vm/resume.py`):**
+- A refused lease or a migrated stream takes the replica out of routing at once
+  (`mark_draining`), and a `draining` health does the same at the next heartbeat. The pool then
+  treats it as gone and launches a replacement.
+- `StreamProgress` keeps the completion token ids of every `delta` **and** `usage_progress`
+  event (a tool call being parsed sends its tokens as `usage_progress`), plus the visible text.
+  On `migrate`, **or on any failure after output started** (a dropped connection, or a stream
+  ending without `final`), it resumes:
+  - on another replica of the pool, waiting up to `RESUME_WAIT_SECONDS` (60 s). When the pool
+    has no other replica, a Modal engine takes it (the same engine code), except for an
+    `exclusive` (reserved) pool, which never falls back to Modal;
+  - with the same generation id and the original payload plus
+    `resume: {"token_ids": [...], "text": "..."}`, feeding the new events into the same client
+    stream. The resumed engine's second `ready` is dropped;
+  - at most `MAX_STREAM_RESUMES` (2) times. Then, or when the target refuses the resume, the
+    client gets the original failure, as before.
+- Usage stays that of one request: prompt tokens once, completion tokens = all tokens. The
+  original engine's prompt-cache counts and first-token and queue timings are kept on every
+  resumed event, and inference time continues from where it was.
+- A failure before any output is retried once on another replica, as before.
 
-**Engine (`flash/serving/src/engine/generation.py`), `resume` handling:**
-- The prompt becomes the rendered prompt token ids + the previous completion token ids (a
-  `TokensPrompt`). `max_tokens` is reduced by their count.
-- The streaming state (incremental detokenizer, stop-string matcher, reasoning `<think>` state,
-  tool-call parser, reasoning-token counter) is first fed the previous ids with output
-  suppressed, so the first new delta joins seamlessly. A stop string that spans the seam is still
-  caught, and no partial UTF-8 is re-emitted.
-- `n > 1`: each choice keeps its own ids; the resumed request continues each unfinished choice.
-- **Structured outputs and forced tool choice:** the grammar must resume mid-way. The engine
-  advances a fresh grammar matcher through the previous ids before sampling (xgrammar
-  `accept_token`). If the installed vLLM cannot start a request from an advanced matcher, these
-  requests fall back to the old behaviour (an error after output) and are counted in a
-  `resume_unsupported` metric. This is the only known gap, and the dev soak measures how often it happens.
-- Seeded sampling: the continuation is not bit-identical to an uninterrupted run (new RNG state).
-  It is still a valid sample.
+**Engine (`src/engine/generation.py`), `resume`:**
+- The prompt becomes the rendered prompt token ids + the resumed token ids, and `max_tokens` is
+  reduced by their count. Usage subtracts them from the prompt again (`prompt_offset`).
+- The tool-call parser and the reasoning-token counter are fed the resumed tokens first. Text the
+  earlier worker generated but had not released yet (partial UTF-8) is emitted first, so the
+  client's text is complete.
+- **Refused (the client gets the original failure):** structured outputs and forced tool choice
+  (the grammar would restart), image prompts, `n > 1`, no tokens left, and a resume point that may
+  sit inside a stop sequence (the generated text ends with a proper prefix of a stop string: vLLM
+  matches stops only against its own output).
+- Seeded sampling: the continuation is a valid sample, not bit-identical to an uninterrupted run.
 
 ### 4. Worker boot on Nebius
 
@@ -237,28 +237,19 @@ GPU billing today, so the hourly price is for ops visibility only.
 - A model that loses ≥ 3 spot replicas in 1 h launches only on Lambda for 2 h. Running spot
   replicas keep serving until they go.
 
-### 7. Rollout
+### 7. Switching on (operator)
 
-1. **Code + tests (into `dev`, one PR per step):**
-   a. Worker drain + `migrate` + `--stop-timeout`, and host resume with engine `resume`
-      support. This is useful for Lambda and Modal failures too, so it ships first and on its own,
-      with tests for seam detokenization, stop strings across the seam, think/tool parser state,
-      `n > 1`, structured outputs, usage totals and the 2-resume limit.
-   b. `NebiusFleet` + chooser/rebalance/retire order + per-fleet lock, tested against a fake
-      `nebius` CLI: launch, ambiguous create, quota refusal → next site → Lambda, preemption →
-      replacement, STOPPED reaped, `training_reserve` respected, isolation from training labels.
-   The full serving and Nebius provider suites must pass unchanged.
-2. **Dev soak:** dev serving host, `shadow`, one spot replica (H100, us-central1) for 24–48 h.
-   Measure boot-to-ready (cold and with the cache), preemptions per day, and notice-to-stop
-   timing. Then `serve` on dev under a load test, stopping the VM mid-stream (`nebius compute
-   instance stop`, the same SIGTERM path) to check that clients see no error and the text is
-   seamless across the cut.
-3. **Main:** `serve` for the on-demand pools. Watch Lambda vs Nebius replica-hours,
-   resumes/day, `resume_unsupported`, and the client stream error rate.
+Decided 2026-12-16: all four existing CLI profiles (`flash`, `flash-2`, `flash-3`, `flash-4`),
+`training_reserve` 2 and `serving_vm_limit` 4 per site, US sites first, cap $2.00.
 
-## Remaining questions
+1. Merge to `dev`, promote to `main` (the serving host image then carries the `nebius` CLI).
+2. On cpu-services, copy the four profiles (the deployment host's Flash container `/root/.nebius`)
+   to `/etc/flash-serving/nebius` (root-owned, 0600), and set `FLASH_VM_NEBIUS_SITES` in
+   `/etc/flash-serving/main.env` from training's `FLASH_NEBIUS_ACCOUNTS`, adding
+   `public_ip_limit` per site (only sites with ≥ 10, table above).
+3. `FLASH_VM_NEBIUS_SPOT=shadow`, recreate the container; watch `/internal/serving-host` for one
+   qualified Spot replica per enabled model and its preemptions for a day.
+4. `FLASH_VM_NEBIUS_SPOT=serve`; watch Lambda vs Nebius replica-hours, resumes and the client
+   stream error rate. Back to `off` at any time: existing Spot workers drain and are deleted.
 
-1. **Profiles on cpu-services:** OK to copy the `flash-2`/`flash-3` (and `flash`) Nebius CLI
-   profiles to the serving host? They are the same service accounts training uses; a
-   serving-only service account in those tenants would be tighter but needs console work.
-2. **Defaults:** `training_reserve = 2`, `serving_vm_limit = 4` per site, and US sites before EU?
+`scripts/live_nebius_serving.py` re-runs the live checks above from the Flash container.

@@ -540,6 +540,14 @@ def _held_back_text(owner: Any, token_ids: list[int], sent: str) -> str:
     return full[len(sent) :].rstrip("\ufffd")
 
 
+def _stop_may_span(text: str, stop: str | list[str] | None) -> bool:
+    """Whether ``text`` ends inside a stop sequence, which the resumed request could not match:
+    vLLM matches stops against its own output only. A stop wholly inside ``text`` already ended the
+    earlier generation, so only a proper prefix at the end matters."""
+    stops = [stop] if isinstance(stop, str) else list(stop or [])
+    return any(text.endswith(value[:k]) for value in stops for k in range(1, len(value)))
+
+
 async def stream_generate(
     owner: Any,
     payload_dict: dict[str, Any],
@@ -550,6 +558,7 @@ async def stream_generate(
     *,
     pre_generate_check: Callable[[], Awaitable[None]] | None = None,
     resume: dict[str, Any] | None = None,
+    migrate_check: Callable[[], bool] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     from vllm.sampling_params import RequestOutputKind
 
@@ -604,6 +613,16 @@ async def stream_generate(
         else {}
     )
     held_back = ""
+    if resume_ids and payload.stop:
+        tokenizer = getattr(owner, "tokenizer", None)
+        generated = (
+            tokenizer.decode(resume_ids, skip_special_tokens=True)
+            if tokenizer is not None
+            else None
+        )
+        if not isinstance(generated, str) or _stop_may_span(generated, payload.stop):
+            owner._close_prompt_images(prompt_input)
+            raise ResumeUnsupportedError("a stop sequence may span the resume point")
     if resume_ids:
         # Continue as the earlier worker would have: its tokens count as completion tokens, the
         # tool parser and reasoning counter have seen them, and nothing it streamed is repeated.
@@ -681,6 +700,16 @@ async def stream_generate(
                     current, payload, choice_state, completion_ids, tool_parsers, usage_kwargs
                 ):
                     yield event
+                if (
+                    migrate_check is not None
+                    and migrate_check()
+                    and all(state["finish_reason"] is None for state in choice_state.values())
+                ):
+                    # Hand the generation back between native batches, never inside one: every
+                    # token produced so far was sent, and a finished choice always reaches its
+                    # terminal events. Closing the output stream (finally) aborts the request.
+                    yield {"type": "migrate"}
+                    return
                 try:
                     current = await anext(output_stream)
                 except StopAsyncIteration:

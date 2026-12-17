@@ -396,14 +396,14 @@ class VmEnginePool:
         while True:
             owner = None
             try:
-                if progress.resumes and not pool._others(avoid):
+                if progress.resumes and not pool.exclusive and not pool._others(avoid):
                     # No other replica to continue on (a one-worker pool lost its worker): the
                     # Modal engines run the same code and take the same ``resume``.
                     owner = "modal"
                     events = self._modal_resume_stream(base_model, body, progress)
                     async with contextlib.aclosing(events) as stream:
                         async for event in stream:
-                            if progress.forward(event):
+                            if (event := progress.forward(event)) is not None:
                                 yield event
                     return
                 async with pool.acquire(deadline, avoid, key) as replica:
@@ -411,10 +411,12 @@ class VmEnginePool:
                     request = progress.request(body)
                     async with contextlib.aclosing(replica.transport.stream(request)) as events:
                         async for event in events:
-                            if progress.forward(event):
+                            if (event := progress.forward(event)) is not None:
                                 yield event
                 return
             except WorkerError as exc:
+                if exc.migrated and owner is not None:
+                    pool.mark_draining(owner)  # out of routing now, not at its next heartbeat
                 if not progress.started:
                     # Nothing reached the client: run it once more elsewhere, as before.
                     if retried or not exc.retryable or owner is None or not pool._others(owner):
@@ -429,8 +431,7 @@ class VmEnginePool:
                     raise progress.failure from exc  # no replica took the resume in time
                 if owner == "modal" or not progress.can_resume():
                     raise
-                progress.failure = exc
-                progress.resumes += 1
+                progress.begin_resume(exc)
                 avoid, deadline = owner, time.monotonic() + RESUME_WAIT_SECONDS
                 logger.warning(
                     "Lambda %s stream on %s %s after %d tokens; resuming (%d/%d)",

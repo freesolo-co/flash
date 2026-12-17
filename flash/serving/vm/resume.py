@@ -17,6 +17,16 @@ class ModalResumeError(RuntimeError):
     """The Modal engine could not take the resumed generation."""
 
 
+# Usage facts of the original request that a resumed engine must not replace: its prompt-cache hit
+# decides prompt billing, and its first-token and queue timings describe the request the client sent.
+ORIGINAL_USAGE_FIELDS = (
+    "cached_tokens",
+    "cached_tokens_reported",
+    "time_to_first_token_seconds",
+    "queue_wait_seconds",
+)
+
+
 class StreamProgress:
     def __init__(self):
         self.started = False  # an event reached the client
@@ -26,13 +36,30 @@ class StreamProgress:
         self.finished = False
         self.resumes = 0
         self.failure = None  # the worker failure being resumed
+        self.original = {}  # ORIGINAL_USAGE_FIELDS as the first engine reported them
+        self.elapsed = 0.0  # inference_time_seconds the client has been reported so far
+        self.elapsed_offset = 0.0  # added to a resumed engine's inference time
 
     def forward(self, event):
-        """Record ``event``; False for a resumed engine's second ``ready`` (the client has one)."""
+        """The event to send to the client (usage made continuous), or None for a resumed engine's
+        second ``ready`` (the client has one)."""
         kind = event.get("type")
         if kind == "ready" and self.started:
-            return False
+            return None
         self.started = True
+        if self.resumes == 0:
+            self.original.update({k: event[k] for k in ORIGINAL_USAGE_FIELDS if k in event})
+        elif "inference_time_seconds" in event or any(k in event for k in ORIGINAL_USAGE_FIELDS):
+            event = dict(event)
+            for key in ORIGINAL_USAGE_FIELDS:
+                if key in self.original:
+                    event[key] = self.original[key]
+                else:
+                    event.pop(key, None)
+            if "inference_time_seconds" in event:
+                event["inference_time_seconds"] += self.elapsed_offset
+        if "inference_time_seconds" in event:
+            self.elapsed = event["inference_time_seconds"]
         if kind in {"delta", "usage_progress"}:
             if event.get("index", 0) != 0 or event.get("tool_calls"):
                 self.resumable = False
@@ -41,7 +68,12 @@ class StreamProgress:
                 self.text += event.get("text") or ""
         elif kind in {"choice_finished", "final", "error"}:
             self.finished = True
-        return True
+        return event
+
+    def begin_resume(self, failure):
+        self.failure = failure
+        self.resumes += 1
+        self.elapsed_offset = self.elapsed
 
     def can_resume(self):
         return self.resumable and not self.finished and self.resumes < MAX_STREAM_RESUMES
