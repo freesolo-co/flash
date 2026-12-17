@@ -21,8 +21,8 @@ def post_with_backoff(
 ):
     """The first response that is neither 429 nor 5xx; raises once ``retries`` are spent.
 
-    Honors ``Retry-After`` up to ``cap_s``, else full jitter, so callers sharing a key don't
-    retry in lockstep. Other 4xx responses are returned unretried for the caller to judge.
+    Waits at least ``Retry-After`` (up to ``cap_s``) and at least a growing full-jitter delay, so
+    callers sharing a key don't retry in lockstep. Other 4xx responses are returned unretried for the caller to judge.
     """
     import httpx
 
@@ -44,7 +44,8 @@ def post_with_backoff(
             delay = min(cap_s, max(0.0, float(wait))) if wait else 0.0
         except ValueError:
             delay = 0.0
-        delay = delay or random.uniform(0, min(cap_s, 2.0 * 2**retry))
+        # a short Retry-After under sustained contention would spend every retry in seconds.
+        delay = max(delay, random.uniform(0, min(cap_s, 2.0 * 2**retry)))
         print(f"[{label}] {reason}; retry in {delay:.1f}s", flush=True)
         sleep(delay)
     raise AssertionError("unreachable")

@@ -236,7 +236,9 @@ class GroupJudge:
         self.config = config
         self.group_size = int(group_size)
         self.wait_s = wait_s
-        self.stats = dict.fromkeys(("groups", "judged", "calls", "cache_hits", "failures"), 0)
+        self.stats = dict.fromkeys(
+            ("groups", "finished", "judged", "calls", "cache_hits", "failures"), 0
+        )
         self.stats["latency_s"] = 0.0
         self._cache_dir = cache_dir
         self._tools = list(tools) if tools else None
@@ -268,8 +270,9 @@ class GroupJudge:
             return cached, _metrics(cache_hit=1.0)
         self._count("judged")
         messages = build_judge_messages(serialized, self.config.rubric, tools=self._tools)
-        started, scores, error = time.monotonic(), None, ""
+        scores, error = None, ""
         with self._slots:
+            started = time.monotonic()  # judge time, not the wait for a slot
             for _ in range(_MAX_ATTEMPTS):
                 self._count("calls")
                 try:
@@ -337,9 +340,10 @@ class GroupJudge:
                 if not self._groups[oldest].done.is_set():
                     break
                 del self._groups[oldest]
+            self.stats["finished"] += 1
             stats = dict(self.stats)
         group.done.set()
-        if stats["groups"] % _LOG_EVERY_GROUPS == 0 or metrics["relative_judge.failed"]:
+        if stats["finished"] % _LOG_EVERY_GROUPS == 0 or metrics["relative_judge.failed"]:
             judged = max(stats["judged"], 1)
             print(
                 f"[relative-judge] groups={stats['groups']} calls={stats['calls']} "
