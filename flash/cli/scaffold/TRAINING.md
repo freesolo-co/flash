@@ -356,7 +356,7 @@ ignored. Everything in the block above (`epochs`, `max_examples`, `max_steps`, `
 | `prompts_per_step`                                                                                              | rejected | yes      |
 | `group_size`, `temperature`, `max_completion_tokens`, `kl_penalty_coef`, `stop_sequences`, `structured_outputs` | rejected | yes      |
 | `thinking_length_penalty_coef`, `credit_assignment`                                         | rejected | yes      |
-| `policy_loss`, `loss_agg_mode`                                                                                  | rejected | yes      |
+| `policy_loss`, `loss_agg_mode`, `loss_horizon`                                                                  | rejected | yes      |
 
 **The optimizer batch has a different name per algorithm because it is a different quantity.**
 Under SFT, `batch_size` is an input to the packaged-dataset estimate, which resolves it against the
@@ -1089,6 +1089,7 @@ in a sensible value, so only override with a reason.
 | `structured_outputs`           | Guided decoding for every GRPO rollout: a JSON schema (inline table or JSON string), `regex`, or `choice`. The sampler then _cannot_ emit off-format text, so the reward measures content instead of formatting. Works with `thinking = true`: the grammar is held until the `</think>` boundary (via a reasoning-aware decoding gate), so the model reasons freely first and only its answer is constrained. |
 | `policy_loss`                  | The policy-gradient loss. Default `"ppo"` (PPO-clip, ratio clip 0.2 with dual clip 3.0; what every run used before this key). `"importance_sampling"`: unclipped `-(pi/pi_old) * A`. `"cispo"`: clipped, stop-gradient IS weight on `A * log pi` (upper clip 0.2, no lower clip), so clipped tokens still learn. `"gspo"`: one length-normalized sequence ratio per response, clipped at 3e-4/4e-4. `"sapo"`: a smooth sigmoid gate instead of a hard clip. `"clip_cov"` / `"kl_cov"`: exempt or KL-penalize the few highest-covariance tokens to resist entropy collapse. Anything else is rejected at submit. See "Choosing a policy loss" below. |
 | `loss_agg_mode`                | How per-token losses reduce to one number. Default `"seq-mean-token-sum-norm"` (Dr. GRPO: no per-response length bias); `"gspo"` and `"sapo"` default to `"seq-mean-token-mean"` (`"sapo"` accepts only that). Also `"token-mean"` and `"seq-mean-token-sum"`.                                                                                                                                                      |
+| `loss_horizon`                 | What `"seq-mean-token-sum-norm"` divides each response's token-loss sum by. Default `"micro_batch"`: the longest response in its update micro-batch. `"max_response"`: the run's response cap (Dr. GRPO's constant), which also lets Flash leave zero-advantage groups out of the update exactly. Rejected with any other aggregation. |
 
 ### Choosing a policy loss
 
