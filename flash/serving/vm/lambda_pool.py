@@ -265,8 +265,11 @@ class LambdaPool:
             current = replica.revision == self.host.revision
             old = not current and newest_ready
             idle = now - replica.last_active > LAMBDA_PROXY_SCALEDOWN_SECONDS
+            # An unready Spot surge is no capacity yet: it never lets the worker it replaces go.
             remaining = [
-                r for r in self.replicas.values() if not r.retiring and r.reserved_slot is None
+                r
+                for r in self.replicas.values()
+                if not r.retiring and r.reserved_slot is None and (r.ready or not r.rebalance)
             ]
             above_floor = len(remaining) > self.target
             # Never scale away the last current-release worker while an old release drains.

@@ -988,3 +988,18 @@ def test_releasing_a_drained_worker_counts_the_preemption(tmp_path):
     run(fleet.release(OWNER))  # drained, then let go while the VM still runs
     assert run(fleet.ledger.get(OWNER))["preempted"]
     assert fleet.storm.sites[US.key]
+
+
+def test_an_unready_surge_never_lets_the_only_ready_worker_go(monkeypatch):
+    async def go():
+        pool = LambdaPool(BASE, SpotHost())
+        started = _capture_starts(pool, monkeypatch)
+        monkeypatch.setattr("flash.serving.vm.lambda_pool.LAMBDA_PROXY_SCALEDOWN_SECONDS", -1)
+        await PrimaryPool(pool).update_autoscaler.aio(min_containers=1, max_containers=4)
+        only = _ready(pool, "only")  # idle past the window
+        await pool.tick()
+        assert len(started) == 1  # the surge registered, not ready yet
+        assert started[0].rebalance
+        assert not only.retiring
+
+    run(go())
