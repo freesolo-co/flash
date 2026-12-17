@@ -76,6 +76,15 @@ def _queue_reason(
             queue_board.REASON_QUOTA,
             f"Nebius refused a Flash create for GPU quota {minutes} min ago",
         )
+    if view is not None and view.stockout_at is not None:
+        minutes = max(0, int((view.at - view.stockout_at) // 60))
+        return (
+            queue_board.REASON_STOCK,
+            (
+                f"Nebius had no Spot GPUs of this type in stock for a Flash create {minutes} min "
+                "ago (not a quota limit); retrying as stock frees up"
+            ),
+        )
     if lookup_failed:
         return queue_board.REASON_LOOKUP, "Nebius prices or quota could not be read; retrying"
     if market_wait:

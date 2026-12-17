@@ -708,7 +708,9 @@ def test_quota_refusal_requeues_and_is_recorded(monkeypatch, fake):
 
     recorded = []
     monkeypatch.setattr(queue_board, "record_quota_refusal", recorded.append)
-    fake.create_error = client.NebiusApiError(code="ResourceExhausted")
+    fake.create_error = client.NebiusApiError(
+        code="ResourceExhausted", exhausted=client.EXHAUSTED_QUOTA
+    )
     with pytest.raises(CapacityUnavailableError, match="ResourceExhausted") as raised:
         launch(monkeypatch)
     assert raised.value.definitive is not False
@@ -717,6 +719,51 @@ def test_quota_refusal_requeues_and_is_recorded(monkeypatch, fake):
 
     # the account will refuse again: the pair is ruled out at once, so the run moves on.
     assert offer_failures.ruled_out("test") == {("eu-north1", "H200")}
+
+
+def test_stockout_is_never_reported_as_quota(monkeypatch, fake):
+    from flash.providers.nebius import queue_board
+
+    quota, stock = [], []
+    monkeypatch.setattr(queue_board, "record_quota_refusal", quota.append)
+    monkeypatch.setattr(queue_board, "record_stockout", stock.append)
+    fake.create_error = client.NebiusApiError(
+        code="ResourceExhausted", exhausted=client.EXHAUSTED_STOCK
+    )
+    with pytest.raises(CapacityUnavailableError) as raised:
+        launch(monkeypatch)
+    assert "quota" not in raised.value.cause.lower()
+    assert "no H200 Spot GPUs in stock in eu-north1" in raised.value.cause
+    assert (quota, stock) == ([], ["H200"])
+    assert not queue_board.is_quota_refusal(str(raised.value))
+
+
+@pytest.mark.parametrize(
+    ("stderr", "expected"),
+    [
+        (
+            b"rpc error: code = ResourceExhausted desc = Self-serve GPU quota exceeded",
+            ("ResourceExhausted", "quota"),
+        ),
+        (
+            b"RESOURCE_EXHAUSTED: Quota compute.instance.preemptible.count exceeded",
+            ("ResourceExhausted", "quota"),
+        ),
+        (
+            b"rpc error: code = ResourceExhausted desc = not enough resources in the zone",
+            ("ResourceExhausted", "stock"),
+        ),
+        (b"insufficient capacity for platform gpu-h100-sxm", ("ResourceExhausted", "stock")),
+        (
+            b"rpc error: code = PermissionDenied desc = quota project not accessible",
+            ("PermissionDenied", ""),
+        ),
+        (b"connection reset", ("", "")),
+    ],
+)
+def test_resource_exhausted_is_split_into_quota_and_stock(stderr, expected):
+    assert client._status(stderr) == expected
+    assert client._status_code(stderr) == expected[0]
 
 
 def test_account_refusal_rules_the_pair_out_at_once(monkeypatch, fake):
