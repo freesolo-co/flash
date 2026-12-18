@@ -64,6 +64,9 @@ class FleetChooser:
         self.capacity_lock = capacity_lock or asyncio.Lock()
         self._shared_capacity = None
         self._quotes = {}  # model -> (monotonic time, {provider: USD per GPU-hour or None})
+        # Set by the host: raises once this process no longer controls the fleet. Checked again
+        # inside each provider lock, since control can move on while a mutation waits for one.
+        self.fence = lambda name: None
 
     @property
     def api(self):
@@ -173,6 +176,7 @@ class FleetChooser:
         provider, fleet = await self._fleet_of(owner)
         if provider is not None:  # an earlier (possibly ambiguous) launch: never a second VM
             async with self.locks[provider]:
+                self.fence("launch")
                 result = await fleet.launch(owner, model, user_data, revision, checked=True)
             return {**result, "provider": provider}
         async with self.capacity_lock:
@@ -190,6 +194,7 @@ class FleetChooser:
                 refused.add(name)
                 continue
             async with self.locks[name]:
+                self.fence("launch")
                 try:
                     result = await self.fleets[name].launch(
                         owner, model, user_data, revision, checked=True, below=below
@@ -223,17 +228,19 @@ class FleetChooser:
     async def release(self, owner):
         provider, fleet = await self._fleet_of(owner)
         async with self.locks[provider or "lambda"]:
+            self.fence("release")
             await fleet.release(owner)
 
     async def reap(self):
         """Every provider each time: one provider's failure never blocks the other's cleanup."""
         count = 0
         for provider, fleet in self.fleets.items():
-            try:
-                async with self.locks[provider]:
+            async with self.locks[provider]:
+                self.fence("reap")
+                try:
                     count += (await fleet.reap()).get("expired_owners", 0)
-            except Exception:
-                logger.exception("%s reap failed", provider)
+                except Exception:
+                    logger.exception("%s reap failed", provider)
         return {"expired_owners": count}
 
     async def allocated_count(self, model, *, exclude_revision=None):
