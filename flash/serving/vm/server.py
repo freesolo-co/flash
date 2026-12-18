@@ -15,6 +15,10 @@ Modal hosts only the GPU engines. Environment (``deploy/vm-serving/README.md``):
 - ``FLASH_VM_RESERVED_H100`` (off|acquire|serve; main with Lambda control only): reserved
   9B Base H100s (``reserved.py``, docs/reserved-h100-serving.md);
 - ``MODAL_TOKEN_ID``/``MODAL_TOKEN_SECRET`` for the GPU engines, ``PORT`` (default 8100).
+
+SIGTERM drains: the port closes (Caddy sends new requests to the other deploy slot), fleet control
+passes to the new process at once (``VmEnginePool.begin_drain``) and in-flight requests get
+``control_lease.DRAIN_SECONDS`` to finish.
 """
 
 import hmac
@@ -29,7 +33,7 @@ from flash.serving.app.router_wiring import (
     _build_usage_outbox,
 )
 
-from . import reserved
+from . import control_lease, reserved
 from .host import VmEnginePool
 
 logger = logging.getLogger(__name__)
@@ -132,7 +136,25 @@ def create_app():
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         return pool.status()
 
+    app.state.serving_host = pool
     return app
+
+
+def _draining_server(config, pool):
+    """A uvicorn server that hands fleet control over the moment shutdown starts.
+
+    uvicorn runs the app's lifespan shutdown (``VmEnginePool.aclose``) only after the graceful
+    wait, so without this the draining process would keep launching and heartbeating workers
+    beside the new one for the whole drain.
+    """
+    import uvicorn
+
+    class DrainingServer(uvicorn.Server):
+        async def shutdown(self, sockets=None):
+            pool.begin_drain()
+            await super().shutdown(sockets=sockets)
+
+    return DrainingServer(config)
 
 
 def main():
@@ -144,16 +166,18 @@ def main():
     # Shared capacity code calls Function.update_autoscaler, which Modal 1.6.4 flags as deprecated
     # on every call (a full traceback-style warning per model per minute).
     warnings.filterwarnings("ignore", message=r".*update_autoscaler\(\)` is deprecated.*")
-    uvicorn.run(
-        create_app(),
+    app = create_app()
+    config = uvicorn.Config(
+        app,
         host="127.0.0.1",
         port=int(os.environ.get("PORT", "8100")),
         proxy_headers=True,
         forwarded_allow_ips="127.0.0.1",
         access_log=False,
         timeout_keep_alive=75,
-        timeout_graceful_shutdown=120,
+        timeout_graceful_shutdown=control_lease.DRAIN_SECONDS,
     )
+    _draining_server(config, app.state.serving_host).run()
 
 
 if __name__ == "__main__":

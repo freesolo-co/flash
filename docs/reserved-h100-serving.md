@@ -72,7 +72,9 @@ recreate: `sudo flash-serving-deploy main <deployed 40-hex sha> manual-<n>`.
    (`deploy-modal.yml`), which also deploys the serving host.
 2. On the VM, set `FLASH_VM_RESERVED_H100=acquire` in `/etc/flash-serving/main.env` and recreate
    the container (`sudo flash-serving-deploy main <sha> manual-<n>`, with the sha it is running).
-3. Watch acquisition: `sudo docker logs -f flash-serving-serving-main-1 | grep "reserved H100"`
+3. Watch acquisition on the active deploy slot (blue `flash-serving-serving-main-1` on 8100 or
+   green `flash-serving-serving-main-green-1` on 8110; see `deploy/vm-serving/README.md`):
+   `sudo docker logs -f flash-serving-serving-main-1 | grep "reserved H100"`
    and `curl -s -H "Authorization: Bearer $FREESOLO_INTERNAL_KEY" localhost:8100/internal/serving-host | jq .reserved_h100`.
    Wait until `report.serving` is `[1, 2, 3, 4]` and every slot logs `reserved H100 slot <n>: ok`.
    One slot launches per cycle; each boots and loads the model in roughly 10–20 minutes.

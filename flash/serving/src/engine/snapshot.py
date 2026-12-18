@@ -14,6 +14,27 @@ PROBATION_SECONDS = 900.0
 POLL_SECONDS = 5.0
 
 
+RESTORED = "restored"
+BUILT = "built"
+UNSNAPSHOTTED = "unsnapshotted"
+
+
+def snapshot_boot_kind(snapshot_task_id: str | None, environ: Any = os.environ) -> str:
+    """How a container reached the ``snap=False`` hook after the ``snap=True`` one.
+
+    Modal runs that hook in restored containers, and also in the container that just took the
+    snapshot and resumed, or that ran both hooks because the worker took no snapshot
+    (``MODAL_ENABLE_SNAP_RESTORE`` unset). Only a restore changes the task: Modal rewrites
+    ``MODAL_TASK_ID`` from the restore state, while the snapshot was taken under the builder's id.
+    """
+    current = environ.get("MODAL_TASK_ID")
+    if snapshot_task_id and current and current != snapshot_task_id:
+        return RESTORED
+    if environ.get("MODAL_ENABLE_SNAP_RESTORE") != "1":
+        return UNSNAPSHOTTED
+    return BUILT
+
+
 def _flat(caches: Any):
     for entry in caches:
         if isinstance(entry, (list, tuple)):

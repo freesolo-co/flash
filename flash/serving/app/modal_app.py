@@ -10,6 +10,7 @@ from typing import Any
 
 import modal
 
+from flash.serving.app.modal_sources import mount_ignore
 from flash.serving.app.rollout import model_engine_name
 from flash.serving.app.timeouts import (
     REQUEST_TIMEOUT_SECONDS,
@@ -214,8 +215,10 @@ image = (
     # would raise `ModuleNotFoundError: No module named 'flash.serving'` on the first engine call,
     # long after `modal deploy` reported success. `add_local_python_source` mounts `flash/` into
     # /root (which is on the container PYTHONPATH), so the in-container import path matches the
-    # one the test suite exercises. Only .py files are included, per the method's default `ignore`.
-    .add_local_python_source("flash")
+    # one the test suite exercises. Only the engine's static import closure ships (modal_sources):
+    # Modal discards every memory snapshot when the mounted code changes, so a training-only change
+    # must not touch the mount. The deploy gates fingerprint this same closure.
+    .add_local_python_source("flash", ignore=mount_ignore(REPO_DIR))
 )
 
 app = modal.App(APP_NAME, image=image)

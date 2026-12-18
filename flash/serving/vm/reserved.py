@@ -504,11 +504,16 @@ class ReservedFleet:
         serving = {s: r for s, r in records.items() if r and r.get("state") == "serving"}
         await self.host.pools[MODEL].sync_reserved(serving, self.transport_factory)
 
-    async def run(self):
+    async def restore_logged(self):
         try:
             await self.restore()
         except Exception:
             logger.exception("reserved H100 restore failed")
+
+    async def run(self, *, restore=True):
+        """The acquire + watchdog loop; only the process holding fleet control runs it."""
+        if restore:
+            await self.restore_logged()
         while True:
             try:
                 await self.cycle()
