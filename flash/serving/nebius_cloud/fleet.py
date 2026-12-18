@@ -302,6 +302,8 @@ class NebiusFleet:
             if site.key not in usage:
                 usage[site.key] = await self._usage(site, quoting)
             if usage[site.key] is None:
+                if quoting:  # unknown, not full: a quote must not skip a cheaper site
+                    raise RuntimeError(f"Nebius site {site.key} usage unavailable")
                 continue
             preemptible, public, serving = usage[site.key]
             if site.preemptible_vm_limit is not None and (

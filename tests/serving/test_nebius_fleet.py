@@ -558,6 +558,17 @@ def test_a_failed_price_lookup_keeps_the_vm_decision(tmp_path):
     assert run(fleets.cheapest_first(BASE)) == ["lambda", "nebius"]
 
 
+def test_a_failed_site_usage_lookup_keeps_the_vm_decision(tmp_path):
+    fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "1.0"}), lambda_price="3.79")
+
+    async def broken(*args, profile=""):
+        raise RuntimeError("instance list down")
+
+    fleets.nebius.cli.items = broken
+    with pytest.raises(RuntimeError, match="incomplete"):
+        run(fleets.modal_is_cheapest(BASE))
+
+
 def test_quotes_are_reused_for_a_minute(tmp_path):
     fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "1.9"}), lambda_price="3.79")
     first = run(fleets.quotes(BASE))
