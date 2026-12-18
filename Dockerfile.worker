@@ -328,7 +328,7 @@ RUN --mount=type=cache,id=flash-worker-uv-cu128,target=/root/.cache/uv,sharing=l
         "flash-qla==0.1.2" \
         "tilelang==0.1.9" \
         "apache-tvm-ffi==0.1.9" \
-        "freesolo-chalk @ git+https://github.com/freesolo-co/chalk@6657dbca70757a53544995f92efd594e484219ce" \
+        "freesolo-chalk @ git+https://github.com/freesolo-co/chalk@8223ddc5a144423910dd40dba7e5a1c75e4d0463" \
     && rm -f /tmp/verl-overrides.txt
 
 # flash-attn is REQUIRED here. Both backends default remove-padding ON
