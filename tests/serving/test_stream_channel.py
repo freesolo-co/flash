@@ -355,6 +355,17 @@ def test_the_engine_error_after_an_unconfirmed_batch_is_accepted() -> None:
     validator.reconcile(manifest)
     with pytest.raises(StreamChannelError, match="non-monotonic"):
         DataSequenceValidator("generation-1", "nonce-1", "fc-1").accept(_data(1))
+    backward = DataSequenceValidator("generation-1", "nonce-1", "fc-1")
+    backward.accept(_data(0))
+    backward.accept(_data(1))
+    with pytest.raises(StreamChannelError, match="non-monotonic"):
+        backward.accept(_error(0))  # an error may skip ahead, never reuse a sequence
+
+
+def test_repeat_detection_keeps_a_fixed_size_digest_per_envelope() -> None:
+    validator = DataSequenceValidator("generation-1", "nonce-1", "fc-1")
+    validator.accept(_data(0, event={"type": "delta", "text": "x" * 100_000}))
+    assert all(len(digest) == 64 for digest in validator._seen.values())
 
 
 def test_a_failed_batch_write_spends_its_sequences_before_the_error(monkeypatch) -> None:

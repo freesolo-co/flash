@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from collections.abc import Mapping
@@ -391,7 +392,8 @@ class DataSequenceValidator:
     def accept(self, value: Any) -> DataEnvelope | None:
         """The next envelope, or None for an exact repeat of one already accepted."""
         envelope = validate_data(value)
-        digest = json.dumps(envelope.to_dict(), sort_keys=True, default=str)
+        canonical = json.dumps(envelope.to_dict(), sort_keys=True, default=str)
+        digest = hashlib.sha256(canonical.encode()).hexdigest()  # fixed size: logprobs are large
         if self._seen.get(envelope.sequence) == digest:
             return None
         if self.terminal is not None:
@@ -410,7 +412,10 @@ class DataSequenceValidator:
                 f"{self.next_sequence}; replica {envelope.engine_replica_id}, expected {replica})",
             )
         if envelope.sequence != self.next_sequence:
-            if not (envelope.kind == "error" and envelope.terminal):
+            # Only a forward gap, and only for the terminal error: a backward sequence that is
+            # not an exact repeat (dropped above) is always a protocol error.
+            gap = envelope.sequence > self.next_sequence
+            if not (gap and envelope.kind == "error" and envelope.terminal):
                 raise StreamChannelError(
                     ChannelErrorCode.PROTOCOL_ERROR,
                     f"non-monotonic data sequence (got {envelope.sequence}, expected "
