@@ -45,6 +45,32 @@ fi
 compose=(docker compose -f "$src/deploy/vm-serving/docker-compose.yml")
 docker build -q -f "$src/deploy/vm-serving/Dockerfile" -t "flash-serving:$env" "$src" >/dev/null
 
+record_identity() {
+    for key in FREESOLO_DEPLOYMENT_SHA FREESOLO_DEPLOYMENT_ID; do
+        grep -q "^$key=" "$env_file" || echo "$key=" >>"$env_file"
+    done
+    sed -i -e "s/^FREESOLO_DEPLOYMENT_SHA=.*/FREESOLO_DEPLOYMENT_SHA=$sha/" \
+        -e "s/^FREESOLO_DEPLOYMENT_ID=.*/FREESOLO_DEPLOYMENT_ID=$deployment/" "$env_file"
+}
+
+# A commit from before the green slot existed: recreate blue in place, as deploys used to.
+if ! "${compose[@]}" config --services | grep -qx "serving-$env-green"; then
+    record_identity
+    "${compose[@]}" up -d --no-build "serving-$env"
+    for _ in $(seq 1 90); do
+        health="$(curl -fsS -m 5 "http://127.0.0.1:$blue_port/healthz" 2>/dev/null || true)"
+        if grep -q "\"deployment_sha\":\"$sha\"" <<<"$health" \
+            && grep -q "\"deployment_id\":\"$deployment\"" <<<"$health"; then
+            echo blue >"$state/active"
+            echo "serving-$env live at $sha ($deployment) on blue (in place)"
+            exit 0
+        fi
+        sleep 2
+    done
+    echo "serving-$env did not report $sha/$deployment within 180 s" >&2
+    exit 1
+fi
+
 service() { if [[ "$1" == blue ]]; then echo "serving-$env"; else echo "serving-$env-green"; fi; }
 port() { if [[ "$1" == blue ]]; then echo "$blue_port"; else echo $((blue_port + 10)); fi; }
 other() { if [[ "$1" == blue ]]; then echo green; else echo blue; fi; }
@@ -110,11 +136,7 @@ if [[ -n "$old" ]] && ! has_lease "$(docker inspect -f '{{.Image}}' "$old")"; th
     docker stop --timeout 150 "$old" >/dev/null || true
 fi
 
-for key in FREESOLO_DEPLOYMENT_SHA FREESOLO_DEPLOYMENT_ID; do
-    grep -q "^$key=" "$env_file" || echo "$key=" >>"$env_file"
-done
-sed -i -e "s/^FREESOLO_DEPLOYMENT_SHA=.*/FREESOLO_DEPLOYMENT_SHA=$sha/" \
-    -e "s/^FREESOLO_DEPLOYMENT_ID=.*/FREESOLO_DEPLOYMENT_ID=$deployment/" "$env_file"
+record_identity
 "${compose[@]}" up -d --no-build --no-deps --force-recreate "$(service "$idle")"
 new="$(slot_id "$idle")"
 
