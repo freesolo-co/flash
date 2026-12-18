@@ -247,6 +247,20 @@ async def test_running_vms_hand_traffic_to_modal_once_it_is_the_cheapest():
 
 
 @pytest.mark.anyio
+async def test_running_vms_cheaper_than_modal_keep_their_traffic():
+    control, primary, _fallback = controller(ready=2)
+    control.fleet.allocated_count.return_value = 2
+
+    async def cheapest(model, running=False):
+        return not running  # no new VM beats Modal, the running ones do
+
+    control.fleet.modal_is_cheapest = cheapest
+    await control.reconcile_model(MODEL)
+    assert await control.choose(MODEL) == "lambda"
+    assert primary.update_autoscaler.aio.await_args.kwargs["min_containers"] == 2  # the floor
+
+
+@pytest.mark.anyio
 async def test_sustained_short_requests_boot_lambda_then_return_to_zero():
     model = "Qwen/Qwen3.5-4B"
     control, primary, fallback, now = zero_floor(model)

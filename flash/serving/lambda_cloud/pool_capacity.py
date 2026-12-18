@@ -112,12 +112,12 @@ class SharedCapacity:
             return 0
         return await self.fleet.ready_count(model, revision=revision)
 
-    async def _modal_is_cheapest(self, model):
+    async def _modal_is_cheapest(self, model, running=False):
         check = getattr(self.fleet, "modal_is_cheapest", None)  # only the Spot chooser compares
         if check is None:
             return False
         try:
-            return await check(model)
+            return await check(model, running=running)
         except Exception as exc:
             logger.warning("Price comparison for %s failed: %r", model, exc)
             return False
@@ -149,10 +149,12 @@ class SharedCapacity:
             if ready or sustained or burst
             else 0
         )
-        # Modal's GPU the cheapest per GPU-hour: no VM is wanted, traffic moves to Modal and the
-        # running VMs drain through the handoff below as they go idle.
-        modal_cheaper = bool(demand or ready) and await self._modal_is_cheapest(model)
-        demand = 0 if modal_cheaper else demand
+        # Modal's GPU cheaper per GPU-hour than any VM it could launch: no VM is wanted. Cheaper
+        # than the running ones too: traffic moves to Modal and they drain through the handoff
+        # below as they go idle.
+        block = bool(demand or ready) and await self._modal_is_cheapest(model)
+        modal_cheaper = block and bool(ready) and await self._modal_is_cheapest(model, True)
+        demand = 0 if block else demand
         serving = 0 if modal_cheaper else ready  # VMs that keep Modal's share down
         desired = min(
             policy.max_capacity,

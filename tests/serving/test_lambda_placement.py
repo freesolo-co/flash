@@ -184,3 +184,36 @@ def test_a_lambda_quote_is_the_cheapest_approved_offer_with_capacity():
     assert asyncio.run(fleet.quote(SMALL)) is None
     fleet._capacity_rejections = {("sxm", "us-west-1"): 50.0}  # expired
     assert asyncio.run(fleet.quote(SMALL)) == Decimal("4.89")
+
+
+def test_a_lambda_running_price_is_its_cheapest_unreleased_workers_type():
+    import asyncio
+    from decimal import Decimal
+
+    from flash.serving.lambda_cloud.fleet import Fleet
+
+    class Api:
+        async def call(self, method, path):
+            return {"pcie": offer("H100 (80 GB PCIe)", 379, regions=()), "sxm": offer("H100", 489)}
+
+    class Ledger:
+        def __init__(self, records):
+            self.records = records
+
+        async def items(self):
+            for item in self.records.items():
+                yield item
+
+    fleet = Fleet.__new__(Fleet)
+    fleet.api = Api()
+    fleet.ledger = Ledger(
+        {
+            "a": {"model": SMALL, "instance_type": "sxm"},
+            "b": {"model": SMALL, "instance_type": "pcie"},  # priced though out of stock now
+            "c": {"model": SMALL, "instance_type": "pcie", "released": True},
+            "d": {"model": MOE, "instance_type": "pcie"},
+        }
+    )
+    assert asyncio.run(fleet.running_price(SMALL)) == Decimal("3.79")
+    fleet.ledger = Ledger({"c": {"model": SMALL, "instance_type": "pcie", "released": True}})
+    assert asyncio.run(fleet.running_price(SMALL)) is None

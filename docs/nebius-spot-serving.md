@@ -17,10 +17,11 @@ of Lambda on-demand VMs. Off unless `FLASH_VM_NEBIUS_SPOT=serve`. Reserved 9B Ba
   GPU-hour for the model first (the cheapest Spot site and class under the cap, against Lambda's
   cheapest approved offer with capacity; Spot on a tie), the other when it has no capacity, then
   Modal as before. When the model's Modal engine GPU (its cheapest class, at the Flash catalog's
-  list price) costs less per GPU-hour than every VM it could launch, demand stays on Modal: no VM
-  is launched, traffic goes to Modal unless it is backlogged, and running VMs drain as they go
-  idle. A Spot launch never takes a site dearer than the next option (Lambda or Modal). Quotes
-  are reused for a minute; a failed price or site lookup keeps the VM decision. Idle Lambda workers retire before Spot ones. While a pool holds a ready Lambda
+  list price) costs less per GPU-hour than every VM it could launch, no VM is launched; when it
+  also costs less than every worker the model already runs, traffic goes to Modal (unless it is
+  backlogged) and those workers drain as they go idle. A launch never takes a VM dearer than the
+  next option still open (an untried provider or Modal). Quotes are reused for a minute; a failed
+  price or site lookup keeps the VM decision. Idle Lambda workers retire before Spot ones. While a pool holds a ready Lambda
   worker and Spot is the cheaper, one Spot worker is launched as a surge (one over the limit) and
   replaces it once ready.
 - **Placement** (`nebius_cloud/fleet.py`): every configured site and GPU class the model's Lambda

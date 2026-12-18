@@ -462,6 +462,9 @@ class FakeLambdaFleet:
     async def quote(self, model):
         return None if self.price is None else Decimal(self.price)
 
+    async def running_price(self, model):
+        return None
+
     async def allocations(self, model, revision):
         return 0, 0
 
@@ -578,6 +581,31 @@ def test_a_refused_cheap_site_falls_to_a_cheaper_lambda_not_a_dearer_spot(tmp_pa
     cli.refuse.clear()
     fleets.nebius._refused.clear()
     assert run(fleets.launch("2" * 32, BASE, bootstrap, REV))["provider"] == "nebius"
+
+
+def test_running_cheap_spot_workers_are_not_drained_to_modal(tmp_path):
+    # the only Spot site is full of this model's own $1.90 workers, so a launch quote has none
+    rows = _busy(US.project_id, 4, {"flash-owner": "flash-serving"})
+    cli = FakeCli({("us-central1", H100): "1.9"}, {US.project_id: rows})
+    fleets = chooser(tmp_path, cli, lambda_price="3.79")
+    run(fleets.nebius.ledger.put("a" * 32, {"model": BASE, "revision": REV, "live_usd": "1.9"}))
+    assert run(fleets.modal_is_cheapest(BASE)) is True  # no new VM beats Modal's $1.99
+    assert run(fleets.modal_is_cheapest(BASE, running=True)) is False  # the running one does
+
+
+def test_a_refused_lambda_no_longer_bounds_spot(tmp_path):
+    cli = FakeCli({("us-central1", H100): "1.9"})
+    fleets = chooser(tmp_path, cli, lambda_capacity=False, lambda_price="1.5")
+    assert run(fleets.launch(OWNER, BASE, bootstrap, REV))["provider"] == "nebius"
+
+
+def test_after_a_spot_refusal_lambda_dearer_than_modal_is_not_launched(tmp_path):
+    cli = FakeCli({("us-central1", H100): "1.9"})
+    cli.refuse[US.project_id] = "ResourceExhausted"
+    fleets = chooser(tmp_path, cli, lambda_price="3.79")
+    with pytest.raises(NoCapacityError, match="not below"):
+        run(fleets.launch(OWNER, BASE, bootstrap, REV))
+    assert fleets.fleets["lambda"].launched == []
 
 
 def test_quotes_are_reused_for_a_minute(tmp_path):

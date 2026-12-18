@@ -123,15 +123,22 @@ class FleetChooser:
         }
         return sorted(quotes, key=lambda n: (quotes[n] is None, quotes[n] or 0))
 
-    async def modal_is_cheapest(self, model):
+    async def modal_is_cheapest(self, model, *, running=False):
         """Whether ``model``'s Modal engine GPU costs less per GPU-hour than any VM it could
-        launch now (then demand stays on Modal and no VM is launched). Raises when a price
-        lookup failed, so the caller keeps its VM decision."""
-        quotes = await self.quotes(model)
-        failed = [q for q in quotes.values() if isinstance(q, Exception)]
+        launch now (then no VM is launched) and, with ``running``, than every worker it already
+        runs (then those drain to Modal). Raises when a price lookup failed, so the caller
+        keeps its VM decision."""
+        prices = list((await self.quotes(model)).values())
+        if running:
+            for fleet in self.fleets.values():
+                try:
+                    prices.append(await fleet.running_price(model))
+                except Exception as exc:
+                    prices.append(exc)
+        failed = [q for q in prices if isinstance(q, Exception)]
         if failed:
             raise RuntimeError(f"price comparison incomplete: {failed[0]!r}")
-        vm = [q for q in quotes.values() if q is not None]
+        vm = [q for q in prices if q is not None]
         return not vm or modal_quote(model) < min(vm)
 
     async def provider_of(self, owner):
@@ -173,10 +180,16 @@ class FleetChooser:
         order = await self.cheapest_first(model)
         if rebalance and order[:1] != ["nebius"]:
             raise NoCapacityError("Spot is not cheaper than Lambda for this model now")
-        failure = None
+        failure, refused = None, set()
         for name in order[:1] if rebalance else order:
-            # Spot stops before a site dearer than the next option (Lambda, or Modal's GPU).
-            bound = {"below": await self._next_price(model, name)} if name == "nebius" else {}
+            # Never dearer than the next option still open: an untried provider or Modal's GPU.
+            below = await self._next_price(model, {name, *refused})
+            quote = (await self.quotes(model)).get(name)
+            if name == "lambda" and isinstance(quote, Decimal) and quote >= below:
+                failure = NoCapacityError(f"Lambda ${quote}/h is not below ${below}/h")
+                refused.add(name)
+                continue
+            bound = {"below": below} if name == "nebius" else {}
             async with self.locks[name]:
                 try:
                     result = await self.fleets[name].launch(
@@ -184,15 +197,18 @@ class FleetChooser:
                     )
                 except NoCapacityError as exc:
                     failure = exc
+                    refused.add(name)
                     continue
             return {**result, "provider": name}
         raise failure or NoCapacityError("no serving provider has capacity")
 
-    async def _next_price(self, model, name):
-        """The cheapest alternative to ``name`` for ``model``: another VM provider's quote or
-        its Modal engine GPU."""
+    async def _next_price(self, model, excluded):
+        """The cheapest option for ``model`` outside ``excluded``: another VM provider's quote
+        or its Modal engine GPU."""
         others = [
-            q for n, q in (await self.quotes(model)).items() if n != name and isinstance(q, Decimal)
+            q
+            for n, q in (await self.quotes(model)).items()
+            if n not in excluded and isinstance(q, Decimal)
         ]
         return min([modal_quote(model), *others])
 

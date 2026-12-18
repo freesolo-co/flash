@@ -47,6 +47,18 @@ class Fleet:
         found = offers(await self.api.call("GET", "instance-types"), model, excluded=excluded)
         return Decimal(min(found)[0]) / 100 if found else None
 
+    async def running_price(self, model):
+        """Cheapest USD per GPU-hour among ``model``'s unreleased workers, or None."""
+        types = set()
+        async for _owner, record in self.ledger.items():  # noqa: PERF102 - async ledger
+            if record["model"] == model and not record.get("released"):
+                types.add(record.get("instance_type"))
+        if not types:
+            return None
+        catalog = await self.api.call("GET", "instance-types")
+        cents = [catalog[t]["instance_type"]["price_cents_per_hour"] for t in types if t in catalog]
+        return Decimal(min(cents)) / 100 if cents else None
+
     async def launch(self, owner, model, user_data, revision, *, checked=False):
         """``checked``: the caller (``FleetChooser``) already ran the shared capacity check.
         ``user_data`` is the cloud-init, or ``site -> str`` rendering it (``site`` None here)."""
