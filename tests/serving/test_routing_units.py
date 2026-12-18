@@ -25,7 +25,7 @@ from flash.serving.src.routing.stream_capture import StreamCapture, relay
 
 def test_scorer_messages_match_the_contract_text() -> None:
     messages = prompt.scorer_messages(
-        "cheap-model", "gpt-5", [{"role": "user", "content": "hello"}]
+        "cheap-model", "gpt-5", {"messages": [{"role": "user", "content": "hello"}]}
     )
     assert messages == [
         {
@@ -42,39 +42,46 @@ def test_scorer_messages_match_the_contract_text() -> None:
 
 def test_render_request_includes_tool_names_parts_and_calls() -> None:
     rendered = prompt.render_request(
-        [
-            {"role": "system", "content": "be brief"},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": "what is this"},
-                    {"type": "image_url", "image_url": {"url": "data:..."}},
-                ],
-            },
-            {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [
-                    {"function": {"name": "lookup", "arguments": '{"q":"x"}'}, "id": "c1"}
-                ],
-            },
-            {"role": "tool", "content": "result"},
-            "not a message",
-        ],
-        [{"type": "function", "function": {"name": "lookup"}}, {"type": "other"}],
+        {
+            "messages": [
+                {"role": "system", "content": "be brief"},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "what is this"},
+                        {"type": "image_url", "image_url": {"url": "data:..."}},
+                    ],
+                },
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {"function": {"name": "lookup", "arguments": '{"q":"x"}'}, "id": "c1"}
+                    ],
+                },
+                {"role": "tool", "content": "result"},
+                "not a message",
+            ],
+            "tools": [{"type": "function", "function": {"name": "lookup"}}, {"type": "other"}],
+        }
     )
     assert rendered == (
         "tools: lookup\n"
         "system: be brief\n"
         "user: what is this\n[image_url]\n"
-        'assistant: [tool call lookup: {"q":"x"}]\n'
+        "assistant: tool calls: lookup\n"
         "tool: result"
     )
 
 
 def test_render_request_keeps_only_the_last_6000_characters() -> None:
-    rendered = prompt.render_request([{"role": "user", "content": "a" * 7000 + "END"}])
+    body = {
+        "messages": [{"role": "user", "content": "a" * 7000 + "END"}],
+        "tools": [{"type": "function", "function": {"name": "lookup"}}],
+    }
+    rendered = prompt.render_request(body)
     assert len(rendered) == prompt.MAX_REQUEST_CHARS
+    assert rendered.startswith("tools: lookup\n")  # the tools line survives truncation
     assert rendered.endswith("END")
 
 

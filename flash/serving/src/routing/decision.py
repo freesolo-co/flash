@@ -13,12 +13,14 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from flash.routing.prompt import NEGATIVE_LABEL, POSITIVE_LABEL, scorer_messages
+from flash.routing.prompt import scorer_messages
 from flash.serving.src.routing.config import ModelRef, RouterConfig
 
 logger = logging.getLogger(__name__)
 SCORER_TIMEOUT_SECONDS = 1.5
 SCORER_TOP_LOGPROBS = 20
+POSITIVE_LABEL = "Y"
+NEGATIVE_LABEL = "N"
 
 # (scorer checkpoint id, chat messages) -> the scorer's OpenAI chat completion body.
 ScoreCall = Callable[[str, list[dict[str, str]]], Awaitable[dict[str, Any]]]
@@ -70,9 +72,7 @@ async def _first_accepted(
 ) -> None:
     assert config.scorer_model is not None
     for candidate in _scored_candidates(config):
-        messages = scorer_messages(
-            candidate.model, config.current.model, payload.get("messages"), payload.get("tools")
-        )
+        messages = scorer_messages(candidate.model, config.current.model, payload)
         p = yes_probability(await score(config.scorer_model, messages))
         decision.p[candidate.model] = p
         if p >= config.thresholds[candidate.model]:

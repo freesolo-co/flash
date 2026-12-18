@@ -1,18 +1,21 @@
-"""Router scorer prompt, shared verbatim by Flash serving and Flash training.
+"""The router scorer prompt, shared verbatim by serving (routing decisions) and training (scorer SFT).
 
-Serving asks the deployed scorer whether a candidate can answer a request as well as the router's
-current model; training fits that scorer on the same text. Both sides build the prompt here so the
-scorer is queried on exactly what it was trained on.
+The scorer is asked, for one candidate model and one request, whether the candidate can answer as
+well as the reference (the router's ``current`` model). It replies with a single ``Y`` or ``N``;
+serving reads P(Y) / (P(Y) + P(N)) from the top logprobs of that one token.
 """
 
+from __future__ import annotations
+
+import json
 from typing import Any
 
 SYSTEM_PROMPT = (
     "You decide whether a candidate model can answer a request as well as the reference model. "
     "Reply with only Y or N."
 )
-POSITIVE_LABEL = "Y"
-NEGATIVE_LABEL = "N"
+# The request is rendered as `role: content` lines and only its last MAX_REQUEST_CHARS characters
+# are kept, so the most recent turns (the ones being answered) always survive truncation.
 MAX_REQUEST_CHARS = 6000
 
 
@@ -24,58 +27,70 @@ def _content_text(content: Any) -> str:
     if isinstance(content, list):
         parts = []
         for part in content:
-            if isinstance(part, dict) and isinstance(part.get("text"), str):
-                parts.append(part["text"])
-            elif isinstance(part, dict) and part.get("type"):
-                parts.append(f"[{part['type']}]")
+            if isinstance(part, dict):
+                if isinstance(part.get("text"), str):
+                    parts.append(part["text"])
+                else:
+                    parts.append(f"[{part.get('type') or 'part'}]")
             elif isinstance(part, str):
                 parts.append(part)
-        return "\n".join(parts)
-    return str(content)
+        return "\n".join(part for part in parts if part)
+    return json.dumps(content, ensure_ascii=False, sort_keys=True)
 
 
-def _tool_call_text(message: dict[str, Any]) -> list[str]:
-    calls = []
-    for call in message.get("tool_calls") or []:
-        function = call.get("function") if isinstance(call, dict) else None
-        if isinstance(function, dict):
-            calls.append(f"[tool call {function.get('name', '')}: {function.get('arguments', '')}]")
-    return calls
+def _function_name(item: Any) -> str:
+    if not isinstance(item, dict):
+        return ""
+    function = item.get("function")
+    name = function.get("name") if isinstance(function, dict) else item.get("name")
+    return name if isinstance(name, str) else ""
 
 
-def _tool_names(tools: Any) -> list[str]:
-    names = []
-    for tool in tools or []:
-        function = tool.get("function") if isinstance(tool, dict) else None
-        if isinstance(function, dict) and isinstance(function.get("name"), str):
-            names.append(function["name"])
-    return names
+def tool_names(tools: Any) -> list[str]:
+    """The names of the request's tool schemas, in declaration order."""
+    if not isinstance(tools, list):
+        return []
+    return [name for name in (_function_name(tool) for tool in tools) if name]
 
 
-def render_request(messages: Any, tools: Any = None) -> str:
-    """Render ``role: content`` lines plus tool schema names, keeping the last 6000 characters."""
+def render_request(body: dict[str, Any], *, limit: int = MAX_REQUEST_CHARS) -> str:
+    """The request as `role: content` lines, tool schema names first, at most ``limit`` chars.
+
+    The tools line is kept whole; the messages fill the rest of the budget from the end.
+    """
+    names = tool_names(body.get("tools"))
+    header = f"tools: {', '.join(names)}" if names else ""
     lines = []
-    names = _tool_names(tools)
-    if names:
-        lines.append("tools: " + ", ".join(names))
-    for message in messages or []:
+    for message in body.get("messages") or []:
         if not isinstance(message, dict):
             continue
-        text = "\n".join(
-            part
-            for part in [_content_text(message.get("content")), *_tool_call_text(message)]
-            if part
-        )
-        lines.append(f"{message.get('role', '')}: {text}")
-    return "\n".join(lines)[-MAX_REQUEST_CHARS:]
+        text = _content_text(message.get("content"))
+        calls = [_function_name(call) for call in message.get("tool_calls") or []]
+        calls = [name for name in calls if name]
+        if calls:
+            text = (text + "\n" if text else "") + f"tool calls: {', '.join(calls)}"
+        lines.append(f"{message.get('role') or 'user'}: {text}")
+    rendered = "\n".join(lines)
+    if header:
+        header = header[:limit]
+        room = max(0, limit - len(header) - 1)
+        tail = rendered[-room:] if room else ""
+        return f"{header}\n{tail}" if tail else header
+    return rendered[-limit:] if limit else ""
+
+
+def scorer_user_prompt(candidate_model: str, current_model: str, body: dict[str, Any]) -> str:
+    return (
+        f"Candidate model: {candidate_model}\nReference model: {current_model}\n\n"
+        f"Request:\n{render_request(body)}"
+    )
 
 
 def scorer_messages(
-    candidate: str, current: str, messages: Any, tools: Any = None
+    candidate_model: str, current_model: str, body: dict[str, Any]
 ) -> list[dict[str, str]]:
-    """The chat messages the scorer answers with Y (candidate is as good) or N."""
-    user = (
-        f"Candidate model: {candidate}\nReference model: {current}\n\n"
-        f"Request:\n{render_request(messages, tools)}"
-    )
-    return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]
+    """The scorer chat messages for one (candidate, request) pair."""
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": scorer_user_prompt(candidate_model, current_model, body)},
+    ]
