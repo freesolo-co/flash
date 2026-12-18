@@ -1057,6 +1057,19 @@ def test_push_preserves_explicit_namespace(monkeypatch, tmp_path):
     assert cap["name"] == "benchmark/project/math-env"
 
 
+@pytest.mark.parametrize("name", ["acme/env", "acme/project/env/extra", "acme//env", "a/b/!!!"])
+def test_push_rejects_a_malformed_full_id_before_upload(monkeypatch, tmp_path, capsys, name):
+    """The CLI refuses a malformed qualified ``--name`` locally; the plane decides ownership."""
+    env_file = tmp_path / "environment.py"
+    env_file.write_text("def load_environment(**k):\n    return None\n")
+    cap: dict = {}
+    monkeypatch.setattr("flash.client.client_from_config", _fake_client(cap))
+
+    assert cli.cmd_env_push(_args(env_file, name=name)) != 0
+    assert cap == {}
+    assert "env name invalid" in capsys.readouterr().err
+
+
 def test_push_dir_prefers_environment_py_and_ships_helpers(monkeypatch, tmp_path):
     env_dir = tmp_path / "math"
     env_dir.mkdir()

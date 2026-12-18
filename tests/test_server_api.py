@@ -6912,6 +6912,65 @@ def test_publish_env_forwards_project_id_to_registry(api, monkeypatch):
     assert recorded == []
 
 
+def test_publish_env_with_full_id_name_records_the_short_name(api, monkeypatch):
+    """An API caller passing a full id as ``name`` gets the same slug and recorded name as the CLI.
+
+    The route records only the slug; the name the backend stores is the slug's own segment, which
+    is what the submit-time repair records too. A full id for another project is refused before
+    anything is uploaded or recorded.
+    """
+    import flash.server.domain.registry.environment_registry as registry_mod
+    import flash.server.domain.registry.envs as envs_mod
+
+    recorded: list[dict] = []
+    uploaded: list[str] = []
+    monkeypatch.setattr(
+        envs_mod.blob_envs, "publish", lambda slug, _dest: uploaded.append(slug) or slug
+    )
+    monkeypatch.setattr(
+        registry_mod,
+        "record_published_environment",
+        lambda **kwargs: recorded.append(kwargs) or True,
+    )
+    token = _new_user_token()
+    org_slug = api.get("/v1/me", headers=_bearer(token)).json()["org_slug"]
+
+    resp = api.post(
+        "/v1/envs",
+        headers=_bearer(token),
+        json={
+            "name": f"{org_slug}/checkout-bot/Verify Plain",
+            "package_b64": ENV_PACKAGE_B64,
+            "project_id": SPEC["project"],
+        },
+    )
+
+    assert resp.status_code == 200, resp.text
+    slug = f"{org_slug}/checkout-bot/verify-plain"
+    assert resp.json() == {"id": slug}
+    assert uploaded == [slug]
+    assert [call["slug"] for call in recorded] == [slug]
+    assert "name" not in recorded[0]
+    assert registry_mod.environment_name_for_slug(slug) == "verify-plain"
+
+    recorded.clear()
+    uploaded.clear()
+    resp = api.post(
+        "/v1/envs",
+        headers=_bearer(token),
+        json={
+            "name": f"{org_slug}/support-bot/verify-plain",
+            "package_b64": ENV_PACKAGE_B64,
+            "project_id": SPEC["project"],
+        },
+    )
+
+    assert resp.status_code == 403, resp.text
+    assert "project segment must match" in resp.json()["detail"]
+    assert uploaded == []
+    assert recorded == []
+
+
 def test_publish_env_returns_502_when_association_record_returns_false(api, monkeypatch):
     import flash.server.domain.registry.environment_registry as registry
     import flash.server.domain.registry.envs as envs_mod

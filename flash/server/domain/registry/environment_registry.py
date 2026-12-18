@@ -53,8 +53,23 @@ def _post(
     )
 
 
-def record_published_environment(*, slug: str, name: str, key: dict, project_id: str) -> bool:
-    """Persist the published environment under its validated project."""
+def environment_name_for_slug(slug: str) -> str:
+    """The environment name recorded for a published ``<namespace>/<project>/<name>`` slug.
+
+    Always the slug's own trailing segment, never the caller's raw ``--name``: the backend keys
+    its mirror on ``(org, project, name)`` and resolves the name from the slug on validate, use
+    and delete, so a recorded name that differs (a full id, an unsanitized display name) leaves a
+    row those lookups miss and a later re-record collides with on the slug.
+    """
+    return str(slug).rsplit("/", 1)[-1]
+
+
+def record_published_environment(*, slug: str, key: dict, project_id: str) -> bool:
+    """Persist the published environment under its validated project.
+
+    The recorded name is derived from ``slug`` (see :func:`environment_name_for_slug`) so the
+    publish route and the submit-time repair below can never record different names.
+    """
     try:
         resolved_project_id = require_project_id(project_id)
     except (TypeError, ValueError) as exc:
@@ -66,7 +81,7 @@ def record_published_environment(*, slug: str, name: str, key: dict, project_id:
     body = {
         "orgId": org_id,
         "slug": slug,
-        "name": name,
+        "name": environment_name_for_slug(slug),
         "hubRepo": _DEFAULT_HUB_REPO,
         "hubRef": _DEFAULT_HUB_REF,
         "hubPath": f"{slug}/environment.py",
@@ -157,7 +172,6 @@ def require_environment_project(
             try:
                 recorded = record_published_environment(
                     slug=slug,
-                    name=slug.rsplit("/", 1)[-1],
                     key={**key, "org_id": resolved_org_id},
                     project_id=resolved_project_id,
                 )

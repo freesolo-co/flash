@@ -359,7 +359,6 @@ def test_record_published_environment_posts_to_backend(monkeypatch):
 
     ok = environment_registry.record_published_environment(
         slug="acme/checkout-bot/my-env",
-        name="My Env",
         key={"org_id": "org-1", "user_id": "user-1", "api_key_id": "key-1"},
         project_id="11111111-1111-4111-8111-111111111111",
     )
@@ -371,7 +370,8 @@ def test_record_published_environment_posts_to_backend(monkeypatch):
     assert body == {
         "orgId": "org-1",
         "slug": "acme/checkout-bot/my-env",
-        "name": "My Env",
+        # the recorded name is the slug's own segment, never a caller-supplied display name.
+        "name": "my-env",
         "hubRepo": "freesolo-co/environment-hub",
         "hubRef": "main",
         "hubPath": "acme/checkout-bot/my-env/environment.py",
@@ -407,7 +407,6 @@ def test_record_published_environment_sends_project_id(monkeypatch):
 
     ok = environment_registry.record_published_environment(
         slug="acme/checkout-bot/my-env",
-        name="My Env",
         key={"org_id": "org-1", "user_id": "user-1", "api_key_id": "key-1"},
         project_id="  11111111-1111-4111-8111-111111111111  ",
     )
@@ -442,7 +441,6 @@ def test_record_published_environment_rejects_blank_project_id(monkeypatch):
     with pytest.raises(ValueError, match="project_id is required"):
         environment_registry.record_published_environment(
             slug="acme/checkout-bot/my-env",
-            name="My Env",
             key={"org_id": "org-1"},
             project_id="   ",
         )
@@ -457,12 +455,102 @@ def test_record_published_environment_returns_false_without_internal_key(monkeyp
     assert (
         environment_registry.record_published_environment(
             slug="acme/checkout-bot/my-env",
-            name="My Env",
             key={"org_id": "org-1"},
             project_id="11111111-1111-4111-8111-111111111111",
         )
         is False
     )
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ("verify-1599-plain", "acme/checkout-bot/verify-1599-plain"),
+        ("acme/checkout-bot/verify-1599-plain", "acme/checkout-bot/verify-1599-plain"),
+        (" acme / checkout-bot / Verify 1599 Plain ", "acme/checkout-bot/verify-1599-plain"),
+    ],
+)
+def test_full_id_name_normalizes_to_the_short_recorded_name(given, expected):
+    """A full id in ``--name`` publishes to the same slug, and records the same name, as the bare one."""
+    from flash.server.domain.registry import environment_registry
+
+    slug = "/".join(envs.publish_slug_for_name(given, {"org_slug": "acme"}, "checkout-bot"))
+
+    assert slug == expected
+    assert environment_registry.environment_name_for_slug(slug) == "verify-1599-plain"
+
+
+@pytest.mark.parametrize(
+    ("given", "status", "match"),
+    [
+        ("other/checkout-bot/env", 403, "namespace must match"),
+        ("acme/support-bot/env", 403, "project segment must match"),
+        ("acme/env", 400, "namespace/project/name"),
+        ("acme/checkout-bot/env/extra", 400, "namespace/project/name"),
+        ("acme//env", 400, "namespace/project/name"),
+    ],
+)
+def test_full_id_name_for_another_target_or_malformed_is_rejected(given, status, match):
+    with pytest.raises(envs.EnvPublishError, match=match) as excinfo:
+        envs.publish_slug_for_name(given, {"org_slug": "acme"}, "checkout-bot")
+
+    assert excinfo.value.status == status
+
+
+def test_push_then_submit_records_the_same_environment_name(monkeypatch):
+    """The publish record and the submit-time repair send the backend one name for one slug.
+
+    Regression for a push with ``--name acme/checkout-bot/verify-1599-plain``: the publish
+    recorded the full id as the name, the submit-time repair re-recorded the short name, and the
+    backend's ``(org, project, name)`` upsert collided with the existing row on its slug.
+    """
+    import urllib.error
+
+    from flash.server.domain.registry import environment_registry
+
+    recorded_names: list[str] = []
+
+    class Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def urlopen(req, timeout=None):
+        body = json.loads(req.data)
+        if req.full_url.endswith("/validate/internal"):
+            raise urllib.error.HTTPError(
+                req.full_url, 404, "not found", {}, io.BytesIO(b'{"detail":"not found"}')
+            )
+        recorded_names.append(body["name"])
+        return Response()
+
+    key = {"org_id": "org-A", "org_slug": "acme", "user_id": "user-A"}
+    project_id = "11111111-1111-4111-8111-111111111111"
+    monkeypatch.setenv("FREESOLO_INTERNAL_KEY", "internal-secret")
+    monkeypatch.setenv("FREESOLO_BASE_URL", "https://backend.test")
+    monkeypatch.setattr(environment_registry.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(envs.blob_envs, "publish", lambda slug, _dest: slug)
+    monkeypatch.setattr(envs, "download_package", lambda *, slug, key: b"package")
+
+    slug = envs.publish_package(
+        package_b64=_pkg_b64(_MINIMAL),
+        name="acme/checkout-bot/verify-1599-plain",
+        key=key,
+        project_slug="checkout-bot",
+    )
+    assert environment_registry.record_published_environment(
+        slug=slug, key=key, project_id=project_id
+    )
+    environment_registry.require_environment_project(
+        slug=slug, project_id=project_id, key=key, repair_missing=True
+    )
+
+    assert slug == "acme/checkout-bot/verify-1599-plain"
+    assert recorded_names == ["verify-1599-plain", "verify-1599-plain"]
 
 
 def _capture_delete_request(monkeypatch):
@@ -978,7 +1066,6 @@ def test_record_published_environment_keeps_failures_best_effort(monkeypatch):
     assert (
         environment_registry.record_published_environment(
             slug="acme/checkout-bot/example",
-            name="example",
             key={"org_id": "org-A"},
             project_id="22222222-2222-4222-8222-222222222222",
         )
