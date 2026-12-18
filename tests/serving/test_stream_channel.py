@@ -299,7 +299,7 @@ def test_data_validator_rejects_duplicate_gap_replay_and_post_terminal() -> None
     duplicate = DataSequenceValidator("generation-1", "nonce-1", "fc-1")
     duplicate.accept(_data(0))
     with pytest.raises(StreamChannelError, match="sequence"):
-        duplicate.accept(_data(0))
+        duplicate.accept(_data(0, event={"type": "delta", "text": "different"}))
 
     gap = DataSequenceValidator("generation-1", "nonce-1", "fc-1")
     with pytest.raises(StreamChannelError, match="sequence"):
@@ -309,6 +309,96 @@ def test_data_validator_rejects_duplicate_gap_replay_and_post_terminal() -> None
     terminal.accept(_data(0, event={"type": "final", "ok": True}))
     with pytest.raises(StreamChannelError, match="after terminal"):
         terminal.accept(_data(1))
+
+
+def _error(sequence: int) -> dict[str, Any]:
+    return DataEnvelope(
+        kind="error",
+        generation_id="generation-1",
+        invocation_nonce="nonce-1",
+        function_call_id="fc-1",
+        engine_replica_id="replica-1",
+        sequence=sequence,
+        terminal=True,
+        error_code=ChannelErrorCode.ENGINE_ERROR,
+    ).to_dict()
+
+
+def test_an_exact_repeat_of_an_accepted_envelope_is_dropped() -> None:
+    validator = DataSequenceValidator("generation-1", "nonce-1", "fc-1")
+    assert validator.accept(_data(0)) is not None
+    assert validator.accept(_data(1)) is not None
+    assert validator.accept(_data(0)) is None  # a retried queue write delivered twice
+    assert validator.accept(_data(2)) is not None
+    final = validator.accept(_data(3, event={"type": "final", "ok": True}))
+    assert final is not None
+    assert validator.accept(_data(3, event={"type": "final", "ok": True})) is None
+
+
+def test_the_engine_error_after_an_unconfirmed_batch_is_accepted() -> None:
+    validator = DataSequenceValidator("generation-1", "nonce-1", "fc-1")
+    validator.accept(_data(0))
+    # The engine spent sequences 1-3 on a batch write that failed; whether or not the queue kept
+    # it, its error comes at 4 and the stream fails with the engine's code.
+    envelope = validator.accept(_error(4))
+    assert envelope is not None
+    assert envelope.error_code == ChannelErrorCode.ENGINE_ERROR
+    manifest = TerminalManifest(
+        generation_id="generation-1",
+        invocation_nonce="nonce-1",
+        function_call_id="fc-1",
+        engine_replica_id="replica-1",
+        final_sequence=4,
+        terminal_kind="error",
+        event_count=5,
+    ).to_dict()
+    validator.reconcile(manifest)
+    with pytest.raises(StreamChannelError, match="non-monotonic"):
+        DataSequenceValidator("generation-1", "nonce-1", "fc-1").accept(_data(1))
+
+
+def test_a_failed_batch_write_spends_its_sequences_before_the_error(monkeypatch) -> None:
+    events = [
+        {"type": "ready", "request_id": "generation-1"},
+        {"type": "delta", "index": 0, "text": "a"},
+        {"type": "final", "ok": True},
+    ]
+
+    async def scenario() -> _FakeQueue:
+        queue = _FakeQueue()
+        _patch_modal(monkeypatch, queue)
+        await queue.control(_control(0, call_id=None))
+        await queue.control(_control(1))
+        original = queue.put.aio
+
+        async def stored_then_failed(value: Any, *args: Any, **options: Any) -> None:
+            await original(value, *args, **options)
+            if options.get("partition") == DATA_PARTITION and value["event"].get("type") == "delta":
+                raise TimeoutError("put timed out after the server stored it")
+
+        monkeypatch.setattr(queue.put, "aio", stored_then_failed)
+        with pytest.raises(Exception):  # noqa: B017, PT011
+            await stream_generate_call(
+                _PacedOwner([(0, event) for event in events]),
+                {},
+                None,
+                None,
+                "generation-1",
+                time.time() + 5,
+                queue.object_id,
+                "nonce-1",
+            )
+        return queue
+
+    queue = asyncio.run(scenario())
+    values = [value for partition, value in queue.put_values if partition == DATA_PARTITION]
+    assert [value["sequence"] for value in values] == [0, 1, 2]
+    assert values[-1]["kind"] == "error"
+    validator = DataSequenceValidator("generation-1", "nonce-1", values[0]["function_call_id"])
+    for value in values:
+        validator.accept(value)  # the stored batch and the error read as one clean failure
+    assert validator.terminal is not None
+    assert validator.terminal.kind == "error"
 
 
 def test_terminal_manifest_must_match_exact_terminal() -> None:

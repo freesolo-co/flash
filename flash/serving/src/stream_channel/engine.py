@@ -346,15 +346,18 @@ class _EventWriter:
         ]
 
     async def flush(self) -> None:
-        # Taken out of pending first: a write that fails is never attempted again.
+        # Taken out of pending first: a write that fails is never attempted again. Its sequences
+        # are spent even then, since the queue may have stored it: a later error must not reuse
+        # them (the router accepts that error after a gap, never a repeated sequence).
         batch = self.pending[:]
         self.pending.clear()
+        envelopes = self._envelopes(batch, final=True)
+        self.sequence += len(batch)
         await self._lease.guarded(
-            _put_data_batch(self._queue, self._envelopes(batch, final=True)),
+            _put_data_batch(self._queue, envelopes),
             abort=self._abort,
             require_settled=True,
         )
-        self.sequence += len(batch)
 
     async def add(self, event: dict[str, Any]) -> bool:
         """Buffer or write one event; True once the final event has been written."""
