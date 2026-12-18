@@ -161,6 +161,8 @@ _FOLLOW_METRIC_FIELDS = (
     ("kl", "kl"),
     ("entropy", "entropy"),
     ("frac_reward_zero_std", "frac_zero_std"),
+    ("zero_std_rows_dropped", "zero_std_dropped"),
+    ("update_skipped", "update_skipped"),
     ("mean_completion_tokens", "comp_len"),
     ("truncation_rate", "trunc"),
     ("discarded_rollouts", "discarded"),

@@ -82,16 +82,22 @@ _VERL_STEP_GATE_RE = re.compile(_VERL_STEP_LEFT_EDGE + r"step:(\d+)(?:\s|$)")
 _VERL_STEP_RE = re.compile(_VERL_STEP_LEFT_EDGE + r"step:(\d+) - ")
 
 # verl metric key -> flash `metrics_last` field. frac_reward_zero_std is the GRPO trainer's inert
-# group fraction (rl/child/inert_groups.py). the renderer skips fields a run does not report.
+# group fraction; zero_std_rows_dropped counts the rows of those groups left out of the update, and
+# update_skipped is 1 when every group was inert and the optimizer step was skipped
+# (rl/child/inert_groups.py). the renderer skips fields a run does not report.
 _VERL_METRIC_FIELDS = (
     ("critic/rewards/mean", "reward"),
     ("flash/zero_adv_frac", "frac_reward_zero_std"),
+    ("flash/zero_adv_rows_dropped", "zero_std_rows_dropped"),
+    ("flash/update_skipped", "update_skipped"),
     ("actor/grad_norm", "grad_norm"),
     ("actor/kl_loss", "kl"),
     ("actor/entropy", "entropy"),
     ("response_length/mean", "mean_completion_tokens"),
     ("response_length/clip_ratio", "truncation_rate"),
 )
+# counts and flags: stored as integers so status JSON reads 3 rather than 3.0.
+_VERL_INTEGER_FIELDS = frozenset({"zero_std_rows_dropped", "update_skipped"})
 _ADVANTAGE_MIN_KEY = "critic/advantages/min"
 _ADVANTAGE_MAX_KEY = "critic/advantages/max"
 
@@ -156,7 +162,7 @@ def parse_verl_step_metrics(line: str) -> dict | None:
     for verl_key, flash_key in _VERL_METRIC_FIELDS:
         value = parse_verl_metric(line, verl_key)
         if value is not None:
-            metrics[flash_key] = value
+            metrics[flash_key] = int(value) if flash_key in _VERL_INTEGER_FIELDS else value
     advantage_min = parse_verl_metric(line, _ADVANTAGE_MIN_KEY)
     advantage_max = parse_verl_metric(line, _ADVANTAGE_MAX_KEY)
     if advantage_min is not None and advantage_max is not None:
