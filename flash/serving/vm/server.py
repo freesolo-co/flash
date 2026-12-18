@@ -81,6 +81,7 @@ def create_app():
 
     from flash.serving.src.http.rate_limit import SupabaseRateLimiter
     from flash.serving.src.http.router import AdapterRouter, build_serving_app
+    from flash.serving.src.routing.services import build_routing_services
     from flash.serving.src.store import settings as cfg
     from flash.serving.src.store.persistence import get_adapter_for_request, load_adapters
     from flash.serving.src.store.settings import Settings
@@ -126,6 +127,7 @@ def create_app():
         usage_store=_build_usage_outbox(settings),
         rate_limiter=SupabaseRateLimiter(settings),
         chat_authorizer=_build_chat_authorizer(settings),
+        routing=build_routing_services(settings),
     )
 
     @app.get("/internal/serving-host", include_in_schema=False)

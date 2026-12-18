@@ -34,6 +34,7 @@ from flash.serving.src.http.rate_limit import RateLimiter
 from flash.serving.src.http.routing import AdapterRouter, EnginePool
 from flash.serving.src.io.schemas import AdapterRecord
 from flash.serving.src.io.streaming import generate_once, openai_chat_stream, prepare_stream
+from flash.serving.src.routing.services import RoutingServices
 from flash.serving.src.store.lookup import AdapterLookup
 
 APP_STATE_ATTR = "serving_context"
@@ -99,6 +100,7 @@ class ServingContext:
             [str, str, dict[str, str]], Awaitable[str | AuthorizedTraffic | None]
         ]
         | None,
+        routing: RoutingServices | None = None,
     ) -> None:
         self.rate_limiter = rate_limiter
         self.pool = pool
@@ -112,6 +114,8 @@ class ServingContext:
         self.lookup_record = lookup_record
         self.chat_authorizer = chat_authorizer
         self.trusted_internal_keys = (internal_key,) if internal_key else ()
+        # backend clients for ``router/<slug>`` requests; None leaves routers unavailable (503).
+        self.routing = routing
 
     @staticmethod
     def of(request: Request) -> "ServingContext":

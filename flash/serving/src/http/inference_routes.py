@@ -10,6 +10,7 @@ key unless the caller presents the shared internal key.
 import asyncio
 import time
 import uuid
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -34,6 +35,7 @@ from flash.serving.src.http.context import (
     bind_cache_namespace,
     require_attributed_traffic,
 )
+from flash.serving.src.http.routed_chat import routed_chat_completion
 from flash.serving.src.http.stream_response import (
     ClosingStreamingResponse,
 )
@@ -57,6 +59,7 @@ from flash.serving.src.io.responses import (
 )
 from flash.serving.src.io.schemas import GenerateRequest
 from flash.serving.src.io.streaming import _close_async_iterator
+from flash.serving.src.routing.config import is_router_model_id
 
 inference_router = APIRouter()
 
@@ -157,7 +160,39 @@ def _openai_model_id(payload: dict[str, Any]) -> str:
 async def chat_completions(payload: dict[str, Any], request: Request) -> Any:
     context = ServingContext.of(request)
     model_id = _openai_model_id(payload)
+    if is_router_model_id(model_id):
+        return await routed_chat_completion(
+            context, request, payload, model_id, local_chat=local_chat_completion
+        )
     authorization = await context.authorize_inference(request, model_id)
+    return await local_chat_completion(
+        context,
+        request,
+        payload,
+        authorization,
+        model_id=model_id,
+        expected_checkpoint=_expected_checkpoint(request),
+    )
+
+
+async def local_chat_completion(
+    context: ServingContext,
+    request: Request,
+    payload: dict[str, Any],
+    authorization: InferenceAuthorization,
+    *,
+    model_id: str,
+    expected_checkpoint: str | None,
+    response_model_id: str | None = None,
+    extra_headers: dict[str, str] | None = None,
+    wrap_stream: Callable[[AsyncIterator[bytes]], AsyncIterator[bytes]] | None = None,
+) -> Any:
+    """Generate one chat completion on this deployment for an already-authorized caller.
+
+    ``response_model_id`` is the ``model`` the caller sees (a router's public id when routed).
+    ``wrap_stream`` may observe the SSE body of a streamed answer.
+    """
+    response_model_id = response_model_id or model_id
     try:
         normalized = parse_chat_request(
             payload,
@@ -211,13 +246,16 @@ async def chat_completions(payload: dict[str, Any], request: Request) -> Any:
             req,
             requested,
             target,
-            model_id=model_id,
+            model_id=response_model_id,
             completion_id=completion_id,
             created=created,
             include_usage=include_usage,
             identity=identity,
             traffic=traffic,
             admitted_at=admitted_at,
+            expected_checkpoint=expected_checkpoint,
+            extra_headers=extra_headers,
+            wrap_stream=wrap_stream,
         )
 
     try:
@@ -230,7 +268,7 @@ async def chat_completions(payload: dict[str, Any], request: Request) -> Any:
                 identity=identity,
                 traffic=traffic,
                 captured_at=admitted_at,
-                expected_checkpoint=_expected_checkpoint(request),
+                expected_checkpoint=expected_checkpoint,
             ),
         )
     except UsageOutboxError as exc:
@@ -245,14 +283,14 @@ async def chat_completions(payload: dict[str, Any], request: Request) -> Any:
     response = openai_chat_completion(
         completion_id=completion_id,
         created=created,
-        model_id=model_id,
+        model_id=response_model_id,
         generation=generation,
         provenance=provenance,
     )
     response_headers = _provenance_headers(provenance, active_checkpoint)
     if target.is_checkpoint:
         response_headers["X-Freesolo-LoRA-Request-Adapter"] = lora_request_adapter
-    return JSONResponse(response, headers=response_headers)
+    return JSONResponse(response, headers={**response_headers, **(extra_headers or {})})
 
 
 async def _discard_prepared_stream(usage_session: Any, events: Any) -> None:
@@ -283,6 +321,9 @@ async def _stream_chat_completion(
     identity: Any,
     traffic: Any,
     admitted_at: Any,
+    expected_checkpoint: str | None = None,
+    extra_headers: dict[str, str] | None = None,
+    wrap_stream: Callable[[AsyncIterator[bytes]], AsyncIterator[bytes]] | None = None,
 ) -> StreamingResponse:
     preparation = asyncio.create_task(
         context.prepare_stream(
@@ -290,7 +331,7 @@ async def _stream_chat_completion(
             requested,
             target,
             generation_id=identity.request_id,
-            expected_checkpoint=_expected_checkpoint(request),
+            expected_checkpoint=expected_checkpoint,
         )
     )
     disconnect = asyncio.create_task(_wait_for_disconnect(request))
@@ -315,18 +356,19 @@ async def _stream_chat_completion(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 "durable serving accounting unavailable",
             ) from exc
+        body = context.chat_stream(
+            record=requested,
+            events=events,
+            model_id=model_id,
+            completion_id=completion_id,
+            created=created,
+            include_usage=include_usage,
+            usage_session=usage_session,
+            thinking=thinking,
+            choice_count=getattr(req, "n", 1),
+        )
         response = ClosingStreamingResponse(
-            context.chat_stream(
-                record=requested,
-                events=events,
-                model_id=model_id,
-                completion_id=completion_id,
-                created=created,
-                include_usage=include_usage,
-                usage_session=usage_session,
-                thinking=thinking,
-                choice_count=getattr(req, "n", 1),
-            ),
+            wrap_stream(body) if wrap_stream is not None else body,
             on_unstarted=lambda: _discard_prepared_stream(usage_session, events),
             media_type="text/event-stream",
             # Disable proxy and CDN buffering so each SSE chunk reaches the client immediately.
@@ -338,6 +380,7 @@ async def _stream_chat_completion(
                 **checkpoint_headers,
                 "X-Freesolo-Serving-Release": usage_session.serving_release or "",
                 "X-Freesolo-Serving-Deployment-Id": usage_session.deployment_id or "",
+                **(extra_headers or {}),
             },
         )
         transferred = True
