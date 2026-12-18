@@ -23,6 +23,8 @@ _METRIC_KEYS = (
     "response_length/clip_ratio",
     "timing_s/step",
     "flash/zero_adv_frac",
+    "flash/zero_adv_rows_dropped",
+    "flash/update_skipped",
 )
 
 
