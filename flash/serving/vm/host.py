@@ -9,6 +9,11 @@ Replaces three Modal CPU pieces with one process:
 - ``freesolo-lambda-serving-control``: ``Fleet`` mutations serialized behind one lock, the
   one-minute reaper/reconcile tick, provider choice, and DeepSeek's ``scale_pool`` loop;
 - the reserved-H100 acquire and watchdog functions and per-slot proxies (``reserved.py``).
+
+A deploy runs the new process beside the draining old one (``deploy/vm-serving/deploy.sh``). Only
+the holder of the control lease (``control_lease.py``) runs the fleet controller and writes lease
+heartbeats; the draining process hands it over at once and keeps serving its in-flight requests on
+the workers it already has, which the new process adopts.
 """
 
 import asyncio
@@ -26,7 +31,7 @@ from flash.serving.lambda_cloud.pool_capacity import BackgroundRefresh, SharedCa
 from flash.serving.lambda_cloud.transport import WorkerError
 from flash.serving.src.engine.model_config import gpu_for
 
-from . import reserved
+from . import control_lease, reserved
 from .lambda_pool import LambdaPool, PrimaryPool, Replica
 from .ledger import SqliteLedger, open_database
 from .resume import MAX_STREAM_RESUMES, RESUME_WAIT_SECONDS, ModalResumeError, StreamProgress
@@ -37,6 +42,9 @@ SERVING_APP = "freesolo-lora-serving"
 TICK_SECONDS = 2
 RECONCILE_SECONDS = 60
 ACTIVATE_RETRY_SECONDS = 30
+# A request reaching a process that waits for the draining one to hand over fleet control waits
+# this long for it (normally about a second) before falling back to the Modal GPU engines.
+HANDOVER_WAIT_SECONDS = 30
 
 
 class VmEnginePool:
@@ -105,6 +113,14 @@ class VmEnginePool:
         self._deepinfer = deepinfer
         self._tasks = []
         self.shutting_down = False
+        # Deploy handover: ``leading`` while this process holds the control lease and runs the
+        # controller; ``standby`` while another live process holds it; ``draining`` once this
+        # process stopped taking requests (SIGTERM) and handed control over.
+        self.lease = control_lease.ControlLease(db)
+        self.leading = self.standby = self.draining = False
+        self._settled = asyncio.Event()  # control taken (active) or given up (draining)
+        self._control_tasks = []
+        self.releasing = set()  # owners whose lease this process is releasing right now
         self.reserved = None
         if reserved_mode != "off":
             if self.fleet is None or environment != "main":
@@ -160,8 +176,18 @@ class VmEnginePool:
             await self.capacity.reconcile_model(model)
 
     async def _choose(self, model):
-        if self.pools.get(model) is not None and self.pools[model].exclusive:
+        pool = self.pools.get(model)
+        if pool is not None and pool.exclusive:
             return "lambda"  # reserved H100 slots only: no on-demand pool, no Modal fallback
+        if self.standby and not self.draining:
+            # The draining process is handing control over: its workers are ours in a moment.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._settled.wait(), HANDOVER_WAIT_SECONDS)
+        if self.draining or (self.active and not self.leading):
+            # Another process controls the fleet: no shared-capacity writes from here. Requests
+            # this process still serves stay on the workers it has.
+            routable = pool is not None and any(r.routable() for r in pool.replicas.values())
+            return "lambda" if routable else "modal"
         if not self.active:
             return "modal"
         choice = await self.capacity.choose(model)
@@ -170,12 +196,69 @@ class VmEnginePool:
         return choice
 
     async def start(self):
-        if self.lambda_control:
-            self._tasks.append(asyncio.create_task(self._control()))
-        if self.deepseek_scaler:
-            self._tasks.append(asyncio.create_task(self._scale_deepseek()))
         if self.reserved is not None:
-            self._tasks.append(asyncio.create_task(self.reserved.run()))
+            # Read-only: route the stored slots at once, before this process leads.
+            self._tasks.append(asyncio.create_task(self.reserved.restore_logged()))
+        if self.lambda_control or self.deepseek_scaler or self.reserved is not None:
+            self._tasks.append(asyncio.create_task(self._lead()))
+
+    def _controllers(self):
+        tasks = []
+        if self.lambda_control:
+            tasks.append(asyncio.create_task(self._control()))
+        if self.deepseek_scaler:
+            tasks.append(asyncio.create_task(self._scale_deepseek()))
+        if self.reserved is not None:
+            tasks.append(asyncio.create_task(self.reserved.run(restore=False)))
+        return tasks
+
+    async def _lead(self):
+        """Hold the control lease and run the controller under it; wait while another holds it."""
+        while not self.draining:
+            if self.lease.acquire() is not True:
+                if not self.standby:
+                    logger.info("Waiting for the previous serving host to hand over fleet control")
+                self.standby = True
+                await asyncio.sleep(control_lease.POLL_SECONDS)
+                continue
+            self.standby, self.leading = False, True
+            logger.info("Serving host holds fleet control")
+            self._control_tasks = self._controllers()
+            renewed = time.monotonic()
+            while True:
+                await asyncio.sleep(control_lease.RENEW_SECONDS)
+                held = self.lease.acquire()
+                if held:
+                    renewed = time.monotonic()
+                elif held is False or time.monotonic() - renewed > control_lease.TTL_SECONDS / 2:
+                    break
+            # Only after this process stalled past the lease (another process took it over).
+            logger.error("Serving host lost fleet control; stopping its controller")
+            self.leading = self.active = False
+            self._settled.clear()
+            await self._stop_control()
+
+    async def _stop_control(self):
+        tasks, self._control_tasks = self._control_tasks, []
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def begin_drain(self):
+        """SIGTERM: hand fleet control to the next process now; in-flight requests keep running.
+
+        Every worker this process routes to keeps its lease (the next process adopts it) and keeps
+        serving; nothing here launches, scales, reaps or heartbeats from now on.
+        """
+        if self.draining:
+            return
+        self.draining = True
+        self.leading = self.standby = False
+        self._settled.set()
+        for task in [*self._tasks, *self._control_tasks]:
+            task.cancel()
+        self.lease.release()
+        logger.info("Serving host draining: fleet control handed over")
 
     async def _control(self):
         while not self.active:
@@ -186,16 +269,19 @@ class VmEnginePool:
             except Exception as exc:
                 logger.warning("Capacity activation failed (%r); retrying", exc)
                 await asyncio.sleep(ACTIVATE_RETRY_SECONDS)
+        self._settled.set()
         await self._adopt()
         if self._chooser:
             # Its own loop: reaping waits on each provider's lock, which a Spot create or delete
             # holds for up to 300 s, and must never hold up scaling.
-            self._tasks.append(asyncio.create_task(self._reap_loop()))
+            self._control_tasks.append(asyncio.create_task(self._reap_loop()))
         last_reconcile = 0.0
         while True:
             try:
                 if time.monotonic() - last_reconcile >= RECONCILE_SECONDS:
                     last_reconcile = time.monotonic()
+                    # Workers a draining process launched after this one took over.
+                    await self._adopt(sweep=True)
                     async with self._lock:
                         if not self._chooser:
                             self._log_reaped(await self.fleet.reap())
@@ -219,18 +305,22 @@ class VmEnginePool:
         if reaped.get("expired_owners"):
             logger.warning("Reaped %s expired serving leases", reaped["expired_owners"])
 
-    async def _adopt(self):
+    async def _adopt(self, *, sweep=False):
         """Resume heartbeats for this host's live leases after a restart (no orphaned GPUs).
 
         A pin whose launch never wrote a lease (capacity wait interrupted by the restart) is
-        dropped: no VM was created for it.
+        dropped: no VM was created for it. ``sweep`` (every reconcile) only adds live leases this
+        process does not route yet: workers a draining process launched after the handover.
         """
         now = time.time()
-        async for owner, _ in self.tls_store.items():  # noqa: PERF102 (async ledger, no keys())
-            if await self.fleet.ledger.get(owner) is None:  # both providers' leases
-                await self.tls_store.delete(owner)
+        if not sweep:
+            async for owner, _ in self.tls_store.items():  # noqa: PERF102 (async ledger)
+                if await self.fleet.ledger.get(owner) is None:  # both providers' leases
+                    await self.tls_store.delete(owner)
         async for owner, record in self.fleet.ledger.items():
             if record.get("released") or now - record["heartbeat"] > LEASE_SECONDS:
+                continue
+            if owner in self.releasing or any(owner in p.replicas for p in self.pools.values()):
                 continue
             tls = await self.tls_store.get(owner)
             pool = self.pools.get(record["model"])
@@ -239,6 +329,7 @@ class VmEnginePool:
             replica = Replica(owner, record["model"], record["revision"], tls)
             replica.provider = record.get("provider", "lambda")
             replica.site = record.get("site")
+            replica.shared_until = time.monotonic() + control_lease.DRAIN_SECONDS
             pool.start(replica, adopted=True)
             logger.info("Adopted Lambda %s worker %s", record["model"], owner)
 
@@ -272,10 +363,9 @@ class VmEnginePool:
     async def aclose(self):
         # Leases stay: a restarted host re-adopts its workers (see _adopt). Replica tasks see the
         # flag and close their transports without releasing.
+        self.begin_drain()
         self.shutting_down = True
-        for task in self._tasks:
-            task.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
+        await asyncio.gather(*self._tasks, *self._control_tasks, return_exceptions=True)
         replica_tasks = [
             replica.task
             for pool in self.pools.values()

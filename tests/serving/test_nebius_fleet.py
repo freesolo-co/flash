@@ -944,7 +944,7 @@ def test_a_slow_spot_reap_never_holds_up_scaling(tmp_path, monkeypatch):
         monkeypatch.setattr(host_module, "RECONCILE_SECONDS", 0.01)
         reconciled, stuck = [], asyncio.Event()
 
-        async def nothing(*args):
+        async def nothing(*args, **kwargs):
             return None
 
         async def reconcile():
@@ -962,10 +962,9 @@ def test_a_slow_spot_reap_never_holds_up_scaling(tmp_path, monkeypatch):
         await host.start()
         await asyncio.sleep(0.2)
         assert len(reconciled) > 3
+        host.begin_drain()
         host.shutting_down = True
-        for task in host._tasks:
-            task.cancel()
-        await asyncio.gather(*host._tasks, return_exceptions=True)
+        await asyncio.gather(*host._tasks, *host._control_tasks, return_exceptions=True)
 
     run(go())
 

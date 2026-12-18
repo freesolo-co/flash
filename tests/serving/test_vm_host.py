@@ -393,7 +393,7 @@ def test_choose_is_modal_until_this_host_is_active(tmp_path):
     async def go():
         pool, _ = make_pool(tmp_path, lambda_control=True)
         assert await pool._choose(MODEL) == "modal"
-        pool.active = True
+        pool.active = pool.leading = True
 
         async def lambda_choice(model):
             return "lambda"

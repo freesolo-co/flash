@@ -1,27 +1,47 @@
-# Flash serving host on the cpu-services VM. One process per environment owns its router, its Lambda
-# fleet and its capacity state (/var/lib/flash-serving/<env>.db). See README.md.
+# Flash serving host on the cpu-services VM. One serving process per environment owns its router,
+# its Lambda fleet and its capacity state (/var/lib/flash-serving/<env>.db). See README.md.
+#
+# Each environment has two slots for zero-downtime deploys (deploy.sh): blue `serving-<env>` and
+# green `serving-<env>-green` (port + 10). Normally one runs; during a deploy the new one serves
+# beside the old one while the old one drains. Both open the same state file; only the holder of
+# the fleet control lease (flash/serving/vm/control_lease.py) runs the controller.
 name: flash-serving
 x-common: &common
   build: {context: ../.., dockerfile: deploy/vm-serving/Dockerfile}
   restart: unless-stopped
   network_mode: host
-  stop_grace_period: 150s
+  # The in-process drain (control_lease.DRAIN_SECONDS, 900 s) plus the app's own shutdown.
+  stop_grace_period: 960s
   logging:
     driver: json-file
     options: {max-size: "100m", max-file: "5"}
 
+x-main: &main
+  <<: *common
+  image: flash-serving:main
+  env_file: [/etc/flash-serving/main.env]
+  # Nebius CLI profiles (flash, flash-2, flash-3, flash-4) for Spot workers; read-only.
+  volumes: ["/var/lib/flash-serving:/state", "/etc/flash-serving/nebius:/root/.nebius:ro"]
+
+x-dev: &dev
+  <<: *common
+  image: flash-serving:dev
+  env_file: [/etc/flash-serving/dev.env]
+  volumes: ["/var/lib/flash-serving:/state", "/etc/flash-serving/nebius:/root/.nebius:ro"]
+
 services:
   serving-main:
-    <<: *common
-    image: flash-serving:main
-    env_file: [/etc/flash-serving/main.env]
+    <<: *main
     environment: {PORT: "8100", FLASH_SERVING_ENVIRONMENT: main, FLASH_SERVING_DB: /state/main.db}
-    # Nebius CLI profiles (flash, flash-2, flash-3, flash-4) for Spot workers; read-only.
-    volumes: ["/var/lib/flash-serving:/state", "/etc/flash-serving/nebius:/root/.nebius:ro"]
+
+  serving-main-green:
+    <<: *main
+    environment: {PORT: "8110", FLASH_SERVING_ENVIRONMENT: main, FLASH_SERVING_DB: /state/main.db}
 
   serving-dev:
-    <<: *common
-    image: flash-serving:dev
-    env_file: [/etc/flash-serving/dev.env]
+    <<: *dev
     environment: {PORT: "8101", FLASH_SERVING_ENVIRONMENT: dev, FLASH_SERVING_DB: /state/dev.db}
-    volumes: ["/var/lib/flash-serving:/state", "/etc/flash-serving/nebius:/root/.nebius:ro"]
+
+  serving-dev-green:
+    <<: *dev
+    environment: {PORT: "8111", FLASH_SERVING_ENVIRONMENT: dev, FLASH_SERVING_DB: /state/dev.db}

@@ -58,9 +58,20 @@ class Replica:
         self.quarantined = False  # reserved watchdog verdict; routing avoids, fails open
         self.provider, self.site = "lambda", None  # the fleet holding the VM; Spot: its site
         self.rebalance = False  # a Spot surge that replaces one Lambda worker once ready
+        # Monotonic: until then a draining previous host may still send requests to the worker.
+        self.shared_until = 0.0
 
     def routable(self):
         return self.ready and not self.retiring
+
+    def busy(self):
+        """Requests on the worker: this process's, or, for a worker adopted from a host that may
+        still be draining, any router's as of its last /health."""
+        if self.in_flight:
+            return True
+        reported = self.health.get("in_flight")
+        shared = time.monotonic() < self.shared_until
+        return shared and isinstance(reported, int) and reported > 0
 
     async def aclose(self):
         if self.transport is not None:
@@ -233,7 +244,7 @@ class LambdaPool:
             if (
                 replica.retiring
                 and replica.reserved_slot is None
-                and not replica.in_flight
+                and not replica.busy()
                 and replica.task is not None
                 and not replica.task.done()
             ):
@@ -245,7 +256,7 @@ class LambdaPool:
         if self.exclusive:
             # Reserved slots serve this model: launch nothing; on-demand workers drain and go.
             for replica in live:
-                if replica.ready and not replica.in_flight:
+                if replica.ready and not replica.busy():
                     self.retire(replica)
             return
         # Older-release workers only drain: they neither count toward nor block new launches.
@@ -260,7 +271,7 @@ class LambdaPool:
         newest_ready = any(r.ready and r.revision == self.host.revision for r in live)
         # Lambda (on-demand) workers retire before Spot ones: Spot is the cheaper capacity.
         for replica in sorted(live, key=lambda r: (r.provider != "lambda", r.last_active)):
-            if replica.in_flight or not replica.ready:
+            if replica.busy() or not replica.ready:
                 continue
             current = replica.revision == self.host.revision
             old = not current and newest_ready
@@ -354,6 +365,10 @@ class LambdaPool:
         replica.tls = identity()  # synchronous openssl, ~0.1 s, only on scale-up
         return replica
 
+    def _leads(self):
+        """Whether this process controls the fleet (writes leases); see ``control_lease``."""
+        return getattr(self.host, "leading", True)
+
     def start(self, replica, *, adopted=False):
         self.replicas[replica.owner] = replica
         replica.task = asyncio.create_task(self._run(replica, adopted))
@@ -386,8 +401,9 @@ class LambdaPool:
             replica.ready = False
             if replica.rebalance and not replica.retiring:  # the surge never became ready
                 self.rebalance_after = time.monotonic() + SPOT_RETRY_SECONDS
-            if self.host.shutting_down:
-                # Host restart: keep the lease and pin so the next process re-adopts the worker.
+            if self.host.shutting_down or not self._leads():
+                # Host restart, or another process controls the fleet: keep the lease and pin so
+                # the controlling process adopts (or reaps) the worker.
                 self.replicas.pop(replica.owner, None)
                 await replica.aclose()
             else:
@@ -446,7 +462,8 @@ class LambdaPool:
                     ):
                         raise RuntimeError("Lambda worker readiness identity mismatch")
                     replica.health = health
-                    await self.host.fleet.heartbeat(replica.owner, health)
+                    if self._leads():
+                        await self.host.fleet.heartbeat(replica.owner, health)
                     replica.ready = replica.was_ready = True
                     logger.info("Lambda %s replica %s ready", self.model, replica.owner)
                     return
@@ -472,21 +489,28 @@ class LambdaPool:
             replica.unhealthy_since = now
         elif now - replica.unhealthy_since > UNHEALTHY_GRACE_SECONDS:
             raise RuntimeError(f"unhealthy for {UNHEALTHY_GRACE_SECONDS} s")
-        # Raises once the lease is released (e.g. reaped): the replica then shuts down.
-        await self.host.fleet.heartbeat(replica.owner, reported)
+        # Raises once the lease is released (e.g. reaped): the replica then shuts down. Only the
+        # controlling process writes it; a draining one leaves it to the process that adopted it.
+        if self._leads():
+            await self.host.fleet.heartbeat(replica.owner, reported)
 
     async def _release(self, replica):
-        self.replicas.pop(replica.owner, None)
-        self.affinity.picks.pop(replica.owner, None)
-        self.affinity.spills.pop(replica.owner, None)
-        await replica.aclose()
-        # Always: a launch cancelled mid-call may still have created the VM. Release is by owner
-        # and a no-op without a lease; the durable lease and the reaper cover a failed release.
-        with contextlib.suppress(Exception):
-            async with asyncio.timeout(60):
-                await self.host.fleet_call("release", replica.owner)
-        with contextlib.suppress(Exception):
-            await self.host.tls_store.delete(replica.owner)
+        releasing = getattr(self.host, "releasing", set())
+        releasing.add(replica.owner)  # not re-adopted while its lease is being released
+        try:
+            self.replicas.pop(replica.owner, None)
+            self.affinity.picks.pop(replica.owner, None)
+            self.affinity.spills.pop(replica.owner, None)
+            await replica.aclose()
+            # Always: a launch cancelled mid-call may still have created the VM. Release is by
+            # owner and a no-op without a lease; the durable lease and the reaper cover a failure.
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(60):
+                    await self.host.fleet_call("release", replica.owner)
+            with contextlib.suppress(Exception):
+                await self.host.tls_store.delete(replica.owner)
+        finally:
+            releasing.discard(replica.owner)
         await self._notify()
 
     async def each_routable(self, call):
