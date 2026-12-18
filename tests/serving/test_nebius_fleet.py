@@ -625,6 +625,35 @@ def test_after_a_spot_refusal_lambda_dearer_than_modal_is_not_launched(tmp_path)
     assert fleets.fleets["lambda"].launched == []
 
 
+def test_a_release_waiting_on_a_provider_lock_is_fenced_once_control_moved(tmp_path):
+    async def go():
+        fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "1.0"}))
+        await fleets.launch(OWNER, BASE, bootstrap, REV)
+        released = []
+
+        async def release(owner):
+            released.append(owner)
+
+        fleets.nebius.release = release
+        leading = [True]
+
+        def fence(name):
+            if not leading[0]:
+                raise host_module.FleetControlLost(name)
+
+        fleets.fence = fence
+        await fleets.locks["nebius"].acquire()  # a slow Spot create holds the lock
+        pending = asyncio.create_task(fleets.release(OWNER))
+        await asyncio.sleep(0.01)
+        leading[0] = False  # SIGTERM: control handed over while the release waited
+        fleets.locks["nebius"].release()
+        with pytest.raises(host_module.FleetControlLost):
+            await pending
+        assert released == []
+
+    run(go())
+
+
 def test_quotes_are_reused_for_a_minute(tmp_path):
     fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "1.9"}), lambda_price="3.79")
     first = run(fleets.quotes(BASE))

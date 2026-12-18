@@ -438,3 +438,28 @@ def test_drain_hands_over_only_after_a_running_deepseek_update(tmp_path, monkeyp
         assert other.acquire() is True
 
     run(go())
+
+
+def test_a_deferred_handover_keeps_renewing_the_lease_while_the_scaler_runs(tmp_path, monkeypatch):
+    async def go():
+        now = [1000.0]
+        monkeypatch.setattr(control_lease, "RENEW_SECONDS", 0.01)
+        host, _ = make_host(tmp_path, monkeypatch)
+        host.lease._clock = lambda: now[0]
+        host.lease.acquire()
+        host.leading = True
+        done = asyncio.get_running_loop().create_future()
+        host._scaler_call = done
+        host.begin_drain()
+        other = ControlLease(
+            open_database(str(tmp_path / "main.db")), holder="new", clock=lambda: now[0]
+        )
+        for _ in range(3):  # well past the 30 s lease, the old update still running
+            now[0] += 25
+            await asyncio.sleep(0.05)
+            assert other.acquire() is False
+        done.set_result(None)
+        await host._handover
+        assert other.acquire() is True
+
+    run(go())

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -383,9 +385,17 @@ class DataSequenceValidator:
     next_sequence: int = 0
     engine_replica_id: str | None = None
     terminal: DataEnvelope | None = None
+    # sequence -> digest of each accepted envelope: a queue write the client retried after the
+    # server had stored it arrives twice, and the copy is dropped rather than failing the stream.
+    _seen: dict[int, str] = field(default_factory=dict, repr=False)
 
-    def accept(self, value: Any) -> DataEnvelope:
+    def accept(self, value: Any) -> DataEnvelope | None:
+        """The next envelope, or None for an exact repeat of one already accepted."""
         envelope = validate_data(value)
+        canonical = json.dumps(envelope.to_dict(), sort_keys=True, default=str)
+        digest = hashlib.sha256(canonical.encode()).hexdigest()  # fixed size: logprobs are large
+        if self._seen.get(envelope.sequence) == digest:
+            return None
         if self.terminal is not None:
             raise StreamChannelError(ChannelErrorCode.PROTOCOL_ERROR, "data after terminal")
         if envelope.generation_id != self.generation_id:
@@ -394,12 +404,28 @@ class DataSequenceValidator:
             raise StreamChannelError(ChannelErrorCode.PROTOCOL_ERROR, "wrong invocation nonce")
         if envelope.function_call_id != self.function_call_id:
             raise StreamChannelError(ChannelErrorCode.PROTOCOL_ERROR, "wrong function call id")
+        replica = self.engine_replica_id
+        if replica is not None and envelope.engine_replica_id != replica:
+            raise StreamChannelError(
+                ChannelErrorCode.PROTOCOL_ERROR,
+                f"wrong engine replica id (sequence {envelope.sequence}, expected "
+                f"{self.next_sequence}; replica {envelope.engine_replica_id}, expected {replica})",
+            )
         if envelope.sequence != self.next_sequence:
-            raise StreamChannelError(ChannelErrorCode.PROTOCOL_ERROR, "non-monotonic data sequence")
-        if self.engine_replica_id is None:
-            self.engine_replica_id = envelope.engine_replica_id
-        elif envelope.engine_replica_id != self.engine_replica_id:
-            raise StreamChannelError(ChannelErrorCode.PROTOCOL_ERROR, "wrong engine replica id")
+            # Only a forward gap, and only for the terminal error: a backward sequence that is
+            # not an exact repeat (dropped above) is always a protocol error.
+            gap = envelope.sequence > self.next_sequence
+            if not (gap and envelope.kind == "error" and envelope.terminal):
+                raise StreamChannelError(
+                    ChannelErrorCode.PROTOCOL_ERROR,
+                    f"non-monotonic data sequence (got {envelope.sequence}, expected "
+                    f"{self.next_sequence}, replica {envelope.engine_replica_id})",
+                )
+            # The engine's terminal error after a batch write it could not confirm: the batch may
+            # be missing or already here. The stream failed either way; keep the engine's code.
+            self.next_sequence = envelope.sequence
+        self.engine_replica_id = envelope.engine_replica_id
+        self._seen[envelope.sequence] = digest
         self.next_sequence += 1
         if envelope.terminal:
             self.terminal = envelope
