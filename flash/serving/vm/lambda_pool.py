@@ -441,7 +441,10 @@ class LambdaPool:
         while True:
             instance = await self.host.fleet.inspect(replica.owner)
             if instance["status"] in {"terminated", "terminating", "unhealthy"}:
-                raise RuntimeError("Lambda worker failed during startup")
+                state = instance.get("state")  # the provider's own state, e.g. Spot STOPPED
+                raise RuntimeError(
+                    "Lambda worker failed during startup" + (f" (state {state})" if state else "")
+                )
             if instance.get("ip") and replica.transport is None:
                 replica.transport = WorkerTransport(instance["ip"], replica.tls)
             if replica.transport is not None:
