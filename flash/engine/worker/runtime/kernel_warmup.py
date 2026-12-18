@@ -9,6 +9,7 @@ import argparse
 import contextlib
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -208,6 +209,201 @@ def warm_flashinfer_gdn(torch) -> bool:
         return False
 
 
+# chalk (core/child/kernels.py) JIT-compiles its Triton kernels on first use, and its Gated-DeltaNet
+# glue calls fla's scan in a variant the fla group above never warms (un-expanded GVA q/k, no
+# in-kernel l2norm), so fla compiles and autotunes it again: ~2 min of chalk install on a cold H100
+# 9B worker, ~4 s once baked. kernels are keyed by layer GEOMETRY, never depth, so a 4-layer
+# random-init copy of each catalog geometry compiles exactly what a full run needs. the group is
+# best effort: a kernel it misses only costs a cold compile on the worker, so it never fails the
+# bake.
+CHALK_WARM_MODELS_ENV = "FLASH_CHALK_WARM_MODELS"
+CHALK_WARM_LAYERS = 4
+CHALK_WARM_LORA_RANK = 32  # TrainSpec's default rank; the LoRA kernels specialize on it
+CHALK_WARM_TIMEOUT_S = 1800
+
+
+def _chalk_geometry(text) -> tuple:
+    keys = (
+        "hidden_size", "intermediate_size", "moe_intermediate_size", "shared_expert_intermediate_size",
+        "num_experts", "num_experts_per_tok", "num_attention_heads", "num_key_value_heads", "head_dim",
+        "linear_num_key_heads", "linear_num_value_heads", "linear_key_head_dim",
+        "linear_value_head_dim", "linear_conv_kernel_dim", "vocab_size",
+    )  # fmt: skip
+    return tuple(getattr(text, key, None) for key in keys)
+
+
+def chalk_warm_models() -> list[tuple[str, str | None]]:
+    """(repo, revision) per distinct chalk-patched layer geometry in the training catalog."""
+    import transformers
+
+    from flash.core.catalog import MODELS
+    from flash.engine.worker.train.entry.backend_common import chalk_kernels_for
+
+    wanted = os.environ.get(CHALK_WARM_MODELS_ENV, "").strip()
+    repos = [m.strip() for m in wanted.split(",") if m.strip()] if wanted else list(MODELS)
+    chosen, seen = [], set()
+    for repo in repos:
+        info = MODELS.get(repo)
+        revision = (info.managed_revision or None) if info else None
+        try:
+            config = transformers.AutoConfig.from_pretrained(repo, revision=revision)
+        except Exception as error:
+            _log(f"chalk warm: {repo} config unavailable ({type(error).__name__}); skipped")
+            continue
+        if not chalk_kernels_for(getattr(config, "model_type", None)):
+            continue
+        geometry = _chalk_geometry(config.get_text_config())
+        if geometry not in seen:
+            seen.add(geometry)
+            chosen.append((repo, revision))
+    return chosen
+
+
+def _chalk_batches(torch, vocab: int, *, mrope: bool):
+    """Two packed rows shaped like verl's no-padding batches: a token total divisible by 16 and
+    one that is not (Triton specializes integer arguments on that), unequal example lengths."""
+    for lengths in ((1000, 1500, 1596), (997, 1203, 1801)):
+        total = sum(lengths)
+        generator = torch.Generator().manual_seed(total)
+        ids = torch.randint(16, vocab - 16, (1, total), generator=generator).cuda()
+        positions = torch.cat([torch.arange(n) for n in lengths]).cuda()
+        position_ids = positions.expand(4, 1, total).contiguous() if mrope else positions[None]
+        cu = torch.tensor([0, *torch.tensor(lengths).cumsum(0).tolist()], dtype=torch.long).cuda()
+        yield ids, position_ids, cu
+
+
+def warm_chalk_model(repo: str, revision: str | None) -> dict:
+    """Install chalk on a shallow random-init copy of ``repo`` exactly as the training engine does
+    (verl remove-padding + fused-CE patch, reentrant checkpointing, chalk, PEFT LoRA), then run
+    packed train steps and no-grad logprob passes. Runs in its own interpreter (see warm_chalk)."""
+    import torch
+    import transformers
+    from peft import LoraConfig, get_peft_model
+    from triton.compiler.compiler import ASTSource
+    from verl.models.transformers.monkey_patch import apply_monkey_patch
+
+    from flash.adapters.fused_experts import lora_target_parameters
+    from flash.core.catalog import MODELS
+    from flash.engine.worker.train.core.child.kernels import engaged, install_chalk
+    from flash.engine.worker.train.core.child.model import resolve_text_lora_target_modules
+    from flash.engine.worker.train.entry.backend_common import _TRITON_FUSED_CE_MIN_CAPABILITY
+
+    compiles = [0]
+    make_ir = ASTSource.make_ir
+
+    def counted(self, *args, **kwargs):
+        compiles[0] += 1
+        return make_ir(self, *args, **kwargs)
+
+    ASTSource.make_ir = counted
+    started = time.time()
+    config = transformers.AutoConfig.from_pretrained(repo, revision=revision)
+    text = config.get_text_config()
+    layer_types = list(getattr(text, "layer_types", None) or [])[:CHALK_WARM_LAYERS]
+    if layer_types and "full_attention" not in layer_types:
+        layer_types[-1] = "full_attention"
+    text.num_hidden_layers = len(layer_types) or CHALK_WARM_LAYERS
+    if layer_types:
+        text.layer_types = layer_types
+    vision = getattr(config, "vision_config", None)
+    if vision is not None and hasattr(vision, "depth"):
+        vision.depth = 1
+    with torch.device("cuda"):
+        model = transformers.AutoModelForImageTextToText.from_config(
+            config, dtype=torch.bfloat16, attn_implementation="flash_attention_2"
+        )
+    model.config.use_cache = False
+    capability = torch.cuda.get_device_capability(0)
+    backend = "triton" if capability >= _TRITON_FUSED_CE_MIN_CAPABILITY else "torch"
+    apply_monkey_patch(
+        model=model, use_remove_padding=True, use_fused_kernels=True, fused_kernels_backend=backend
+    )
+    model.enable_input_require_grads()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": True})
+    report = install_chalk(model)
+    install_seconds = time.time() - started
+    prefix = MODELS[repo].lora_language_prefix if repo in MODELS else "model.language_model"
+    model = get_peft_model(
+        model,
+        LoraConfig(
+            r=CHALK_WARM_LORA_RANK,
+            lora_alpha=2 * CHALK_WARM_LORA_RANK,
+            target_modules=resolve_text_lora_target_modules(model, prefix),
+            target_parameters=lora_target_parameters(repo),
+            bias="none",
+            task_type="CAUSAL_LM",
+        ),
+    )
+    vocab = int(text.vocab_size)
+    for mrope in (False, True):
+        for ids, position_ids, cu in _chalk_batches(torch, vocab, mrope=mrope):
+            inputs = {
+                "input_ids": ids,
+                "position_ids": position_ids,
+                "attention_mask": None,
+                "cu_seqlens": cu,
+                "cu_seqlens_cpu": cu.cpu(),
+                "temperature": 1.0,
+                "return_dict": True,
+                "shift_labels": torch.roll(ids, shifts=-1, dims=1),
+                "use_cache": False,
+            }
+            model.train()
+            out = model(**inputs)
+            (-out.log_probs.float().mean()).backward()
+            model.zero_grad(set_to_none=True)
+            model.eval()
+            with torch.no_grad():
+                model(**inputs)
+    torch.cuda.synchronize()
+    return {
+        "model": repo,
+        "engaged": engaged(report),
+        "install_seconds": round(install_seconds, 1),
+        "seconds": round(time.time() - started, 1),
+        "compiles": compiles[0],
+    }
+
+
+def warm_chalk(torch) -> dict:
+    """Warm chalk for every catalog geometry, each in a fresh interpreter: chalk's installers patch
+    classes and cache their self-test verdicts per process, so a second model in one process would
+    not re-run them at its own geometry."""
+    del torch  # the children own the GPU; this process keeps its context idle
+    try:
+        import chalk  # noqa: F401
+    except ImportError as error:
+        _log(f"chalk warm skipped: chalk not importable ({error})")
+        return {"skipped": "chalk not importable"}
+    results = {}
+    for repo, revision in chalk_warm_models():
+        cmd = [
+            sys.executable,
+            "-m",
+            "flash.engine.worker.runtime.kernel_warmup",
+            "--chalk-model",
+            repo,
+        ]
+        if revision:
+            cmd += ["--chalk-revision", revision]
+        try:
+            done = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=CHALK_WARM_TIMEOUT_S, check=False
+            )
+            line = next(
+                (x for x in reversed(done.stdout.splitlines()) if x.startswith("CHALK_WARM ")), ""
+            )
+            results[repo] = (
+                json.loads(line[len("CHALK_WARM ") :])
+                if line
+                else {"error": f"exit {done.returncode}: {(done.stderr or done.stdout)[-600:]}"}
+            )
+        except subprocess.TimeoutExpired:
+            results[repo] = {"error": f"timed out after {CHALK_WARM_TIMEOUT_S}s"}
+        _log(f"chalk warm {repo}: {results[repo]}")
+    return results
+
+
 def has_raw_kernel_cache(out_dir: str) -> bool:
     """Require compiled artifacts, not just empty directories or lock files."""
     return any(
@@ -355,6 +551,9 @@ def warmup(
     with guard as compile_attempts:
         warmed = sum(group(torch) for group in groups)
     _log(f"{warmed}/{len(groups)} kernel groups warmed in {time.time() - t0:.1f}s")
+    # best effort (see CHALK_WARM_MODELS_ENV): reported, never part of `passed`. on the reload pass
+    # its children run unguarded and report how many kernels they still had to compile.
+    chalk = warm_chalk(torch)
     has_kernels = has_raw_kernel_cache(out_dir)
     meta_saved = (
         os.path.isfile(os.path.join(out_dir, CACHE_META_FILENAME))
@@ -376,6 +575,11 @@ def warmup(
                     "cached_groups": ["flash_attn", "fla_gdn"],
                     "startup_jit_groups": ["flashinfer_gdn"] if startup_groups else [],
                     "compile_attempts": len(compile_attempts),
+                    "chalk_compiles": {
+                        repo: result.get("compiles")
+                        for repo, result in chalk.items()
+                        if isinstance(result, dict)
+                    },
                     "passed": passed,
                 },
                 output,
@@ -399,7 +603,13 @@ def main() -> int:
     ap.add_argument(
         "--verify-cache", action="store_true", help="reject compilation on cache reload"
     )
+    ap.add_argument("--chalk-model", default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--chalk-revision", default=None, help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if args.chalk_model:
+        # one chalk geometry in this fresh interpreter (warm_chalk); caches come from the parent env
+        print("CHALK_WARM " + json.dumps(warm_chalk_model(args.chalk_model, args.chalk_revision)))
+        return 0
     return warmup(out_dir=args.out, arch=args.arch, verify_cache=args.verify_cache)
 
 

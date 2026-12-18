@@ -8,6 +8,14 @@ import pytest
 
 from flash.engine.worker.runtime import kernel_warmup
 
+_REAL_WARM_CHALK = kernel_warmup.warm_chalk
+
+
+@pytest.fixture(autouse=True)
+def _no_chalk_children(monkeypatch):
+    """warmup() runs the best-effort chalk group in GPU subprocesses; these tests cover the rest."""
+    monkeypatch.setattr(kernel_warmup, "warm_chalk", lambda torch: {})
+
 
 class _FakeCuda:
     @staticmethod
@@ -269,6 +277,71 @@ def test_reload_rejects_compilation_even_if_the_backend_swallows_the_error(
         "cached_groups": ["flash_attn", "fla_gdn"],
         "startup_jit_groups": ["flashinfer_gdn"],
         "compile_attempts": int(backend is not None),
+        "chalk_compiles": {},
         "passed": backend is None,
     }
     assert Source.make_ir is original
+
+
+def test_chalk_group_never_decides_the_bake(monkeypatch, tmp_path):
+    """a failing chalk warm only costs a worker cold compile; it must not fail an otherwise good bake,
+    and the reload proof records how many kernels each chalk geometry still compiled."""
+    monkeypatch.setattr(kernel_warmup, "_require_gpu", lambda: _FakeTorch)
+    monkeypatch.setattr(kernel_warmup, "warm_flash_attn", lambda torch: True)
+    monkeypatch.setattr(kernel_warmup, "warm_fla_gdn", lambda torch: True)
+    monkeypatch.setattr(kernel_warmup, "has_raw_kernel_cache", lambda _: True)
+    monkeypatch.setattr(kernel_warmup, "_cached_kernels_only", lambda _: contextlib.nullcontext([]))
+    results = {"a/dense": {"compiles": 3}, "a/broken": {"error": "exit 1"}}
+    monkeypatch.setattr(kernel_warmup, "warm_chalk", lambda torch: results)
+    assert kernel_warmup.warmup(str(tmp_path), arch="8.9") == 0
+    assert kernel_warmup.warmup(str(tmp_path), verify_cache=True) == 0
+    proof = json.loads((tmp_path / "cache_reload.json").read_text())
+    assert proof["chalk_compiles"] == {"a/dense": 3, "a/broken": None}
+
+
+def test_chalk_warm_models_one_per_geometry(monkeypatch):
+    """dense and base variants of one size share a geometry; non-chalk architectures are skipped."""
+    import transformers
+
+    def config(model_type, hidden, heads=16):
+        text = types.SimpleNamespace(hidden_size=hidden, linear_num_value_heads=heads)
+        return types.SimpleNamespace(model_type=model_type, get_text_config=lambda: text)
+
+    configs = {
+        "q/9b": config("qwen3_5", 4096),
+        "q/9b-base": config("qwen3_5", 4096),
+        "q/moe": config("qwen3_5_moe", 2048),
+        "other/llama": config("llama", 4096),
+    }
+
+    def from_pretrained(repo, revision=None):
+        if repo == "q/missing":
+            raise OSError("offline")
+        return configs[repo]
+
+    monkeypatch.setattr(transformers.AutoConfig, "from_pretrained", from_pretrained)
+    monkeypatch.setenv(
+        kernel_warmup.CHALK_WARM_MODELS_ENV, "q/9b, q/9b-base,q/moe,other/llama,q/missing"
+    )
+    assert kernel_warmup.chalk_warm_models() == [("q/9b", None), ("q/moe", None)]
+
+
+def test_warm_chalk_reads_each_child_report(monkeypatch):
+    monkeypatch.setitem(sys.modules, "chalk", types.ModuleType("chalk"))
+    monkeypatch.setattr(
+        kernel_warmup, "chalk_warm_models", lambda: [("q/ok", "rev"), ("q/bad", None)]
+    )
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        if "q/ok" in cmd:
+            out = 'noise\nCHALK_WARM {"model": "q/ok", "compiles": 7}\n'
+            return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
+        return types.SimpleNamespace(returncode=3, stdout="", stderr="boom")
+
+    monkeypatch.setattr(kernel_warmup.subprocess, "run", run)
+    out = _REAL_WARM_CHALK(None)
+    assert out["q/ok"] == {"model": "q/ok", "compiles": 7}
+    assert out["q/bad"]["error"].startswith("exit 3")
+    assert calls[0][-4:] == ["--chalk-model", "q/ok", "--chalk-revision", "rev"]
