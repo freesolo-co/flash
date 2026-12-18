@@ -59,7 +59,14 @@ class RoundIO(Protocol):
     def new_scorer_run_id(self) -> str: ...
 
     def submit_scorer(
-        self, round_id: str, org_id: str, project_id: str, records: list, run_id: str
+        self,
+        round_id: str,
+        org_id: str,
+        project_id: str,
+        records: list,
+        run_id: str,
+        *,
+        stopped: Callable[[], bool],
     ) -> None: ...
 
     def wait_scorer(
@@ -159,6 +166,15 @@ class RoundExecution:
         self.prices = {
             ref["model"]: io.prices(spec.org_id, ref) for ref in [spec.current, *spec.candidates]
         }
+        # The router's prices are for comparing operating points. User overrides (even $0)
+        # cannot change the fleet expense used to enforce the internal replay budget.
+        self.fleet_rates = {
+            ref["model"]: io.prices(spec.org_id, {"model": ref["model"], "provider": "freesolo"})
+            for ref in spec.candidates
+            if ref["provider"] == "freesolo"
+        }
+        if any(min(prices) <= 0 for prices in self.fleet_rates.values()):
+            raise RoundAborted("unknown Freesolo replay price")
         # Routing order: cheapest first by price (input + output per million tokens).
         self.order = sorted(self.models, key=lambda model: sum(self.prices[model]))
         self.counts: dict[str, int] = {}
@@ -177,6 +193,9 @@ class RoundExecution:
             total, rows = round_dataset.parse_dataset(
                 self.io.fetch_dataset(self.spec.dataset_url), self.spec.current["model"]
             )
+            # Missing accounting on a logged stream is not a free baseline and cannot
+            # serve as a zero-cost reservation for a potentially expensive replay.
+            rows = [row for row in rows if row.prompt_tokens and row.completion_tokens]
             try:
                 train, held_out = round_dataset.split(rows, seed=self.spec.round_id)
             except round_dataset.DatasetError as exc:
@@ -201,9 +220,8 @@ class RoundExecution:
 
     def _row_replay_usd(self, row) -> float:
         return sum(
-            round_dataset.usd(row.prompt_tokens, row.completion_tokens, self.prices[model])
-            for model in self.models
-            if self.refs[model]["provider"] == "freesolo"
+            round_dataset.usd(row.prompt_tokens, row.completion_tokens, prices)
+            for prices in self.fleet_rates.values()
         )
 
     def _fit_replay_budget(self, train: list, held_out: list) -> list:
@@ -213,7 +231,11 @@ class RoundExecution:
         kept: list = []
         for row in train:
             cost = self._row_replay_usd(row)
-            if planned + cost > budget and len(kept) >= round_dataset.MIN_TRAIN:
+            if planned + cost > budget + 1e-9:
+                if len(kept) < round_dataset.MIN_TRAIN:
+                    raise RoundAborted(
+                        "minimum training and eval split exceeds replay cost cap plan"
+                    )
                 break
             planned += cost
             kept.append(row)
@@ -252,6 +274,7 @@ class RoundExecution:
                     "routing_%s_failed round=%s error=%s", phase, self.spec.round_id, exc
                 )
                 record = {"key": item[0], "error": f"{type(exc).__name__}: {exc}"[:500]}
+            self._check()  # never append a late response after losing ownership
             journal.add(record)
             if journal.failures() > allowed:
                 abort.set()
@@ -274,34 +297,54 @@ class RoundExecution:
 
     def replay(self, rows: list) -> _Journal:
         journal = _Journal(self.folder / "replay.jsonl")
-        spent = {"usd": 0.0}
+        spent = sum(
+            record.get("fleet_usd", record.get("usd", 0.0))
+            for record in journal.records.values()
+            if record.get("model") in self.fleet_rates
+        )
+        reserved = 0.0
         lock = threading.Lock()
-        for record in journal.records.values():
-            ref = self.refs.get(record.get("model"), {})
-            if "error" not in record and ref.get("provider") == "freesolo":
-                spent["usd"] += record.get("usd", 0.0)
         items = [(_key(row.id, model), row, model) for row in rows for model in self.models]
 
+        def check_budget(total: float) -> None:
+            if total > REPLAY_BUDGET_USD + 1e-9:
+                raise RoundAborted(
+                    f"replay cost cap exceeded (${REPLAY_BUDGET_USD:g} on freesolo models)"
+                )
+
         def work(item) -> dict:
+            nonlocal spent, reserved
             key, row, model = item
             ref = self.refs[model]
-            freesolo = ref["provider"] == "freesolo"
-            if freesolo:
+            rates = self.fleet_rates.get(model)
+            estimate = (
+                round_dataset.usd(row.prompt_tokens, row.completion_tokens, rates) if rates else 0.0
+            )
+            with lock:
+                check_budget(spent + reserved + estimate)
+                reserved += estimate
+            fleet_cost = 0.0
+            try:
+                response = self.io.chat(self.spec.org_id, ref, {**row.request, "model": model})
+                prompt, completion = round_dataset.usage_tokens(response)
+                if rates:
+                    if not prompt or not completion:
+                        raise RoundAborted("Freesolo replay did not report token usage")
+                    fleet_cost = round_dataset.usd(prompt, completion, rates)
+            finally:
                 with lock:
-                    if spent["usd"] >= REPLAY_BUDGET_USD:
-                        raise RoundAborted(
-                            f"replay cost cap reached (${REPLAY_BUDGET_USD:g} on freesolo models)"
-                        )
-            response = self.io.chat(self.spec.org_id, ref, {**row.request, "model": model})
+                    reserved -= estimate
+                    spent += fleet_cost
             answer = round_dataset.answer_text(response)
-            prompt, completion = round_dataset.usage_tokens(response)
+            record = {"key": key, "model": model, "fleet_usd": fleet_cost}
+            if not answer.strip() or not prompt or not completion:
+                return {**record, "error": "replay returned no answer or usage"}
             cost = round_dataset.usd(prompt, completion, self.prices[model])
-            if freesolo:
-                with lock:
-                    spent["usd"] += cost
-            return {"key": key, "model": model, "answer": answer, "usd": cost}
+            return {**record, "answer": answer, "usd": cost}
 
+        check_budget(spent)
         self._fan_out("replay", items, journal, work)
+        check_budget(spent)  # the final wave can exceed its reservation
         return journal
 
     # judge -----------------------------------------------------------------------------------
@@ -317,7 +360,14 @@ class RoundExecution:
 
         def work(item) -> dict:
             key, row, candidate = item
-            content = self.io.judge(labels.judge_messages(row.request, row.answer, candidate))
+            content = self.io.judge(
+                labels.judge_messages(
+                    row.request,
+                    row.answer,
+                    candidate,
+                    criteria=self.spec.router.get("evaluation_criteria"),
+                )
+            )
             return {"key": key, "acceptable": labels.parse_verdict(content)}
 
         self._fan_out("judge", items, journal, work)
@@ -357,6 +407,7 @@ class RoundExecution:
             self.spec.project_id,
             records,
             self.scorer_run_id,
+            stopped=self.stopped,
         )
         self.scorer_model = self.io.wait_scorer(
             self.scorer_run_id, self.spec.org_id, self.spec.project_id, self.stopped
@@ -395,11 +446,13 @@ class RoundExecution:
         eval_rows = []
         for row in held_out:
             outcomes = {}
-            for model in self.models:
+            for model in self.order:
                 key = _key(row.id, model)
                 score = scores.records.get(key)
                 if score is None or "error" in score:
-                    continue
+                    # Serving falls back to current at the first scorer error. A more expensive
+                    # candidate cannot win after that failure, even if it has a valid score.
+                    break
                 outcomes[model] = CandidateOutcome(
                     acceptable=bool(self._label(verdicts, row.id, model)),
                     usd=replays.records[key]["usd"],
@@ -430,9 +483,24 @@ class RoundExecution:
         replays = self.replay(rows)
         self.update(phase="judge")
         verdicts = self.judge(rows, replays)
-        self.update(phase="train")
+        # A total failure of the newest 20% can pass the global thresholds. Never treat
+        # missing judge labels as negative examples or failed replays as perfect fallbacks.
+        complete = [
+            row
+            for row in held_out
+            if all(self._label(verdicts, row.id, model) is not None for model in self.models)
+        ]
+        if len(held_out) - len(complete) > MAX_FAILURE_RATE * len(held_out):
+            raise RoundAborted("eval failure rate above 20%: incomplete replays or verdicts")
+        held_out = complete
+        self.counts["n_eval"] = len(held_out)
+        self.update(phase="train", n_eval=len(held_out))
         scorer_model = self.train_scorer(train, verdicts)
         self.update(phase="score")
         scores = self.score(held_out, replays, scorer_model)
+        for model in self.models:
+            failures = sum("error" in scores.records[_key(row.id, model)] for row in held_out)
+            if failures > MAX_FAILURE_RATE * len(held_out):
+                raise RoundAborted(f"score failure rate above 20% for {model}")
         self.update(phase="metrics")
         return self.metrics(rows, held_out, replays, verdicts, scores)

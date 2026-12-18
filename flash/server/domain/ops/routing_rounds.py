@@ -14,6 +14,7 @@ status the backend did not take is retried with backoff for a day.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
@@ -42,11 +43,12 @@ from flash.server.platform import db
 logger = logging.getLogger(__name__)
 
 PROVIDERS = frozenset({"freesolo", "openai", "anthropic", "openrouter", "google", "baseten"})
-MAX_CANDIDATES = 16
+MAX_CANDIDATES = 8
 ACTIVE_STATES = ("queued", "running")
 TERMINAL_STATES = ("succeeded", "failed")
 MAX_ACTIVE_ENV = "FLASH_ROUTING_MAX_ACTIVE_ROUNDS"
 DEFAULT_MAX_ACTIVE = 4
+ROUND_TIMEOUT_SECONDS = 24 * 3600  # the backend fails unfinished rounds after one day
 STALE_SECONDS = 120
 POLL_SECONDS = 5
 CALLBACK_RETRY_SECONDS = 24 * 60 * 60
@@ -128,17 +130,17 @@ def _price(ref: dict, field: str, where: str) -> None:
     value = ref.get(field)
     if value is None:
         return
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not value >= 0:
-        raise _bad(f"{where}.{field} must be a non-negative number or null")
+    if type(value) not in (int, float) or not 0 <= value <= 10_000:
+        raise _bad(f"{where}.{field} must be a non-negative number up to 10000 or null")
 
 
 def _model_ref(raw: Any, where: str) -> dict:
     if not isinstance(raw, dict):
         raise _bad(f"{where} must be a model reference object")
-    if raw.get("provider") not in PROVIDERS:
+    if not isinstance(raw.get("provider"), str) or raw["provider"] not in PROVIDERS:
         raise _bad(f"{where}.provider must be one of: {', '.join(sorted(PROVIDERS))}")
     model = raw.get("model")
-    if not isinstance(model, str) or not 0 < len(model.strip()) <= 256:
+    if not isinstance(model, str) or not 0 < len(model.strip()) <= 300:
         raise _bad(f"{where}.model must be a non-empty string")
     for field in ("input_usd_per_mtok", "output_usd_per_mtok"):
         _price(raw, field, where)
@@ -155,14 +157,12 @@ def _url(body: dict, field: str) -> str:
     return value
 
 
-def _project_id(router: dict, org_id: str) -> str:
+def _project_id(router: dict) -> str:
     raw = router.get("project_id")
-    if isinstance(raw, str):
-        try:
-            return str(uuid.UUID(raw.strip()))
-        except ValueError:
-            raise _bad("router.project_id must be a UUID") from None
-    return routing_io.routing_project_id(org_id)
+    try:
+        return str(uuid.UUID(raw.strip() if isinstance(raw, str) else ""))
+    except ValueError:
+        raise _bad("router.project_id must be a UUID") from None
 
 
 def validate(body: Any) -> dict:
@@ -178,6 +178,11 @@ def validate(body: Any) -> dict:
     router = body.get("router")
     if not isinstance(router, dict):
         raise _bad("router must be an object")
+    criteria = router.get("evaluation_criteria")
+    if criteria is not None:
+        if not isinstance(criteria, str) or len(criteria.strip()) > 2000:
+            raise _bad("router.evaluation_criteria must be a string of up to 2000 characters")
+        router = {**router, "evaluation_criteria": criteria.strip() or None}
     current = _model_ref(router.get("current"), "router.current")
     raw_candidates = router.get("candidates")
     if not isinstance(raw_candidates, list) or not 1 <= len(raw_candidates) <= MAX_CANDIDATES:
@@ -191,7 +196,7 @@ def validate(body: Any) -> dict:
     return {
         "round_id": round_id,
         "org_id": org_id.strip(),
-        "project_id": _project_id(router, org_id.strip()),
+        "project_id": _project_id(router),
         "router": {**router, "current": current, "candidates": candidates},
         "dataset_url": _url(body, "dataset_url"),
         "callback_url": _url(body, "callback_url"),
@@ -203,28 +208,18 @@ def submit(body: Any, key: dict) -> dict:
     if key.get("auth_kind") != "internal":
         raise HTTPException(status_code=403, detail="routing rounds take the platform key")
     payload = validate(body)
-    existing = get_row(payload["round_id"])
-    if existing is not None:
-        return public(existing)
     conn = _conn()
-    try:
-        with conn:
-            conn.execute(
-                "INSERT INTO routing_rounds (round_id, org_id, payload, state, created_at)"
-                " VALUES (?,?,?,?,?)",
-                (
-                    payload["round_id"],
-                    payload["org_id"],
-                    json.dumps(payload),
-                    "queued",
-                    time.time(),
-                ),
-            )
-    except sqlite3.IntegrityError:
-        pass  # a concurrent retry of the same round won the insert
+    with conn:
+        conn.execute(
+            "INSERT INTO routing_rounds (round_id, org_id, payload, state, created_at)"
+            " VALUES (?,?,?,?,?) ON CONFLICT(round_id) DO NOTHING",
+            (payload["round_id"], payload["org_id"], json.dumps(payload), "queued", time.time()),
+        )
     row = get_row(payload["round_id"])
     if row is None:
         raise HTTPException(status_code=503, detail="routing round was not recorded; retry")
+    if json.loads(row["payload"]) != payload:
+        raise HTTPException(status_code=409, detail="round_id already has a different payload")
     return public(row)
 
 
@@ -364,14 +359,48 @@ class RoutingRoundRunner:
         if not updated:
             raise RoundStopped("round is no longer owned here")
 
+    def _stopped(self, round_id: str, stop: threading.Event) -> bool:
+        if self.stopping.is_set() or stop.is_set():
+            return True
+        owned = (
+            _conn()
+            .execute(
+                "SELECT created_at FROM routing_rounds WHERE round_id=? AND owner=? AND state='running'",
+                (round_id, self.owner),
+            )
+            .fetchone()
+        )
+        if owned is None:
+            stop.set()
+        elif self.clock() - owned["created_at"] >= ROUND_TIMEOUT_SECONDS:
+            raise RoundAborted("routing round expired")
+        return stop.is_set()
+
     def execute(self, row: dict, stop: threading.Event) -> None:
+        round_id = row["round_id"]
+        folder = rounds_dir() / round_id
+        folder.mkdir(parents=True, exist_ok=True)
+        # A stale owner may still be draining network calls. Serialize writers (including
+        # scorer dispatch) across processes, but never hold a SQLite transaction during I/O.
+        with (folder / ".execution.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            current = get_row(round_id)
+            if current and current["owner"] == self.owner and not self.stopping.is_set():
+                self._execute_locked(current, stop, folder)
+
+    def _execute_locked(self, row: dict, stop: threading.Event, folder: Path) -> None:
         round_id = row["round_id"]
         payload = json.loads(row["payload"])
         try:
-            self._update(round_id, state="running", started_at=row["started_at"] or time.time())
-            self.post(payload["callback_url"], {"status": "running"})
-            folder = rounds_dir() / round_id
-            folder.mkdir(parents=True, exist_ok=True)
+            self._update(round_id, state="running", started_at=row["started_at"] or self.clock())
+            if self._stopped(round_id, stop):
+                raise RoundStopped("runner stopping")
+            outcome = _delivered(self.post(payload["callback_url"], {"status": "running"}))
+            if outcome is None:
+                # Retry after the heartbeat expires, before any potentially paid work.
+                raise RoundStopped("backend unavailable")
+            if not outcome:
+                raise RoundAborted("backend refused the running status")
             spec = RoundSpec(
                 round_id=round_id,
                 org_id=payload["org_id"],
@@ -384,7 +413,7 @@ class RoutingRoundRunner:
                 self.io,
                 folder,
                 update=lambda **fields: self._update(round_id, **fields),
-                stopped=lambda: stop.is_set() or self.stopping.is_set(),
+                stopped=lambda: self._stopped(round_id, stop),
                 scorer_run_id=row["scorer_run_id"],
                 scorer_model=row["scorer_model"],
             )
@@ -404,7 +433,7 @@ class RoutingRoundRunner:
             self._update(
                 round_id,
                 state=state,
-                finished_at=time.time(),
+                finished_at=self.clock(),
                 callback_pending=1,
                 callback_next_at=0.0,
                 **fields,

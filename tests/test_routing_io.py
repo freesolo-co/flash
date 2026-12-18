@@ -23,6 +23,15 @@ def _env(monkeypatch):
     monkeypatch.setenv("FREESOLO_BASE_URL", BACKEND)
     monkeypatch.delenv("FLASH_STANDALONE", raising=False)
     monkeypatch.setattr(routing_io, "internal_key_row", lambda: KEY)
+    from flash.server.domain.registry import environment_registry, projects
+
+    monkeypatch.setattr(
+        projects,
+        "require_internal_publish_scope",
+        lambda *, project_id, org_id: (project_id, "routers", "org-1"),
+    )
+    monkeypatch.setattr(environment_registry, "record_published_environment", lambda **kw: True)
+    monkeypatch.setattr(environment_registry, "record_environment_use", lambda **kw: True)
 
 
 def _io(handler=None):
@@ -35,6 +44,7 @@ def _io(handler=None):
 
 
 def test_scorer_package_loads_as_an_sft_environment(tmp_path):
+    from flash.engine.profiling.dataset_profile import _contract_text, _RawRecordEnvironment
     from flash.envs.loading.loader import _load_resolved_freesolo_environment
 
     records = [
@@ -43,7 +53,7 @@ def test_scorer_package_loads_as_an_sft_environment(tmp_path):
     ]
     routing_io.write_scorer_package(tmp_path, records)
     env = _load_resolved_freesolo_environment(
-        "freesolo-routing/org/round", str(tmp_path / "environment.py"), {}
+        "org-1/routers/routing-test", str(tmp_path / "environment.py"), {}
     )
     rows = env.dataset()
     assert len(rows) == 2
@@ -51,6 +61,8 @@ def test_scorer_package_loads_as_an_sft_environment(tmp_path):
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": records[0]["input"]},
     ]
+    profile = _RawRecordEnvironment(records, tmp_path, _contract_text(tmp_path, {}))
+    assert profile.prompt_messages(records[0]) == env.prompt_messages(rows[0])
     assert env.sft_completion(rows[1]) == [{"role": "assistant", "content": "N"}]
     assert env.reward("Y", rows[0]) == 1.0
     assert env.reward("N", rows[0]) == 0.0
@@ -60,8 +72,9 @@ def test_scorer_spec_is_a_rank_32_spot_one_gpu_sft_of_qwen_0_8b():
     from flash.schema import spec_from_dict
     from flash.server.domain.registry import envs
 
-    slug = routing_io.env_slug("Org 1", "Round.2")
-    assert slug == "freesolo-routing/org-1/round.2"
+    slug = routing_io.env_slug("org-1", PROJECT, "Round-2")
+    assert slug.startswith("org-1/routers/routing-")
+    assert slug != routing_io.env_slug("org-1", PROJECT, "round-2")
     assert envs.canonical_env_id(slug) == slug
     spec = spec_from_dict(
         routing_io.scorer_spec(slug, PROJECT), run_id="flash-1-abc", project_required=True
@@ -76,18 +89,41 @@ def test_scorer_spec_is_a_rank_32_spot_one_gpu_sft_of_qwen_0_8b():
     assert spec.gpu.max_count == 1
 
 
-def test_routing_project_is_a_stable_uuid_per_org():
-    import uuid
+def test_routing_scorer_package_is_private_even_with_known_digest(monkeypatch):
+    from flash.server.domain.registry import blob_envs, envs
 
-    first = routing_io.routing_project_id("org-1")
-    assert str(uuid.UUID(first)) == first
-    assert first == routing_io.routing_project_id("org-1")
-    assert first != routing_io.routing_project_id("org-2")
+    slug = routing_io.env_slug("org-1", PROJECT, "round-1")
+    monkeypatch.setattr(blob_envs, "download", lambda *a: pytest.fail("foreign download"))
+    with pytest.raises(envs.EnvPublishError) as exc:
+        envs.download_package(slug=slug, key={"org_slug": "other"}, revision="a" * 40)
+    assert exc.value.status == 403
 
 
-def test_submit_scorer_publishes_the_package_and_submits_a_billed_run(monkeypatch):
+def test_project_must_belong_to_org_before_publishing_or_submitting(monkeypatch):
+    from fastapi import HTTPException
+
+    from flash.envs.registry import packages
+    from flash.server.domain.registry import projects
+    from flash.server.platform import db
+
+    def refuse(*, project_id, org_id):
+        assert (project_id, org_id) == (PROJECT, "other")
+        raise HTTPException(404, "project not found")
+
+    monkeypatch.setattr(db, "run_owner", lambda run_id: None)
+    monkeypatch.setattr(projects, "require_internal_publish_scope", refuse)
+    monkeypatch.setattr(packages, "publish_directory", lambda *a: pytest.fail("published"))
+    with pytest.raises(HTTPException) as exc:
+        _io().submit_scorer("round-1", "other", PROJECT, [], "run-1")
+    assert exc.value.status_code == 404
+
+
+@pytest.mark.parametrize("owner", [None, 7])
+def test_submit_scorer_publishes_the_package_and_submits_a_billed_run(monkeypatch, owner):
     import flash.runner.lifecycle.submit as run_submission
-    from flash.server.domain.registry import blob_envs
+    from flash.envs.registry import packages
+    from flash.runner.lifecycle import status
+    from flash.server.domain.registry import environment_registry
     from flash.server.platform import db
 
     published, recorded, submitted = {}, [], {}
@@ -98,6 +134,10 @@ def test_submit_scorer_publishes_the_package_and_submits_a_billed_run(monkeypatc
             str(path.relative_to(root)) for path in Path(root).rglob("*") if path.is_file()
         )
         published["rows"] = (Path(root) / "dataset" / "train.jsonl").read_text().splitlines()
+        return SimpleNamespace(revision="b" * 40)
+
+    def missing(run_id):
+        raise FileNotFoundError(run_id)
 
     def prepare_job(spec, **kwargs):
         submitted["prepare"] = (spec, kwargs)
@@ -106,11 +146,17 @@ def test_submit_scorer_publishes_the_package_and_submits_a_billed_run(monkeypatc
     def submit_job(spec, **kwargs):
         submitted["submit"] = (spec, kwargs)
 
-    monkeypatch.setattr(blob_envs, "publish", publish)
+    monkeypatch.setattr(packages, "publish_directory", publish)
+    monkeypatch.setattr(status, "get_status", missing)
+    monkeypatch.setattr(
+        environment_registry,
+        "record_published_environment",
+        lambda **kw: published.update(mirror=kw) or True,
+    )
     monkeypatch.setattr(run_submission, "prepare_job", prepare_job)
     monkeypatch.setattr(run_submission, "submit_job", submit_job)
     monkeypatch.setattr(db, "record_run", lambda *a, **k: recorded.append((a, k)))
-    monkeypatch.setattr(db, "run_owner", lambda run_id: None)
+    monkeypatch.setattr(db, "run_owner", lambda run_id: owner)
     prechecks = []
     monkeypatch.setattr(
         runs_route, "_precheck_budget_or_block", lambda **kwargs: prechecks.append(kwargs)
@@ -119,8 +165,18 @@ def test_submit_scorer_publishes_the_package_and_submits_a_billed_run(monkeypatc
     run_id = "flash-1-abcdef12"
     assert _io().submit_scorer("round-1", "org-1", PROJECT, records, run_id) is None
 
-    assert published["slug"] == "freesolo-routing/org-1/round-1"
-    assert published["files"] == ["dataset/train.jsonl", "environment.py", "pyproject.toml"]
+    assert published["slug"] == routing_io.env_slug("org-1", PROJECT, "round-1")
+    assert published["mirror"] == {
+        "slug": published["slug"],
+        "project_id": PROJECT,
+        "key": {**KEY, "org_id": "org-1"},
+    }
+    assert published["files"] == [
+        "TRAINING_CONTRACT.md",
+        "dataset/train.jsonl",
+        "environment.py",
+        "pyproject.toml",
+    ]
     assert [json.loads(line) for line in published["rows"]] == records
     spec, prepare_kwargs = submitted["prepare"]
     assert spec.run_id == run_id
@@ -134,19 +190,24 @@ def test_submit_scorer_publishes_the_package_and_submits_a_billed_run(monkeypatc
     assert submit_kwargs["background"] is True
     assert submit_kwargs["supervisor"] == "sup"
     assert submit_kwargs["billing_context"] == {"org_id": "org-1"}
-    assert recorded == [((run_id, 7), {"org_id": "org-1"})]
+    assert spec.environment.resolved_sha == "b" * 40
+    assert recorded == ([((run_id, 7), {"org_id": "org-1"})] if owner is None else [])
     assert prechecks == [{"run_id": run_id, "estimate_usd": 1.25, "org_id": "org-1"}]
 
 
 def test_submit_scorer_is_a_no_op_for_a_run_already_recorded(monkeypatch):
-    from flash.server.domain.registry import blob_envs
+    from flash.envs.registry import packages
     from flash.server.platform import db
 
     def unexpected(*args, **kwargs):
         raise AssertionError("a recorded scorer run must not be published or submitted again")
 
     monkeypatch.setattr(db, "run_owner", lambda run_id: 7)
-    monkeypatch.setattr(blob_envs, "publish", unexpected)
+    from flash.runner.lifecycle import status
+
+    persisted = SimpleNamespace(spec={"project": PROJECT}, billing_context={"org_id": "org-1"})
+    monkeypatch.setattr(status, "get_status", lambda run_id: persisted)
+    monkeypatch.setattr(packages, "publish_directory", unexpected)
     monkeypatch.setattr(db, "record_run", unexpected)
     _io().submit_scorer("round-1", "org-1", PROJECT, [{"input": "x", "output": "Y"}], "run-1")
 
@@ -162,7 +223,7 @@ def test_submit_scorer_aborts_when_the_org_cannot_pay(monkeypatch, status, messa
     from fastapi import HTTPException
 
     import flash.runner.lifecycle.submit as run_submission
-    from flash.server.domain.registry import blob_envs
+    from flash.envs.registry import packages
     from flash.server.platform import db
 
     def refuse(**kwargs):
@@ -172,7 +233,9 @@ def test_submit_scorer_aborts_when_the_org_cannot_pay(monkeypatch, status, messa
         raise AssertionError("an unaffordable scorer run must not be recorded or submitted")
 
     monkeypatch.setattr(db, "run_owner", lambda run_id: None)
-    monkeypatch.setattr(blob_envs, "publish", lambda slug, root: None)
+    monkeypatch.setattr(
+        packages, "publish_directory", lambda *a: SimpleNamespace(revision="b" * 40)
+    )
     monkeypatch.setattr(
         run_submission,
         "prepare_job",
@@ -209,7 +272,15 @@ def test_wait_scorer_deploys_the_final_checkpoint_and_waits_until_ready(monkeypa
     monkeypatch.setattr(routing_io, "TRAIN_POLL_S", 0)
     deploys = []
     monkeypatch.setattr(serving, "deploy", lambda *args: deploys.append(args))
-    ready = {"run-1/final": {"state": "ready"}}
+    ready = {
+        "run-1/final": {
+            "state": "ready",
+            "checkpoint_id": "run-1/final",
+            "checkpoint_step": None,
+            "verified_at": 10,
+            "deployment_generation": "abc",
+        }
+    }
     _statuses(
         monkeypatch,
         [("queued", {}), ("running", {}), ("done", {}), ("done", {}), ("deployed", ready)],
@@ -230,7 +301,18 @@ def test_wait_scorer_does_not_redeploy_an_in_progress_deployment(monkeypatch):
         [
             ("done", deploying),
             ("done", deploying),
-            ("deployed", {"run-1/final": {"state": "ready"}}),
+            (
+                "deployed",
+                {
+                    "run-1/final": {
+                        "state": "ready",
+                        "checkpoint_id": "run-1/final",
+                        "checkpoint_step": None,
+                        "verified_at": 10,
+                        "deployment_generation": "abc",
+                    }
+                },
+            ),
         ],
     )
     assert _io().wait_scorer("run-1", "org-1", PROJECT, lambda: False) == "run-1/final"

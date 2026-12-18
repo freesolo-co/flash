@@ -92,6 +92,13 @@ def test_parse_dedupes_keeping_the_oldest_and_orders_by_time():
     assert [row.id for row in rows] == ["r1", "r3"]
 
 
+def test_distinct_raw_requests_cannot_leak_a_rendered_prompt_or_id_across_splits():
+    tail = "a" * 6000
+    lines = [_line(0, content="old" + tail), _line(1, content="new" + tail), _line(2, id="r0")]
+    _, rows = dataset.parse_dataset(lines, "gpt-x")
+    assert [row.id for row in rows] == ["r0"]
+
+
 def test_split_is_by_time_with_minimum_eval_and_seeded_caps():
     _, rows = dataset.parse_dataset([_line(i) for i in range(300)], "gpt-x")
     train, held_out = dataset.split(rows, seed="round-1")
@@ -169,6 +176,31 @@ def test_judge_messages_and_verdicts():
     for bad in ("", "nope", '{"verdict": "maybe"}', "[1]"):
         with pytest.raises(ValueError, match="verdict"):
             labels.parse_verdict(bad)
+
+
+def test_pairwise_judge_sees_request_constraints_and_customer_rubric():
+    request = {
+        "messages": [{"role": "user", "content": "look this up"}],
+        "tool_choice": "required",
+        "tools": [
+            {
+                "function": {
+                    "name": "find",
+                    "description": "Search by ID",
+                    "parameters": {"required": ["id"]},
+                }
+            }
+        ],
+        "response_format": {"type": "json_schema", "json_schema": {"required": ["answer"]}},
+    }
+    system, user = labels.judge_messages(request, "A", "B", criteria="Prefer short answers")
+    assert system["content"] == labels.JUDGE_SYSTEM_PROMPT
+    text = user["content"]
+    assert "Prefer short answers" in text
+    assert "Search by ID" in text
+    assert '"tool_choice": "required"' in text
+    assert '["id"]' in text
+    assert '["answer"]' in text
 
 
 def _scored(top):

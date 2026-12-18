@@ -69,6 +69,7 @@ def _body(round_id="round-1", **extra):
         "org_id": "org-1",
         "router": {
             "id": "router-1",
+            "project_id": "4f2c1f5e-8c1a-4b55-9a3c-2d7e8f9a0b1c",
             "slug": "acme",
             "current": CURRENT,
             "candidates": [SMALL, MID],
@@ -128,7 +129,8 @@ class FakeIO:
     def new_scorer_run_id(self):
         return "scorer-run"
 
-    def submit_scorer(self, round_id, org_id, project_id, records, run_id):
+    def submit_scorer(self, round_id, org_id, project_id, records, run_id, *, stopped):
+        assert not stopped()
         # Idempotent like the real I/O: a run already submitted is not submitted again.
         if any(submitted[-1] == run_id for submitted in self.submitted):
             return
@@ -220,8 +222,10 @@ def test_endpoint_accepts_a_round_with_202_and_is_idempotent():
         "n_train": None,
         "n_eval": None,
     }
-    again = client.post("/v1/routing/rounds", json=_body(org_id="other"))
+    again = client.post("/v1/routing/rounds", json=_body())
     assert again.status_code == 202
+    conflict = client.post("/v1/routing/rounds", json=_body(org_id="other"))
+    assert conflict.status_code == 409
     assert json.loads(routing_rounds.get_row("round-1")["payload"])["org_id"] == "org-1"
 
 
@@ -257,15 +261,28 @@ def test_endpoint_rejects_malformed_rounds(change, detail):
     assert detail in response.json()["detail"]
 
 
-def test_router_project_is_used_when_given_else_a_stable_per_org_one():
+def test_router_project_is_required_and_normalized():
     given = "4f2c1f5e-8c1a-4b55-9a3c-2d7e8f9a0b1c"
     payload = routing_rounds.validate(
         _body(router={"current": CURRENT, "candidates": [SMALL], "project_id": given.upper()})
     )
     assert payload["project_id"] == given
-    default = routing_rounds.validate(_body())["project_id"]
-    assert default == routing_rounds.validate(_body(round_id="round-2"))["project_id"]
-    assert default != routing_rounds.validate(_body(org_id="org-2"))["project_id"]
+    body = _body()
+    del body["router"]["project_id"]
+    assert _client().post("/v1/routing/rounds", json=body).status_code == 400
+
+
+def test_intake_matches_backend_model_and_criteria_limits():
+    body = _body()
+    body["router"]["current"] = {**CURRENT, "model": "m" * 300}
+    body["router"]["evaluation_criteria"] = "  " + "q" * 2000 + "  "
+    assert routing_rounds.validate(body)["router"]["evaluation_criteria"] == "q" * 2000
+    for invalid in ("x" * 2001, 42):
+        body["router"]["evaluation_criteria"] = invalid
+        assert _client().post("/v1/routing/rounds", json=body).status_code == 400
+    body["router"]["evaluation_criteria"] = None
+    body["router"]["current"]["model"] += "x"
+    assert _client().post("/v1/routing/rounds", json=body).status_code == 400
 
 
 # ---------------------------------------------------------------------------------------------
@@ -274,8 +291,12 @@ def test_router_project_is_used_when_given_else_a_stable_per_org_one():
 
 def test_round_replays_judges_trains_scores_and_reports_metrics():
     io, posts = FakeIO(), Posts()
-    routing_rounds.submit(_body(), INTERNAL)
+    body = _body()
+    body["router"]["evaluation_criteria"] = "  Prefer citations  "
+    routing_rounds.submit(body, INTERNAL)
     _drain(_runner(io, posts))
+    assert all("Prefer citations" in text for text in io.judged)
+    assert all("Prefer citations" not in text for text in io.scored)
 
     # 150 distinct requests: 30 newest held out (min 50 applies) -> 100 train, 50 eval.
     assert len(io.chats) == 150 * 2
@@ -385,6 +406,64 @@ def test_a_stale_owner_loses_the_round_to_another_runner():
         first._update("round-1", phase="x")
 
 
+def test_reclaimed_owner_discards_late_results_and_stops_issuing_requests(monkeypatch):
+    monkeypatch.setenv(routing_pipeline.CONCURRENCY_ENV, "1")
+    io, posts = FakeIO(), Posts()
+    first = _runner(io, posts)
+    second = _runner(io)
+    routing_rounds.submit(_body(), INTERNAL)
+    now = time.time()
+    row = first._claim(now)
+    original = io.chat
+
+    def reclaim(*args):
+        assert second._claim(now + routing_rounds.STALE_SECONDS + 1) is not None
+        return original(*args)
+
+    io.chat = reclaim
+    first.execute(row, threading.Event())
+    assert len(io.chats) == 1
+    assert not (routing_rounds.rounds_dir() / "round-1" / "replay.jsonl").exists()
+    assert not posts.final()
+    assert not io.submitted
+
+
+@pytest.mark.parametrize("status", [404, 409, 503, None])
+def test_running_callback_must_be_accepted_before_any_work(status):
+    io = FakeIO()
+    routing_rounds.submit(_body(), INTERNAL)
+    _drain(_runner(io, lambda url, body: status))
+    row = routing_rounds.get_row("round-1")
+    assert row["state"] == ("failed" if status in (404, 409) else "running")
+    assert not io.chats
+    assert not io.submitted
+
+
+def test_eval_only_failures_abort_before_scorer_training():
+    io, posts = FakeIO(_lines(250)), Posts()
+    io.chat_error = lambda ref, question: int(question[1:]) >= 200
+    routing_rounds.submit(_body(), INTERNAL)
+    _drain(_runner(io, posts))
+    assert "eval failure rate" in posts.final()[0]["error"]
+    assert not io.submitted
+
+
+def test_scorer_fallback_stops_decision_at_first_error():
+    io, posts = FakeIO(), Posts()
+    original = io.score
+
+    def score(org, project, checkpoint, messages):
+        if messages[1]["content"].endswith("user: q101") and "Qwen/" in messages[1]["content"]:
+            raise ValueError("scorer failed on cheapest")
+        return original(org, project, checkpoint, messages)
+
+    io.score = score
+    routing_rounds.submit(_body(), INTERNAL)
+    _drain(_runner(io, posts))
+    metrics = posts.final()[0]["metrics"]
+    assert metrics["modes"]["quality"]["share"][CURRENT["model"]] == 1 / 50
+
+
 def test_replay_failures_above_twenty_percent_abort_the_round():
     io, posts = FakeIO(), Posts()
     io.chat_error = lambda ref, question: ref["provider"] != "freesolo"  # half of all replays
@@ -431,6 +510,38 @@ def test_freesolo_replays_stop_at_the_cost_cap(monkeypatch):
     spent = [model for model, _ in io.chats if model == "Qwen/Qwen3.5-9B"]
     # $0.1 + $0.2 per replay with 10M+10M tokens is $3; the cap is $25
     assert len(spent) == 9
+
+
+def test_budget_counts_final_replay_and_resumed_journal_even_with_price_override(monkeypatch):
+    monkeypatch.setenv(routing_pipeline.CONCURRENCY_ENV, "1")
+    io = FakeIO(_lines(100))
+    io.usage = (1_000_000, 755_000)  # $0.251 * 100 = $25.10 only the final replay exceeds the cap
+    io.prices = lambda org, ref: (0.0, 0.0) if "input_usd_per_mtok" in ref else (0.1, 0.2)
+    body = _body()
+    body["router"]["candidates"] = [{**SMALL, "input_usd_per_mtok": 0, "output_usd_per_mtok": 0}]
+    spec = routing_pipeline.RoundSpec(
+        "round-1", "org-1", body["router"]["project_id"], body["router"], body["dataset_url"]
+    )
+    folder = routing_rounds.rounds_dir() / "round-1"
+    folder.mkdir(parents=True)
+    for _ in range(2):
+        execution = routing_pipeline.RoundExecution(
+            spec, io, folder, update=lambda **kw: None, stopped=lambda: False
+        )
+        with pytest.raises(RoundAborted, match="replay cost cap"):
+            execution.run()
+        assert len(io.chats) == 100
+        assert not io.judged
+        assert not io.submitted
+
+
+def test_impossible_replay_plan_fails_without_sending_any_requests(monkeypatch):
+    monkeypatch.setattr(routing_pipeline, "REPLAY_BUDGET_USD", 0.0001)
+    io, posts = FakeIO(), Posts()
+    routing_rounds.submit(_body(), INTERNAL)
+    _drain(_runner(io, posts))
+    assert "replay cost cap" in posts.final()[0]["error"]
+    assert not io.chats
 
 
 def test_the_train_split_is_trimmed_to_fit_the_replay_budget(monkeypatch):

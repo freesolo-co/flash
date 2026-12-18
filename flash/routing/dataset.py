@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from flash.routing.prompt import render_request
+
 EVAL_FRACTION = 0.2
 MIN_EVAL = 50
 MIN_TRAIN = 50
@@ -35,6 +37,7 @@ REPLAY_FIELDS = (
     "max_completion_tokens",
     "stop",
     "response_format",
+    "structured_outputs",
     "seed",
     "frequency_penalty",
     "presence_penalty",
@@ -135,15 +138,8 @@ def replay_request(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def request_key(request: dict[str, Any]) -> str:
-    """Identity of a request for deduplication: its messages and tool schemas."""
-    canonical = json.dumps(
-        [request.get("messages"), request.get("tools")],
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        default=str,
-    )
-    return hashlib.sha256(canonical.encode()).hexdigest()
+    """Identity of a request as the scorer sees its messages and tools."""
+    return hashlib.sha256(render_request(request).encode()).hexdigest()
 
 
 def _timestamp(value: Any, fallback: float) -> float:
@@ -216,10 +212,14 @@ def parse_dataset(lines: Iterable[str], current_model: str) -> tuple[int, list[L
             parsed.append(row)
     parsed.sort(key=lambda row: row.created_at)
     unique = []
+    seen_ids: set[str] = set()
     for row in parsed:
+        # Tool schemas and older turns can differ but render to the exact same scorer
+        # input. Don't let it cross the split. IDs must also be unique journal keys.
         key = request_key(row.request)
-        if key not in seen:
+        if key not in seen and row.id not in seen_ids:
             seen.add(key)
+            seen_ids.add(row.id)
             unique.append(row)
     return total, unique
 
