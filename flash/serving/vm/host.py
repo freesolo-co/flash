@@ -46,7 +46,6 @@ ACTIVATE_RETRY_SECONDS = 30
 # this long for it (normally about a second) before falling back to the Modal GPU engines.
 HANDOVER_WAIT_SECONDS = 30
 # At drain, the lease waits this long at most for a running DeepSeek pool update (a Modal call).
-SCALER_HANDOVER_SECONDS = 120
 # A TLS pin without a lease is dropped only after this long: a launch (this process's or a
 # draining one's) writes its lease after its first provider calls, up to a 300 s Spot create.
 PIN_GRACE_SECONDS = 900
@@ -98,6 +97,7 @@ class VmEnginePool:
                 spot_ledger = SqliteLedger(db, "nebius_leases")
                 spot = NebiusFleet(nebius, spot_ledger, environment, cli=nebius_cli)
                 self.fleet = FleetChooser(self.fleet, spot, nebius, capacity_lock=self._lock)
+                self.fleet.fence = self._fence  # rechecked inside each provider lock
         else:
             self.fleet = None
         self._lambda_api = lambda_api
@@ -294,9 +294,13 @@ class VmEnginePool:
             self._handover = asyncio.get_running_loop().create_task(self._release_after(scaler))
 
     async def _release_after(self, scaler):
-        """Hand control over once the DeepSeek scaler's running Modal update finished."""
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(asyncio.shield(scaler), SCALER_HANDOVER_SECONDS)
+        """Hand control over once the DeepSeek scaler's running Modal update finished, renewing
+        the lease meanwhile (``_lead`` is cancelled): no standby may start a second scaler while
+        this one can still write. The update runs in this process, so it ends with it at worst."""
+        while not scaler.done():
+            self.lease.acquire()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(asyncio.shield(scaler), control_lease.RENEW_SECONDS)
         self.lease.release()
         logger.info("Serving host draining: fleet control handed over after the scaler update")
 
