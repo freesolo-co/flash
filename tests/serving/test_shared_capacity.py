@@ -205,6 +205,62 @@ async def test_one_off_requests_stay_on_modal_and_never_launch_lambda():
 
 
 @pytest.mark.anyio
+async def test_sustained_demand_stays_on_modal_while_its_gpu_is_the_cheapest():
+    model = "Qwen/Qwen3.5-4B"
+    control, primary, _, now = zero_floor(model)
+    control.fleet.modal_is_cheapest = AsyncMock(return_value=True)
+    await control.choose(model)
+    for _ in range(SUSTAINED_DEMAND_SECONDS // 60):
+        now[0] += 60
+        await control.choose(model)
+    await control.reconcile_model(model)
+    assert primary.update_autoscaler.aio.await_args.kwargs["min_containers"] == 0
+    control.fleet.modal_is_cheapest = AsyncMock(return_value=False)  # a VM became cheaper
+    await control.reconcile_model(model)
+    assert primary.update_autoscaler.aio.await_args.kwargs["min_containers"] == 1
+    control.fleet.modal_is_cheapest = AsyncMock(side_effect=RuntimeError("quote"))
+    await control.reconcile_model(model)  # a failed comparison keeps the VM decision
+    assert primary.update_autoscaler.aio.await_args.kwargs["min_containers"] == 1
+
+
+@pytest.mark.anyio
+async def test_running_vms_hand_traffic_to_modal_once_it_is_the_cheapest():
+    control, _primary, fallback = controller(ready=2)
+    control.fleet.allocated_count.return_value = 2
+    control.fleet.modal_is_cheapest = AsyncMock(return_value=True)
+    await control.reconcile_model(MODEL)
+    assert await control.choose(MODEL) == "modal"
+    options = fallback.update_autoscaler.aio.await_args.kwargs
+    assert options["max_containers"] == 3  # 4 + handoff surge - the 2 VMs still allocated
+    assert options["scaledown_window"] == 60  # never the fast drain while VMs are cheaper-off
+    # a backlogged Modal hands the overflow to the draining VMs
+    fallback.health.get_current_stats.aio.return_value = SimpleNamespace(
+        num_total_runners=3, num_running_inputs=3, backlog=5
+    )
+    assert await control.choose(MODEL) == "lambda"
+    control.fleet.modal_is_cheapest = AsyncMock(return_value=False)
+    fallback.health.get_current_stats.aio.return_value = SimpleNamespace(
+        num_total_runners=0, num_running_inputs=0, backlog=0
+    )
+    await control.reconcile_model(MODEL)
+    assert await control.choose(MODEL) == "lambda"
+
+
+@pytest.mark.anyio
+async def test_running_vms_cheaper_than_modal_keep_their_traffic():
+    control, primary, _fallback = controller(ready=2)
+    control.fleet.allocated_count.return_value = 2
+
+    async def cheapest(model, running=False):
+        return not running  # no new VM beats Modal, the running ones do
+
+    control.fleet.modal_is_cheapest = cheapest
+    await control.reconcile_model(MODEL)
+    assert await control.choose(MODEL) == "lambda"
+    assert primary.update_autoscaler.aio.await_args.kwargs["min_containers"] == 2  # the floor
+
+
+@pytest.mark.anyio
 async def test_sustained_short_requests_boot_lambda_then_return_to_zero():
     model = "Qwen/Qwen3.5-4B"
     control, primary, fallback, now = zero_floor(model)

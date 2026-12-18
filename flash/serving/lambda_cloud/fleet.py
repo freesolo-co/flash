@@ -2,11 +2,19 @@
 
 import re
 import time
+from decimal import Decimal
 
 from flash.serving.app.inference_provider import capacity_for
 
 from .api import LambdaAPIError
-from .config import LEASE_SECONDS, SSH_KEY_NAME, NoCapacityError, placements, select_region
+from .config import (
+    LEASE_SECONDS,
+    SSH_KEY_NAME,
+    NoCapacityError,
+    offers,
+    placements,
+    select_region,
+)
 from .resources import cache_filesystem, firewall
 
 
@@ -31,8 +39,29 @@ class Fleet:
             and tags.get("flash-environment") == self.environment
         )
 
-    async def launch(self, owner, model, user_data, revision, *, checked=False):
+    async def quote(self, model):
+        """Cheapest USD per GPU-hour a launch for ``model`` could get now (offers Lambda just
+        refused for capacity excluded, as ``launch`` does), or None."""
+        now = self.clock()
+        excluded = {shape for shape, expiry in self._capacity_rejections.items() if expiry > now}
+        found = offers(await self.api.call("GET", "instance-types"), model, excluded=excluded)
+        return Decimal(min(found)[0]) / 100 if found else None
+
+    async def running_price(self, model):
+        """Cheapest USD per GPU-hour among ``model``'s unreleased workers, or None."""
+        types = set()
+        async for _owner, record in self.ledger.items():  # noqa: PERF102 - async ledger
+            if record["model"] == model and not record.get("released"):
+                types.add(record.get("instance_type"))
+        if not types:
+            return None
+        catalog = await self.api.call("GET", "instance-types")
+        cents = [catalog[t]["instance_type"]["price_cents_per_hour"] for t in types if t in catalog]
+        return Decimal(min(cents)) / 100 if cents else None
+
+    async def launch(self, owner, model, user_data, revision, *, checked=False, below=None):
         """``checked``: the caller (``FleetChooser``) already ran the shared capacity check.
+        ``below``: buy only an offer under this USD per hour (a cheaper alternative exists).
         ``user_data`` is the cloud-init, or ``site -> str`` rendering it (``site`` None here)."""
         if callable(user_data):
             user_data = user_data(None)
@@ -60,6 +89,7 @@ class Fleet:
             await self.api.call("GET", "instance-types"),
             model,
             excluded=self._capacity_rejections,
+            below=below,
         )
         record = {
             "instance_type": instance_type,

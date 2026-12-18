@@ -112,6 +112,16 @@ class SharedCapacity:
             return 0
         return await self.fleet.ready_count(model, revision=revision)
 
+    async def _modal_is_cheapest(self, model, running=False):
+        check = getattr(self.fleet, "modal_is_cheapest", None)  # only the Spot chooser compares
+        if check is None:
+            return False
+        try:
+            return await check(model, running=running)
+        except Exception as exc:
+            logger.warning("Price comparison for %s failed: %r", model, exc)
+            return False
+
     async def reconcile_model(self, model, *, revision=None):
         revision = revision or (await self.serving_release())["revision"]
         policy = policy_for(model)
@@ -139,6 +149,13 @@ class SharedCapacity:
             if ready or sustained or burst
             else 0
         )
+        # Modal's GPU cheaper per GPU-hour than any VM it could launch: no VM is wanted. Cheaper
+        # than the running ones too: traffic moves to Modal and they drain through the handoff
+        # below as they go idle.
+        block = bool(demand or ready) and await self._modal_is_cheapest(model)
+        modal_cheaper = block and bool(ready) and await self._modal_is_cheapest(model, True)
+        demand = 0 if block else demand
+        serving = 0 if modal_cheaper else ready  # VMs that keep Modal's share down
         desired = min(
             policy.max_capacity,
             max(minimum_for(model, self.fleet.environment), demand),
@@ -151,12 +168,12 @@ class SharedCapacity:
         # a new Lambda worker instead of letting fallback consume all headroom.
         # At a completely old/full pool, the surge can serve one fallback until
         # an old worker drains. Never exceed the aggregate allocation budget.
-        steady_slots = max(int(ready == 0), policy.max_capacity - old_allocated - ready)
+        steady_slots = max(int(serving == 0), policy.max_capacity - old_allocated - serving)
         remaining = max(
             0,
             min(
                 steady_slots,
-                policy.max_capacity - ready,
+                policy.max_capacity - serving,
                 policy.max_capacity + HANDOFF_SURGE - allocated,
             ),
         )
@@ -164,9 +181,9 @@ class SharedCapacity:
             min_containers=0,
             max_containers=max(1, remaining),
             buffer_containers=0,
-            scaledown_window=2 if ready >= desired and ready else 60,
+            scaledown_window=2 if serving >= desired and serving else 60,
         )
-        await self.state.put(model, {"modal_slots": remaining})
+        await self.state.put(model, {"modal_slots": remaining, "modal_cheaper": modal_cheaper})
         await primary.update_autoscaler.aio(
             min_containers=desired, max_containers=policy.max_capacity, buffer_containers=0
         )
@@ -220,6 +237,11 @@ class SharedCapacity:
             return "lambda"
         if not ready:
             return "modal"
+        if routing.get("modal_cheaper"):
+            _, fallback = self.pools(model)
+            stats = await fallback.health.get_current_stats.aio()
+            if not stats.backlog:  # VMs only take what a backlogged Modal cannot
+                return "modal"
         maximum = policy_for(model).max_capacity
         if ready >= maximum:
             return "lambda"  # Queue on the full preferred pool; never boot GPU N+1.

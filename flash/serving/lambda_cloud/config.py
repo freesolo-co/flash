@@ -81,7 +81,8 @@ class NoCapacityError(RuntimeError):
     """No approved capacity is available; no VM was created."""
 
 
-def select_region(catalog, model, *, excluded=()):
+def offers(catalog, model, *, excluded=()):
+    """``[(cents per hour, instance type, region)]`` for ``model``'s approved US shapes."""
     allowed = placements(model)
     candidates = []
     for instance_type, offer in catalog.items():
@@ -103,7 +104,18 @@ def select_region(catalog, model, *, excluded=()):
             for region in offer.get("regions_with_capacity_available", [])
             if region["name"].startswith("us-") and (instance_type, region["name"]) not in excluded
         )
+    return candidates
+
+
+def select_region(catalog, model, *, excluded=(), below=None):
+    """The cheapest approved offer with capacity; ``below`` (USD per hour) bounds its price."""
+    candidates = offers(catalog, model, excluded=excluded)
+    if below is not None:
+        candidates = [c for c in candidates if c[0] < below * 100]
+        if not candidates:
+            raise NoCapacityError(f"no Lambda offer below ${below}/h")
     if not candidates:
+        allowed = placements(model)
         raise NoCapacityError(
             f"Lambda has no US capacity for approved shapes {allowed}; no hardware fallback"
         )
