@@ -300,7 +300,7 @@ jobs:
           printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/serving_host
           chmod 600 ~/.ssh/serving_host
           echo "13.82.139.55 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIragUx20YGPxGRbFKrDqmIWyNMkrJ75pbjNC9p4WNtt" > ~/.ssh/serving_host_known
-          ssh -i ~/.ssh/serving_host -o IdentitiesOnly=yes -o BatchMode=yes \
+          ssh -i ~/.ssh/serving_host -o IdentitiesOnly=yes -o BatchMode=yes -o ServerAliveInterval=30 \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/serving_host_known \
             flashdeploy@13.82.139.55 "$RELEASE"
 
