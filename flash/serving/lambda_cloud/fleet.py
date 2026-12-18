@@ -40,8 +40,11 @@ class Fleet:
         )
 
     async def quote(self, model):
-        """Cheapest USD per GPU-hour a launch for ``model`` could get now, or None."""
-        found = offers(await self.api.call("GET", "instance-types"), model)
+        """Cheapest USD per GPU-hour a launch for ``model`` could get now (offers Lambda just
+        refused for capacity excluded, as ``launch`` does), or None."""
+        now = self.clock()
+        excluded = {shape for shape, expiry in self._capacity_rejections.items() if expiry > now}
+        found = offers(await self.api.call("GET", "instance-types"), model, excluded=excluded)
         return Decimal(min(found)[0]) / 100 if found else None
 
     async def launch(self, owner, model, user_data, revision, *, checked=False):

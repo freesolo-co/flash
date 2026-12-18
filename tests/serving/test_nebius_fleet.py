@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import time
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -536,12 +537,33 @@ def test_modal_is_cheapest_compares_its_gpu_list_price_with_every_vm_quote(tmp_p
     assert run(fleets.modal_is_cheapest(BASE)) is True
 
 
+def test_a_spot_quote_skips_a_full_site(tmp_path):
+    rows = _busy(US.project_id, 4, {"flash-owner": "flash-serving"})
+    cli = FakeCli({("us-central1", H100): "1.0", ("eu-north1", H100): "1.9"}, {US.project_id: rows})
+    fleet = make_fleet(tmp_path, cli, settings(US, EU))
+    assert run(fleet.quote(BASE)) == Decimal("1.9")  # the full $1.00 site is not on offer
+    fleets = chooser(tmp_path, cli, settings(US, EU), lambda_price="1.5")
+    assert run(fleets.cheapest_first(BASE)) == ["lambda", "nebius"]
+
+
+def test_a_failed_price_lookup_keeps_the_vm_decision(tmp_path):
+    fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "1.9"}), lambda_price="3.79")
+
+    async def broken():
+        raise RuntimeError("price list down")
+
+    fleets.nebius.cli.prices = broken
+    with pytest.raises(RuntimeError, match="incomplete"):
+        run(fleets.modal_is_cheapest(BASE))
+    assert run(fleets.cheapest_first(BASE)) == ["lambda", "nebius"]
+
+
 def test_quotes_are_reused_for_a_minute(tmp_path):
     fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "1.9"}), lambda_price="3.79")
     first = run(fleets.quotes(BASE))
     fleets.fleets["lambda"].price = "1.0"
     assert run(fleets.quotes(BASE)) == first
-    fleets._quotes[BASE] = (0.0, first)  # expired
+    fleets._quotes[BASE] = (time.monotonic() - 61, first)  # expired
     assert run(fleets.quotes(BASE))["lambda"] == Decimal("1.0")
 
 

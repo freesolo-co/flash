@@ -95,7 +95,8 @@ class FleetChooser:
         return PROVIDERS if self.spot_serves(model) else ("lambda",)
 
     async def quotes(self, model):
-        """``{provider: USD per GPU-hour or None}`` for the providers ``model`` may launch on."""
+        """``{provider: USD per GPU-hour, None (no capacity) or an exception (lookup failed)}``
+        for the providers ``model`` may launch on."""
         providers = self.providers_for(model)
         cached = self._quotes.get(model)
         if (
@@ -110,20 +111,27 @@ class FleetChooser:
                 quotes[name] = await self.fleets[name].quote(model)
             except Exception as exc:
                 logger.warning("%s price quote for %s failed: %r", name, model, exc)
-                quotes[name] = None
+                quotes[name] = exc
         self._quotes[model] = (time.monotonic(), quotes)
         return quotes
 
     async def cheapest_first(self, model):
         """The providers ``model`` may launch on, by current USD per GPU-hour (Spot on a tie;
-        a provider without a quote goes last)."""
-        quotes = await self.quotes(model)
+        a provider without a price goes last)."""
+        quotes = {
+            n: q if isinstance(q, Decimal) else None for n, q in (await self.quotes(model)).items()
+        }
         return sorted(quotes, key=lambda n: (quotes[n] is None, quotes[n] or 0))
 
     async def modal_is_cheapest(self, model):
         """Whether ``model``'s Modal engine GPU costs less per GPU-hour than any VM it could
-        launch now (then demand stays on Modal and no VM is launched)."""
-        vm = [q for q in (await self.quotes(model)).values() if q is not None]
+        launch now (then demand stays on Modal and no VM is launched). Raises when a price
+        lookup failed, so the caller keeps its VM decision."""
+        quotes = await self.quotes(model)
+        failed = [q for q in quotes.values() if isinstance(q, Exception)]
+        if failed:
+            raise RuntimeError(f"price comparison incomplete: {failed[0]!r}")
+        vm = [q for q in quotes.values() if q is not None]
         return not vm or modal_quote(model) < min(vm)
 
     async def provider_of(self, owner):

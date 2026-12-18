@@ -38,6 +38,7 @@ PRICE_TTL_SECONDS = 120
 BOOT_DISK_GIB = 279  # NRD disks come in 93-GiB units; the image plus caches fit comfortably
 # Create and delete wait for the operation; deleting a running VM first drains it (about 60 s).
 OPERATION_TIMEOUT_SECONDS = 300
+USAGE_QUOTE_SECONDS = 30  # a price quote may count a site's VMs this stale; a launch never does
 # Storm guard (docs/nebius-spot-serving.md §6).
 SITE_STORM = (2, 30 * 60, 2 * 3600)  # preemptions, within seconds, skip seconds
 MODEL_STORM = (3, 60 * 60, 2 * 3600)
@@ -189,6 +190,7 @@ class NebiusFleet:
         self.storm = StormGuard(clock=clock)
         self._refused = {}  # (site, gpu) -> skip until
         self._prices = (0.0, {})
+        self._usage_cache = {}  # site -> (clock, usage or None), read by quotes only
 
     # ---- identity -------------------------------------------------------------------------------
     def name(self, owner):
@@ -268,24 +270,37 @@ class NebiusFleet:
         return sorted(priced, key=lambda c: (c[0], c[1]))
 
     async def quote(self, model):
-        """Cheapest Spot USD per GPU-hour under the cap for ``model`` now, or None."""
-        try:
-            priced = await self._priced(model)
-        except NoCapacityError:
+        """Cheapest Spot USD per GPU-hour a launch for ``model`` could get now, or None (no
+        eligible site). Site usage up to ``USAGE_QUOTE_SECONDS`` old; a failed lookup raises."""
+        if not gpus_for(model):
             return None
-        return priced[0][0] if priced else None
+        try:
+            candidates = await self._candidates(model, quoting=True)
+        except NoCapacityError as exc:
+            if "prices unavailable" in str(exc):
+                raise
+            return None
+        return candidates[0][0]
 
-    async def _candidates(self, model):
-        priced = await self._priced(model)
+    async def _usage(self, site, quoting):
+        cached = self._usage_cache.get(site.key)
+        if quoting and cached and self.clock() - cached[0] < USAGE_QUOTE_SECONDS:
+            return cached[1]
+        try:
+            usage = await self._site_usage(site)
+        except Exception as exc:
+            logger.warning("Nebius site %s usage unavailable: %r", site.key, exc)
+            usage = None
+        self._usage_cache[site.key] = (self.clock(), usage)
+        return usage
+
+    async def _candidates(self, model, *, quoting=False):
+        """Sites and classes a launch may use, cheapest first; ``quoting`` stops at the first."""
         usage = {}
         candidates = []
-        for price, index, site, gpu in priced:
+        for price, index, site, gpu in await self._priced(model):
             if site.key not in usage:
-                try:
-                    usage[site.key] = await self._site_usage(site)
-                except Exception as exc:
-                    logger.warning("Nebius site %s usage unavailable: %r", site.key, exc)
-                    usage[site.key] = None
+                usage[site.key] = await self._usage(site, quoting)
             if usage[site.key] is None:
                 continue
             preemptible, public, serving = usage[site.key]
@@ -298,6 +313,8 @@ class NebiusFleet:
             if site.public_ip_limit is not None and public >= site.public_ip_limit:
                 continue
             candidates.append((price, index, site, gpu))
+            if quoting:
+                break
         if not candidates:
             raise NoCapacityError(
                 f"no Nebius Spot site for {model} within ${self.settings.max_usd}/h"

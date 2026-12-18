@@ -176,7 +176,11 @@ def test_a_lambda_quote_is_the_cheapest_approved_offer_with_capacity():
             }
 
     fleet = Fleet.__new__(Fleet)
-    fleet.api = Api()
+    fleet.api, fleet.clock, fleet._capacity_rejections = Api(), lambda: 100.0, {}
     import asyncio
 
+    assert asyncio.run(fleet.quote(SMALL)) == Decimal("4.89")
+    fleet._capacity_rejections = {("sxm", "us-west-1"): 200.0}  # just refused for capacity
+    assert asyncio.run(fleet.quote(SMALL)) is None
+    fleet._capacity_rejections = {("sxm", "us-west-1"): 50.0}  # expired
     assert asyncio.run(fleet.quote(SMALL)) == Decimal("4.89")
