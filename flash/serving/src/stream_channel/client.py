@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import queue as stdlib_queue
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -26,6 +27,8 @@ from flash.serving.src.stream_channel.protocol import (
     DataSequenceValidator,
     StreamChannelError,
 )
+
+logger = logging.getLogger(__name__)
 
 
 async def _stop_task(
@@ -404,6 +407,12 @@ class CancellableStreamChannel:
                     control.check()
                     if raw is not None:
                         envelope = validator.accept(raw)
+                        if envelope is None:  # a retried write delivered twice
+                            logger.warning(
+                                "Dropped a repeated stream envelope (sequence %s)",
+                                raw.get("sequence") if isinstance(raw, dict) else None,
+                            )
+                            continue
                         drain_deadline = None
                         if envelope.terminal:
                             if envelope.kind == "error":
