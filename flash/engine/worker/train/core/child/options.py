@@ -18,6 +18,8 @@ class RuntimeOptions:
     multimodal: bool = False
     gdn_model_type: str | None = None
     chalk_kernels: bool = False
+    # world-size-1 engines skip the FSDP2 wrapper when that is numerically exact (see world1.py).
+    fsdp_world1_unwrapped: bool = True
     wandb: bool = False
     dp_cards: int = 1
     per_turn_credit: bool = False
