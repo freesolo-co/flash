@@ -39,7 +39,13 @@ from flash.serving.src.engine.model_config import (
     tool_parser_for,
 )
 from flash.serving.src.engine.reasoning_usage import reasoning_token_ids
-from flash.serving.src.engine.snapshot import WORKER_EXTENSION, watch_restored_replica
+from flash.serving.src.engine.snapshot import (
+    RESTORED,
+    UNSNAPSHOTTED,
+    WORKER_EXTENSION,
+    snapshot_boot_kind,
+    watch_restored_replica,
+)
 from flash.serving.src.engine.support import (
     _adapter_cache_path,
     _adapter_cache_ready,
@@ -153,6 +159,8 @@ class _LoraEngineImpl(TextPromptTokenizer):
         if supports_image_input(self.base_model) and getattr(self, "processor", None) is not None:
             await warmup_images(self)
         if snapshot:
+            # The task that takes the snapshot; a restored container runs under another one.
+            self._snapshot_task_id = os.environ.get("MODAL_TASK_ID")
             # Snapshot without KV cache: weights to host memory, KV and prefix cache dropped.
             await self.engine.collective_rpc("flash_hybrid_kv_wake")
             await self.engine.sleep(level=1)
@@ -188,6 +196,7 @@ class _LoraEngineImpl(TextPromptTokenizer):
 
         from huggingface_hub.utils import close_session
 
+        boot_kind = snapshot_boot_kind(getattr(self, "_snapshot_task_id", None))
         started = time.monotonic()
         close_session()  # keep-alive connections pooled before the snapshot are dead
         self._init_replica_state()
@@ -195,13 +204,25 @@ class _LoraEngineImpl(TextPromptTokenizer):
         await self._prove_generation()
         self._self_heal_triggered = False
         self._liveness_task = asyncio.create_task(self._liveness_monitor())
-        self._replica_boot_duration_seconds = time.monotonic() - started
+        woke = time.monotonic() - started
+        self._replica_boot_kind = boot_kind
+        if boot_kind == RESTORED:
+            self._replica_boot_duration_seconds = woke
+            message = f"restored from memory snapshot in {woke:.1f}s"
+        else:
+            # This container paid the full boot; report it, not just the wake.
+            try:
+                self._replica_boot_duration_seconds = boot_elapsed_seconds()
+            except Exception:
+                self._replica_boot_duration_seconds = None
+            took = self._replica_boot_duration_seconds
+            booted = f" in {took:.1f}s" if took is not None else ""
+            if boot_kind == UNSNAPSHOTTED:
+                message = f"booted without a memory snapshot{booted} (woke in {woke:.1f}s)"
+            else:
+                message = f"built a memory snapshot{booted} (woke in {woke:.1f}s)"
         self._restore_guard_task = asyncio.create_task(watch_restored_replica(self))
-        print(
-            f"serving: {self.base_model} woke from memory snapshot in "
-            f"{self._replica_boot_duration_seconds:.1f}s",
-            flush=True,
-        )
+        print(f"serving: {self.base_model} {message}", flush=True)
 
     def _note_input(self) -> None:
         self._replica_inputs_seen = getattr(self, "_replica_inputs_seen", 0) + 1

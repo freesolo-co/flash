@@ -8,7 +8,7 @@ import asyncio
 import os
 from typing import TYPE_CHECKING, Any
 
-from flash.schema import parse_checkpoint_ref
+from flash.core.checkpoint_ref import parse_checkpoint_ref
 from flash.serving.app.authorization_response import _authorize_response
 from flash.serving.src.http.authorization_stale_config import (
     stale_if_error_seconds as _stale_if_error_seconds,

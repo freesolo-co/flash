@@ -16,8 +16,8 @@ import flash.serve.contract.errors as serving_errors
 import flash.serve.contract.urls as serving_urls
 from flash._internal.logging import get_logger
 from flash.content.structured_outputs import parse_structured_outputs
+from flash.core.checkpoint_ref import format_checkpoint_ref, parse_checkpoint_ref
 from flash.envs.loading.loader import is_commit_sha
-from flash.schema import format_checkpoint_ref, parse_checkpoint_ref
 from flash.serve.contract.protocol import (
     PREFERRED_SERVING_CAPABILITIES,
     REQUIRED_SERVING_CAPABILITIES,
