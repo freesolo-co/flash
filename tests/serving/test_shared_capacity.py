@@ -224,6 +224,29 @@ async def test_sustained_demand_stays_on_modal_while_its_gpu_is_the_cheapest():
 
 
 @pytest.mark.anyio
+async def test_running_vms_hand_traffic_to_modal_once_it_is_the_cheapest():
+    control, _primary, fallback = controller(ready=2)
+    control.fleet.allocated_count.return_value = 2
+    control.fleet.modal_is_cheapest = AsyncMock(return_value=True)
+    await control.reconcile_model(MODEL)
+    assert await control.choose(MODEL) == "modal"
+    options = fallback.update_autoscaler.aio.await_args.kwargs
+    assert options["max_containers"] == 3  # 4 + handoff surge - the 2 VMs still allocated
+    assert options["scaledown_window"] == 60  # never the fast drain while VMs are cheaper-off
+    # a backlogged Modal hands the overflow to the draining VMs
+    fallback.health.get_current_stats.aio.return_value = SimpleNamespace(
+        num_total_runners=3, num_running_inputs=3, backlog=5
+    )
+    assert await control.choose(MODEL) == "lambda"
+    control.fleet.modal_is_cheapest = AsyncMock(return_value=False)
+    fallback.health.get_current_stats.aio.return_value = SimpleNamespace(
+        num_total_runners=0, num_running_inputs=0, backlog=0
+    )
+    await control.reconcile_model(MODEL)
+    assert await control.choose(MODEL) == "lambda"
+
+
+@pytest.mark.anyio
 async def test_sustained_short_requests_boot_lambda_then_return_to_zero():
     model = "Qwen/Qwen3.5-4B"
     control, primary, fallback, now = zero_floor(model)

@@ -376,8 +376,10 @@ class NebiusFleet:
                 occupied += record["revision"] == revision
         return allocated, occupied
 
-    async def launch(self, owner, model, user_data, revision, *, checked=False):
-        """Create a Spot worker; ``user_data(site)`` renders its cloud-init for the chosen site."""
+    async def launch(self, owner, model, user_data, revision, *, checked=False, below=None):
+        """Create a Spot worker; ``user_data(site)`` renders its cloud-init for the chosen site.
+        ``below``: only sites priced under it (a cheaper alternative), so a refused cheap site
+        never turns into a dearer Spot worker."""
         if not re.fullmatch(r"[0-9a-f]{40}", revision):
             raise ValueError("Nebius launch requires a source revision")
         name = self.name(owner)
@@ -397,6 +399,8 @@ class NebiusFleet:
             if occupied >= capacity_for(model, "lambda")[1]:
                 raise NoCapacityError("model/release replica limit reached; pending cleanup")
         for price, _index, site, gpu in await self._candidates(model):
+            if below is not None and price >= below:
+                break  # cheapest first: every remaining site costs at least as much
             bid = bid_usd(price, self.settings.max_usd)
             try:
                 policy = await self.cli.pricing_policy(

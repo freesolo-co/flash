@@ -175,16 +175,26 @@ class FleetChooser:
             raise NoCapacityError("Spot is not cheaper than Lambda for this model now")
         failure = None
         for name in order[:1] if rebalance else order:
+            # Spot stops before a site dearer than the next option (Lambda, or Modal's GPU).
+            bound = {"below": await self._next_price(model, name)} if name == "nebius" else {}
             async with self.locks[name]:
                 try:
                     result = await self.fleets[name].launch(
-                        owner, model, user_data, revision, checked=True
+                        owner, model, user_data, revision, checked=True, **bound
                     )
                 except NoCapacityError as exc:
                     failure = exc
                     continue
             return {**result, "provider": name}
         raise failure or NoCapacityError("no serving provider has capacity")
+
+    async def _next_price(self, model, name):
+        """The cheapest alternative to ``name`` for ``model``: another VM provider's quote or
+        its Modal engine GPU."""
+        others = [
+            q for n, q in (await self.quotes(model)).items() if n != name and isinstance(q, Decimal)
+        ]
+        return min([modal_quote(model), *others])
 
     async def record(self, owner):
         return await self.ledger.get(owner)

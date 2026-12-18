@@ -569,6 +569,17 @@ def test_a_failed_site_usage_lookup_keeps_the_vm_decision(tmp_path):
         run(fleets.modal_is_cheapest(BASE))
 
 
+def test_a_refused_cheap_site_falls_to_a_cheaper_lambda_not_a_dearer_spot(tmp_path):
+    cli = FakeCli({("us-central1", H100): "1.0", ("eu-north1", H100): "1.9"})
+    cli.refuse[US.project_id] = "ResourceExhausted"
+    fleets = chooser(tmp_path, cli, settings(US, EU), lambda_price="1.5")
+    assert run(fleets.launch(OWNER, BASE, bootstrap, REV))["provider"] == "lambda"
+    assert cli.created == []  # the $1.90 site was never tried
+    cli.refuse.clear()
+    fleets.nebius._refused.clear()
+    assert run(fleets.launch("2" * 32, BASE, bootstrap, REV))["provider"] == "nebius"
+
+
 def test_quotes_are_reused_for_a_minute(tmp_path):
     fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "1.9"}), lambda_price="3.79")
     first = run(fleets.quotes(BASE))
