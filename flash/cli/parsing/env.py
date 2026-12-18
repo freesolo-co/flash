@@ -211,7 +211,10 @@ def _add_env_publish_commands(env_sub: argparse._SubParsersAction) -> None:
     env_push.add_argument(
         "--name",
         required=True,
-        help="Freesolo environment name to publish or update",
+        help=(
+            "Freesolo environment name to publish or update; a full "
+            "<org>/<project>/<name> id is accepted only for the --project you push to"
+        ),
     )
     env_push.add_argument(
         "--project",

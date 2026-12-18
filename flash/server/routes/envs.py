@@ -70,7 +70,6 @@ def publish_env(
     try:
         recorded = record_published_environment(
             slug=slug,
-            name="" if _name is None else _name,
             key=resolved_key,
             project_id=project_id,
         )
