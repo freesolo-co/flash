@@ -12,8 +12,13 @@ from typing import Any
 
 
 class StreamCapture:
-    def __init__(self, *, model: str | None = None) -> None:
+    def __init__(
+        self, *, model: str | None = None, record: bool = True, hide_usage: bool = False
+    ) -> None:
         self._model = model
+        self._record = record
+        self._hide_usage = hide_usage
+        self._done = False
         self._buffer = b""
         self._choices: dict[int, dict[str, Any]] = {}
         self.usage: dict[str, Any] | None = None
@@ -52,25 +57,43 @@ class StreamCapture:
             return line
         data = line[5:].strip()
         if data == b"[DONE]":
+            self._done = True
             return line
         try:
             chunk = json.loads(data)
-        except ValueError:
+        except (ValueError, RecursionError):
             return line
         if not isinstance(chunk, dict):
             return line
-        with contextlib.suppress(Exception):
-            self._absorb(chunk)
-        if self._model is None or "model" not in chunk:
+        if self._record:
+            with contextlib.suppress(Exception):
+                self._absorb(chunk)
+        hide_usage = self._hide_usage and "usage" in chunk
+        if hide_usage:
+            if chunk.get("choices") == [] and "error" not in chunk:
+                return b""
+            # OpenAI also adds usage:null on ordinary deltas when enabled.
+            chunk.pop("usage")
+        if self._model is not None and "model" in chunk:
+            chunk["model"] = self._model
+        elif not hide_usage:
             return line
-        chunk["model"] = self._model
         return b"data: " + json.dumps(chunk, separators=(",", ":")).encode()
 
     def feed(self, data: bytes) -> bytes:
         """Return the bytes to relay for ``data``, holding back an incomplete trailing line."""
         self._buffer += data
         *lines, self._buffer = self._buffer.split(b"\n")
-        return b"".join(self._line(line) + b"\n" for line in lines)
+        out = b"".join(self._line(line) + b"\n" for line in lines)
+        # Local serving emits a usage-only event in its own chunk. Capture it for
+        # the log but don't introduce an extra event for clients that didn't ask.
+        return b"" if self._hide_usage and out == b"\n\n" else out
+
+    @property
+    def complete(self) -> bool:
+        return bool(self._choices) and (
+            self._done or all(slot.get("finish_reason") for slot in self._choices.values())
+        )
 
     def tail(self) -> bytes:
         rest, self._buffer = self._buffer, b""

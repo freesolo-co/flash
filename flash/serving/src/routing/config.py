@@ -4,6 +4,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote
 
 ROUTER_PREFIX = "router/"
 FREESOLO_PROVIDER = "freesolo"
@@ -15,6 +16,10 @@ def router_slug(model_id: object) -> str | None:
     if not isinstance(model_id, str) or not model_id.startswith(ROUTER_PREFIX):
         return None
     slug = model_id[len(ROUTER_PREFIX) :]
+    # A run named "router" still owns its permanent checkpoint ids. The backend
+    # also reserves noncanonical numeric step suffixes (e.g. step-01).
+    if slug == "final" or re.fullmatch(r"step-[0-9]+", slug):
+        return None
     return slug if _SLUG_RE.fullmatch(slug) else None
 
 
@@ -60,7 +65,8 @@ class ModelRef:
     @property
     def label(self) -> str:
         """The ``X-Freesolo-Routed-Model`` value: ``<provider>:<model>``."""
-        return f"{self.provider}:{self.model}"
+        # Model ids are user-supplied and can contain Unicode or control characters.
+        return f"{quote(self.provider)}:{quote(self.model, safe='/:@+')}"
 
     @property
     def price_per_mtok(self) -> float:

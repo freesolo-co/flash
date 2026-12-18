@@ -1,8 +1,8 @@
 """Resolve ``router/<slug>`` to its configuration through the backend's internal resolve API.
 
 Answers (including "no such router") are cached for 30 s per (org, slug) and concurrent misses
-share one backend call. A transport failure falls back to the last answer for that router, even
-when expired; with none, the request fails with a retryable 503.
+share one backend call. On a failed refresh, return a retryable 503: an expired configuration
+could send prompts or credentials to a provider the organization no longer uses.
 """
 
 import asyncio
@@ -55,11 +55,10 @@ class RouterResolver:
         org_id, slug = key
         try:
             config = await self._fetch(org_id, slug)
+            if config is not None and config.slug != slug:
+                raise ValueError("resolve returned a different router")
         except Exception as exc:
-            stale = self._cache.get(key)
-            if stale is not None:
-                logger.warning("router_resolve_stale slug=%s kind=%s", slug, type(exc).__name__)
-                return stale[1]
+            self._cache.pop(key, None)
             logger.warning("router_resolve_failed slug=%s kind=%s", slug, type(exc).__name__)
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,

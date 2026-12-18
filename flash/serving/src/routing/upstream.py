@@ -1,7 +1,8 @@
 """Forward a routed request to an external provider through the backend's internal upstream API.
 
 The backend owns provider adapters and the org's provider secrets; serving only passes through the
-caller's ``X-Freesolo-Provider-Key`` when present. The provider key is never logged.
+caller's ``X-Freesolo-Provider-Key`` to the current provider, never a different candidate
+provider. The provider key is never logged.
 """
 
 from typing import Any

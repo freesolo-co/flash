@@ -82,6 +82,14 @@ def bind_cache_namespace(payload: Any, traffic: AuthorizedTraffic) -> Any:
     return bound
 
 
+async def admit_caller(rate_limiter: RateLimiter, org_id: str, api_key_id: str | None) -> None:
+    """Apply the org and key limits once per caller request, including routed requests."""
+    if api_key_id is None:
+        await rate_limiter(org_id)
+    else:
+        await rate_limiter(org_id, api_key_id=api_key_id)
+
+
 class ServingContext:
     def __init__(
         self,
@@ -168,11 +176,7 @@ class ServingContext:
     async def admit_inference(
         self, traffic: AuthorizedTraffic, payload: Any, target: AdapterRecord
     ) -> None:
-        if traffic.api_key_id is None:
-            await self.rate_limiter(traffic.principal.orgId)
-            return
-
-        await self.rate_limiter(traffic.principal.orgId, api_key_id=traffic.api_key_id)
+        await admit_caller(self.rate_limiter, traffic.principal.orgId, traffic.api_key_id)
 
     def assert_accounting_healthy(self) -> None:
         try:

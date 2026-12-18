@@ -8,7 +8,8 @@ import asyncio
 import os
 from typing import TYPE_CHECKING, Any
 
-from flash.serving.app.authorization_response import _authorize_response, _is_checkpoint_id
+from flash.core.checkpoint_ref import parse_checkpoint_ref
+from flash.serving.app.authorization_response import _authorize_response
 from flash.serving.src.http.authorization_stale_config import (
     stale_if_error_seconds as _stale_if_error_seconds,
 )
@@ -131,7 +132,7 @@ def _build_chat_authorizer(settings: Any) -> Any:
         # Cache the ALLOW only — reached iff _authorize_backend did not raise above.
         _refresh_after.pop(ck, None)
         fresh_until = now
-        if not _is_checkpoint_id(model_id):
+        if parse_checkpoint_ref(model_id) is None:
             fresh_until = now + _AUTH_CACHE_TTL_SECONDS
             _cache[ck] = (fresh_until, authorization)
             _prune(now)
@@ -163,7 +164,7 @@ def _build_chat_authorizer(settings: Any) -> Any:
             "\x00".join(f"{k}={scope[k]}" for k in sorted(scope)).encode("utf-8")
         ).hexdigest()
         ck = (hashlib.sha256(api_key.encode("utf-8")).hexdigest(), model_id, scope_digest)
-        if _is_checkpoint_id(model_id):
+        if parse_checkpoint_ref(model_id) is not None:
             # Coalesce simultaneous generation checks only; reuse a completed approval only
             # while the backend cannot answer (stale-if-error).
             return await stale.await_lookup(ck, refresh(ck, api_key, model_id, scope))

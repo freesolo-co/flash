@@ -55,7 +55,7 @@ def yes_probability(completion: dict[str, Any]) -> float:
         if token in mass:
             mass[token] += math.exp(float(entry["logprob"]))
     total = mass[POSITIVE_LABEL] + mass[NEGATIVE_LABEL]
-    if total <= 0.0:
+    if not math.isfinite(total) or total <= 0.0:
         raise ValueError("scorer put no probability on Y or N")
     return mass[POSITIVE_LABEL] / total
 

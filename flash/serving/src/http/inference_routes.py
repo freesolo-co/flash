@@ -10,7 +10,6 @@ key unless the caller presents the shared internal key.
 import asyncio
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -35,7 +34,7 @@ from flash.serving.src.http.context import (
     bind_cache_namespace,
     require_attributed_traffic,
 )
-from flash.serving.src.http.routed_chat import routed_chat_completion
+from flash.serving.src.http.routed_chat import RoutedRequest, routed_chat_completion
 from flash.serving.src.http.stream_response import (
     ClosingStreamingResponse,
 )
@@ -185,12 +184,13 @@ async def local_chat_completion(
     expected_checkpoint: str | None,
     response_model_id: str | None = None,
     extra_headers: dict[str, str] | None = None,
-    wrap_stream: Callable[[AsyncIterator[bytes]], AsyncIterator[bytes]] | None = None,
+    routed: RoutedRequest | None = None,
+    admitted: bool = False,
 ) -> Any:
     """Generate one chat completion on this deployment for an already-authorized caller.
 
     ``response_model_id`` is the ``model`` the caller sees (a router's public id when routed).
-    ``wrap_stream`` may observe the SSE body of a streamed answer.
+    Routed answers and internal scoring share the original caller's single admission.
     """
     response_model_id = response_model_id or model_id
     try:
@@ -233,7 +233,8 @@ async def local_chat_completion(
     req = _parse_openai_generate(generate_fields)
     stream = normalized.stream
     include_usage = normalized.include_usage
-    await _await_until_disconnect(request, context.admit_inference(traffic, req, target))
+    if not admitted:
+        await _await_until_disconnect(request, context.admit_inference(traffic, req, target))
     await _prepare_generate_request(req, target)
     completion_id = f"chatcmpl-{uuid.uuid4().hex}"
     identity = new_request_identity(request, openai_completion_id=completion_id)
@@ -255,7 +256,7 @@ async def local_chat_completion(
             admitted_at=admitted_at,
             expected_checkpoint=expected_checkpoint,
             extra_headers=extra_headers,
-            wrap_stream=wrap_stream,
+            routed=routed,
         )
 
     try:
@@ -323,7 +324,7 @@ async def _stream_chat_completion(
     admitted_at: Any,
     expected_checkpoint: str | None = None,
     extra_headers: dict[str, str] | None = None,
-    wrap_stream: Callable[[AsyncIterator[bytes]], AsyncIterator[bytes]] | None = None,
+    routed: RoutedRequest | None = None,
 ) -> StreamingResponse:
     preparation = asyncio.create_task(
         context.prepare_stream(
@@ -362,14 +363,20 @@ async def _stream_chat_completion(
             model_id=model_id,
             completion_id=completion_id,
             created=created,
-            include_usage=include_usage,
+            include_usage=include_usage or routed is not None,
             usage_session=usage_session,
             thinking=thinking,
             choice_count=getattr(req, "n", 1),
         )
+
+        async def unstarted() -> None:
+            if routed is not None:
+                routed.record(499, None, "client_disconnected")
+            await _discard_prepared_stream(usage_session, events)
+
         response = ClosingStreamingResponse(
-            wrap_stream(body) if wrap_stream is not None else body,
-            on_unstarted=lambda: _discard_prepared_stream(usage_session, events),
+            routed.observe_stream(body, include_usage=include_usage) if routed else body,
+            on_unstarted=unstarted,
             media_type="text/event-stream",
             # Disable proxy and CDN buffering so each SSE chunk reaches the client immediately.
             # Without X-Accel-Buffering, Nginx accumulates tokens until its output buffer fills,

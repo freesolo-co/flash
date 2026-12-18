@@ -3,15 +3,9 @@
 from typing import TYPE_CHECKING, Any
 
 from flash.core.checkpoint_ref import parse_checkpoint_ref
-from flash.serving.src.routing.config import is_router_model_id
 
 if TYPE_CHECKING:
     from flash.serving.src.accounting.usage import AuthorizedTraffic
-
-
-def _is_checkpoint_id(model_id: str) -> bool:
-    """A checkpoint id; ``router/<slug>`` never is, even for a slug such as ``final``."""
-    return not is_router_model_id(model_id) and parse_checkpoint_ref(model_id) is not None
 
 
 def _authorize_response(
@@ -36,7 +30,7 @@ def _authorize_response(
 
                 api_key_id = str(UUID(api_key_id))
             generation = body.get("deploymentGeneration")
-            if _is_checkpoint_id(model_id) and (
+            if parse_checkpoint_ref(model_id) is not None and (
                 not isinstance(generation, str) or not generation.strip()
             ):
                 raise ValueError("missing verified checkpoint generation")

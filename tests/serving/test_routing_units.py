@@ -12,10 +12,15 @@ import pytest
 from fastapi import HTTPException
 
 from flash.routing import prompt
-from flash.serving.app.authorization_response import _authorize_response, _is_checkpoint_id
+from flash.serving.app.authorization_response import _authorize_response
 from flash.serving.src.routing.config import ModelRef, RouterConfig, is_router_model_id, router_slug
 from flash.serving.src.routing.decision import decide, yes_probability
-from flash.serving.src.routing.request_log import MAX_BATCH_ROWS, RouterRequestLog
+from flash.serving.src.routing.request_log import (
+    MAX_BATCH_BYTES,
+    MAX_BATCH_ROWS,
+    MAX_STORED_PAYLOAD_BYTES,
+    RouterRequestLog,
+)
 from flash.serving.src.routing.resolve import RouterResolver
 from flash.serving.src.routing.services import build_routing_services
 from flash.serving.src.routing.stream_capture import StreamCapture, relay
@@ -92,7 +97,10 @@ def test_render_request_keeps_only_the_last_6000_characters() -> None:
     ("model_id", "slug"),
     [
         ("router/support", "support"),
-        ("router/final", "final"),
+        ("router/final", None),
+        ("router/step-42", None),
+        ("router/step-01", None),
+        ("router/step-two", "step-two"),
         ("router/a", None),  # slug needs at least two characters
         ("router/Upper", None),
         ("router/-x", None),
@@ -106,20 +114,17 @@ def test_router_slug(model_id: Any, slug: str | None) -> None:
     assert is_router_model_id(model_id) is (slug is not None)
 
 
-def test_router_ids_are_never_checkpoints_for_authorization() -> None:
-    assert _is_checkpoint_id("run-1/final")
-    assert not _is_checkpoint_id("router/final")
-
+@pytest.mark.parametrize("checkpoint", ["run-1/final", "router/final", "router/step-32"])
+def test_router_checkpoint_ids_still_require_a_generation(checkpoint: str) -> None:
     class Resp:
         status_code = 200
 
         def json(self) -> dict[str, Any]:
             return {"orgId": "org-A"}
 
-    # a checkpoint id would need a deployment generation; a router id named "final" does not.
-    assert _authorize_response(Resp(), "router/final").principal.orgId == "org-A"
+    assert _authorize_response(Resp(), "router/support").principal.orgId == "org-A"
     with pytest.raises(HTTPException):
-        _authorize_response(Resp(), "run-1/final")
+        _authorize_response(Resp(), checkpoint)
 
 
 def test_model_ref_prices_and_cost() -> None:
@@ -348,12 +353,14 @@ def test_resolver_caches_for_30_seconds_and_coalesces_misses() -> None:
     assert calls[0] == {"org_id": "org-A", "slug": "support"}
 
 
-def test_resolver_not_found_is_none_and_failures_use_stale_or_503() -> None:
+def test_expired_live_config_is_never_used_on_failed_refresh() -> None:
     responses: list[httpx.Response] = [
         httpx.Response(404),
-        httpx.Response(200, json=RESOLVE_BODY),
+        httpx.Response(200, json={**RESOLVE_BODY, "enabled": True}),
         httpx.Response(500),
         httpx.Response(200, json={"id": "r1"}),  # malformed
+        httpx.Response(200, json={**RESOLVE_BODY, "slug": "wrong"}),
+        httpx.Response(200, json=RESOLVE_BODY),
     ]
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -367,11 +374,17 @@ def test_resolver_not_found_is_none_and_failures_use_stale_or_503() -> None:
         clock.now = 100.0
         found = await resolver.resolve("org-A", "support")
         assert found is not None
-        clock.now = 200.0
-        assert await resolver.resolve("org-A", "support") is found  # 500 -> stale answer
-        with pytest.raises(HTTPException) as exc:
-            await resolver.resolve("org-B", "other")  # malformed and nothing stale
-        assert exc.value.status_code == 503
+        assert found.enabled
+        clock.now = 130.0
+        for _ in range(3):
+            with pytest.raises(HTTPException) as exc:
+                await resolver.resolve("org-A", "support")
+            assert exc.value.status_code == 503
+            assert exc.value.headers == {"Retry-After": "1"}
+        refreshed = await resolver.resolve("org-A", "support")
+        assert refreshed is not None
+        assert not refreshed.enabled
+        await resolver.aclose()
 
     asyncio.run(run())
 
@@ -429,6 +442,52 @@ def test_request_log_drops_when_full_or_failing_and_flushes_on_close() -> None:
 
     asyncio.run(run())
     assert posted == [9]
+
+
+def test_request_log_nulls_payloads_the_backend_would_not_store() -> None:
+    posted: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posted.extend(json.loads(request.content)["requests"])
+        return httpx.Response(200)
+
+    async def run() -> None:
+        log = _log(handler, flush_interval_seconds=60.0)
+        big = "x" * (MAX_STORED_PAYLOAD_BYTES + 1)
+        log.record({"id": 1, "request_payload": {"p": big}, "response_payload": {"ok": True}})
+        await log.aclose()
+
+    asyncio.run(run())
+    assert posted == [{"id": 1, "request_payload": None, "response_payload": {"ok": True}}]
+
+
+def test_request_log_bounds_queued_bytes_and_batch_bytes() -> None:
+    batches: list[list[int]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        batches.append([row["id"] for row in json.loads(request.content)["requests"]])
+        return httpx.Response(200)
+
+    payload = {"p": "x" * (MAX_STORED_PAYLOAD_BYTES - 64)}
+
+    async def run() -> None:
+        log = _log(handler, max_queued_bytes=4 * 1024 * 1024, flush_interval_seconds=60.0)
+        for i in range(10):
+            log.record({"id": i, "request_payload": payload})
+        assert log.dropped == 3  # ~512 KiB rows: only 7 fit in 4 MiB
+        await log.aclose()
+
+        log = _log(handler, max_queued_bytes=1 << 40, flush_interval_seconds=60.0)
+        for i in range(40):
+            log.record({"id": i, "request_payload": payload})
+        await log.aclose()
+
+    asyncio.run(run())
+    assert batches[0] == list(range(7))
+    rest = batches[1:]
+    assert [i for batch in rest for i in batch] == list(range(40))
+    assert all(len(batch) * MAX_STORED_PAYLOAD_BYTES <= MAX_BATCH_BYTES for batch in rest)
+    assert len(rest) > 1
 
 
 def test_request_log_record_outside_event_loop_never_raises() -> None:
@@ -558,6 +617,6 @@ def test_relay_reports_failures_and_unterminated_tail() -> None:
             out += data
         return out, capture
 
-    out, capture = asyncio.run(run_tail())
-    assert out.startswith(b"data: ")
+    tail, capture = asyncio.run(run_tail())
+    assert tail.startswith(b"data: ")
     assert capture.response_payload()["choices"][0]["message"]["content"] == "x"

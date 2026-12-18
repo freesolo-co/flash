@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi import HTTPException, status
 from fastapi.testclient import TestClient
 
 from flash.schema import parse_checkpoint_ref
@@ -151,12 +152,14 @@ class FakePool:
 class FakeAuthorizer:
     def __init__(self) -> None:
         self.calls: list[str] = []
+        self.api_key_id: str | None = None
+        self.local_org = ORG
 
     async def __call__(self, token, model_id, scope=None):
         self.calls.append(model_id)
-        if parse_checkpoint_ref(model_id) is not None:
-            return AuthorizedTraffic(principal_for_external_org(ORG), "generation-a")
-        return ORG
+        org = ORG if model_id == "router/support" else self.local_org
+        generation = "generation-a" if parse_checkpoint_ref(model_id) is not None else None
+        return AuthorizedTraffic(principal_for_external_org(org), generation, self.api_key_id)
 
 
 class RecordingLog(RouterRequestLog):
@@ -245,7 +248,13 @@ def _config(*, enabled: bool = True, scorer: str | None = SCORER, tau: float = 0
     }
 
 
-def _client(backend: Backend, pool: FakePool | None = None, *, routing: bool = True):
+def _client(
+    backend: Backend,
+    pool: FakePool | None = None,
+    *,
+    routing: bool = True,
+    rate_limiter: Any = allow_offline_inference,
+):
     pool = pool or FakePool()
     transport = httpx.MockTransport(backend)
     log = RecordingLog()
@@ -266,13 +275,15 @@ def _client(backend: Backend, pool: FakePool | None = None, *, routing: bool = T
         internal_key=INTERNAL_KEY,
         chat_authorizer=authorizer,
         usage_store=store,
-        rate_limiter=allow_offline_inference,
+        rate_limiter=rate_limiter,
         routing=services if routing else None,
     )
     return TestClient(app), log, store, authorizer, pool
 
 
-def _chat(client: TestClient, *, stream: bool = False, **headers: str) -> httpx.Response:
+def _chat(
+    client: TestClient, *, stream: bool = False, headers: dict[str, str] | None = None
+) -> httpx.Response:
     return client.post(
         "/v1/chat/completions",
         json={
@@ -280,7 +291,7 @@ def _chat(client: TestClient, *, stream: bool = False, **headers: str) -> httpx.
             "messages": [{"role": "user", "content": "reset my password"}],
             "stream": stream,
         },
-        headers={"Authorization": "Bearer fslo_key", **headers},
+        headers={"Authorization": "Bearer fslo_key", **(headers or {})},
     )
 
 
@@ -288,7 +299,7 @@ def test_disabled_router_forwards_to_current_external_model() -> None:
     backend = Backend(_config(enabled=False))
     client, log, _, authorizer, pool = _client(backend)
 
-    response = _chat(client, **{"X-Freesolo-Provider-Key": "sk-caller"})
+    response = _chat(client, headers={"X-Freesolo-Provider-Key": "sk-caller"})
 
     assert response.status_code == 200
     assert response.json()["model"] == "router/support"
@@ -407,6 +418,29 @@ def test_local_stream_keeps_router_model_and_logs_the_answer() -> None:
     (row,) = log.rows
     assert row["status_code"] == 200
     assert row["response_payload"]["choices"][0]["message"]["content"] == "local stream"
+    assert (row["prompt_tokens"], row["completion_tokens"]) == (3, 2)
+    assert row["cost_micro_usd"] == round(3 * 0.1 + 2 * 0.4)
+    assert not any(chunk.get("usage") for chunk in chunks)
+
+
+def test_local_stream_preserves_explicit_usage() -> None:
+    client, log, _, _, _ = _client(Backend(_config()))
+    response = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer fslo_key"},
+        json={
+            "model": "router/support",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        },
+    )
+    assert response.status_code == 200
+    usage = [
+        json.loads(line[6:])["usage"] for line in response.text.splitlines() if '"usage":{' in line
+    ]
+    assert usage == [log.rows[0]["response_payload"]["usage"]]
+    assert usage[0]["completion_tokens"] == 2
 
 
 def test_external_stream_rewrites_model_and_logs_usage() -> None:
@@ -422,10 +456,45 @@ def test_external_stream_rewrites_model_and_logs_usage() -> None:
     assert "gpt-5" not in response.text
     assert response.text.rstrip().endswith("data: [DONE]")
     assert backend.upstream[0][0]["stream"] is True
+    assert backend.upstream[0][0]["body"]["stream_options"] == {"include_usage": True}
+    assert '"usage"' not in response.text
     (row,) = log.rows
+    assert "stream_options" not in row["request_payload"]
     assert row["response_payload"]["choices"][0]["message"]["content"] == "ext ans"
     assert row["response_payload"]["choices"][0]["finish_reason"] == "stop"
     assert (row["prompt_tokens"], row["completion_tokens"]) == (5, 2)
+
+
+@pytest.mark.parametrize("requested", [True, False])
+def test_openai_usage_only_chunk_follows_original_request(requested: bool) -> None:
+    backend = Backend(_config(enabled=False))
+    backend.upstream_stream_body = (
+        'data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}],"usage":null}\n\n'
+        'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":1}}\n\n'
+        "data: [DONE]\n\n"
+    )
+    client, log, _, _, _ = _client(backend)
+    response = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer fslo_key"},
+        json={
+            "model": "router/support",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+            "stream_options": {"include_usage": requested, "include_obfuscation": False},
+        },
+    )
+    assert response.status_code == 200
+    assert ('"usage"' in response.text) is requested
+    assert response.text.count("data: ") == (3 if requested else 2)
+    assert backend.upstream[0][0]["body"]["stream_options"] == {
+        "include_usage": True,
+        "include_obfuscation": False,
+    }
+    (row,) = log.rows
+    assert row["request_payload"]["stream_options"]["include_usage"] is requested
+    assert (row["prompt_tokens"], row["completion_tokens"]) == (10, 1)
+    assert row["cost_micro_usd"] == round(10 * 1.25 + 10)
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -526,3 +595,217 @@ def test_local_dispatch_failure_is_logged_with_its_status() -> None:
     assert row["status_code"] == 404
     assert row["routed_model"] == "gone-run/final"
     assert row["cost_micro_usd"] is None
+
+
+class RecordingRateLimiter:
+    def __init__(self, *, deny: bool = False) -> None:
+        self.deny = deny
+        self.calls: list[tuple[str, str | None]] = []
+
+    async def __call__(self, org_id: str, *, api_key_id: str | None = None) -> None:
+        self.calls.append((org_id, api_key_id))
+        if self.deny:
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "rate limited")
+
+
+def test_external_dispatch_applies_the_callers_rate_limit() -> None:
+    backend = Backend(_config(enabled=False))
+    limiter = RecordingRateLimiter()
+    client, _, _, _, _ = _client(backend, rate_limiter=limiter)
+
+    assert _chat(client).status_code == 200
+    assert limiter.calls == [(ORG, None)]
+
+
+def test_rate_limited_external_request_is_rejected_before_forwarding() -> None:
+    backend = Backend(_config(enabled=False))
+    client, log, _, _, _ = _client(backend, rate_limiter=RecordingRateLimiter(deny=True))
+
+    response = _chat(client)
+
+    assert response.status_code == 429
+    assert backend.upstream == []
+    (row,) = log.rows
+    assert row["status_code"] == 429
+
+
+def test_local_dispatch_is_admitted_once() -> None:
+    config = _config(scorer=None)
+    config["current"] = {"provider": "freesolo", "model": QWEN}
+    backend = Backend(config)
+    limiter = RecordingRateLimiter()
+    client, _, _, _, _ = _client(backend, rate_limiter=limiter)
+
+    assert _chat(client).status_code == 200
+    assert limiter.calls == [(ORG, None)]
+
+
+def test_cancelled_dispatch_is_logged_as_client_disconnect() -> None:
+    from types import SimpleNamespace
+
+    from flash.serving.src.http.routed_chat import routed_chat_completion
+
+    config = _config(enabled=False)
+    config["current"] = {"provider": "freesolo", "model": QWEN}
+    backend = Backend(config)
+    log = RecordingLog()
+    transport = httpx.MockTransport(backend)
+
+    async def authorize(request: Any, model_id: str) -> AuthorizedTraffic:
+        return AuthorizedTraffic(principal_for_external_org(ORG))
+
+    async def local_chat(*args: Any, **kwargs: Any) -> Any:
+        raise asyncio.CancelledError
+
+    async def run() -> None:
+        context = SimpleNamespace(
+            routing=RoutingServices(
+                resolver=RouterResolver(
+                    BACKEND, INTERNAL_KEY, client=httpx.AsyncClient(transport=transport)
+                ),
+                upstream=UpstreamClient(BACKEND, INTERNAL_KEY),
+                request_log=log,
+            ),
+            authorize_inference=authorize,
+            rate_limiter=allow_offline_inference,
+        )
+        payload = {"model": "router/support", "messages": [{"role": "user", "content": "hi"}]}
+        with pytest.raises(asyncio.CancelledError):
+            await routed_chat_completion(
+                context,  # type: ignore[arg-type]
+                SimpleNamespace(headers={}, receive=asyncio.Queue().get),  # type: ignore[arg-type]
+                payload,
+                "router/support",
+                local_chat=local_chat,
+            )
+
+    asyncio.run(run())
+    (row,) = log.rows
+    assert (row["status_code"], row["error"]) == (499, "client_disconnected")
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("provider", ["openai", "google"])
+def test_provider_key_is_bound_to_current_provider(provider: str, stream: bool) -> None:
+    config = _config()
+    config["candidates"] = [{"provider": provider, "model": "cheap"}]
+    config["thresholds"] = {"cheap": 0.6}
+    backend = Backend(config)
+    backend.upstream_stream_body = (
+        'data: {"model":"cheap","choices":[{"delta":{"content":"sk-caller fslo_key"}}]}\n\n'
+        "data: [DONE]\n\n"
+    )
+    client, log, store, _, _ = _client(backend)
+    response = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer fslo_key", "X-Freesolo-Provider-Key": "sk-caller"},
+        json={
+            "model": "router/support",
+            "messages": [{"role": "user", "content": "secret: sk-caller fslo_key"}],
+            "stream": stream,
+        },
+    )
+    assert response.status_code == 200
+    assert response.headers[ROUTED_MODEL_HEADER] == f"{provider}:cheap"
+    ((body, headers),) = backend.upstream
+    assert headers.get("X-Freesolo-Provider-Key") == ("sk-caller" if provider == "openai" else None)
+    assert body["provider"] == provider
+    for secret in ("sk-caller", "fslo_key"):
+        assert secret not in json.dumps(body)
+        assert secret not in json.dumps(log.rows)
+    assert [event.traffic_source for event in store.finalized] == ["training_agent"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("local", [False, True])
+def test_record_opt_out_preserves_response_and_billing(local: bool, stream: bool) -> None:
+    client, log, store, _, _ = _client(Backend(_config(enabled=local)))
+    response = _chat(client, stream=stream, headers={"X-Freesolo-Record": "FaLsE"})
+    assert response.status_code == 200
+    assert "router/support" in response.text
+    assert log.rows == []
+    assert [event.traffic_source for event in store.finalized] == (
+        ["training_agent", "freesolo"] if local else []
+    )
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_routed_header_is_safe_without_changing_upstream_model(stream: bool) -> None:
+    config = _config(enabled=False)
+    config["current"]["model"] = "org/测试\r\nBad: header"
+    backend = Backend(config)
+    client, _, _, _, _ = _client(backend)
+    response = _chat(client, stream=stream)
+    assert response.status_code == 200
+    assert (
+        response.headers[ROUTED_MODEL_HEADER] == "openai:org/%E6%B5%8B%E8%AF%95%0D%0ABad:%20header"
+    )
+    assert backend.upstream[0][0]["body"]["model"] == config["current"]["model"]
+
+
+def test_unfinished_external_stream_is_not_a_training_success() -> None:
+    backend = Backend(_config(enabled=False))
+    backend.upstream_stream_body = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+    client, log, _, _, _ = _client(backend)
+    assert "partial" in _chat(client, stream=True).text
+    assert log.rows[0]["error"] == "incomplete_stream"
+
+
+@pytest.mark.parametrize("deny", [False, True])
+def test_caller_key_is_admitted_once_before_scoring(deny: bool) -> None:
+    limiter = RecordingRateLimiter(deny=deny)
+    backend = Backend(_config())
+    client, _, _, authorizer, pool = _client(backend, rate_limiter=limiter)
+    authorizer.api_key_id = "00000000-0000-0000-0000-000000000001"
+    assert _chat(client).status_code == (429 if deny else 200)
+    assert limiter.calls == [(ORG, authorizer.api_key_id)]
+    assert [name for name, _ in pool.calls] == ([] if deny else [SCORER, QWEN])
+    assert backend.upstream == []
+
+
+def test_reauthorization_cannot_bill_or_dispatch_to_another_tenant() -> None:
+    client, log, store, authorizer, pool = _client(Backend(_config()))
+    authorizer.local_org = "org-B"
+    assert _chat(client).status_code == 403
+    assert [name for name, _ in pool.calls] == [SCORER]
+    assert [event.traffic_source for event in store.finalized] == ["training_agent"]
+    assert log.rows[0]["status_code"] == 403
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_disconnect_cancels_pending_external_request(stream: bool) -> None:
+    from fastapi import Request
+
+    from flash.serving.src.http.inference_routes import chat_completions
+
+    async def run() -> None:
+        entered, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def send(**kwargs: Any) -> None:
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        async def receive() -> dict[str, str]:
+            await entered.wait()
+            return {"type": "http.disconnect"}
+
+        client, log, _, _, _ = _client(Backend(_config(enabled=False)))
+        app: Any = client.app
+        app.state.serving_context.routing.upstream.send = send
+        request = Request(
+            {"type": "http", "app": app, "headers": [(b"authorization", b"Bearer fslo_key")]},
+            receive=receive,
+        )
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(
+                chat_completions({"model": "router/support", "stream": stream}, request), 2.0
+            )
+        assert cancelled.is_set()
+        (row,) = log.rows
+        assert (row["status_code"], row["error"]) == (499, "client_disconnected")
+
+    asyncio.run(run())
