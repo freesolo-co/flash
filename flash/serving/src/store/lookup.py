@@ -14,7 +14,7 @@ from typing import Any
 
 from fastapi import HTTPException, status
 
-from flash.schema import parse_checkpoint_ref
+from flash.core.checkpoint_ref import parse_checkpoint_ref
 from flash.serving.src.http.routing import AdapterRouter
 from flash.serving.src.io.requests import _assert_supported_base_model
 from flash.serving.src.io.schemas import AdapterRecord

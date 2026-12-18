@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 
-from flash.schema import format_checkpoint_ref, parse_checkpoint_ref
+from flash.core.checkpoint_ref import format_checkpoint_ref, parse_checkpoint_ref
 from flash.serving.src.io.schemas import AdapterRecord, PersistedAdapterRecord
 from flash.serving.src.store.persisted_columns import PERSISTED_COLUMNS
 from flash.serving.src.store.settings import ADAPTER_TABLE, Settings

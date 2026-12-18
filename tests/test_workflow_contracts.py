@@ -754,6 +754,88 @@ def test_explicit_reruns_reverify_even_when_the_current_sha_is_already_live(
         assert f"deploy={expected}" in output.read_text().splitlines()
 
 
+@pytest.mark.parametrize("workflow", ["deploy-modal.yml", "deploy-modal-dev.yml"])
+@pytest.mark.parametrize(
+    ("event", "changed", "modal_sources", "expected"),
+    [
+        # A training-only change redeploys the serving host but keeps the Modal app and snapshots.
+        ("push", "flash/engine/worker/train/loop.py", "unchanged", ("true", "false")),
+        ("push", "pyproject.toml\nuv.lock", "unchanged", ("true", "false")),
+        ("push", "flash/serving/src/engine/lora_engine.py", "changed", ("true", "true")),
+        # Any failure to compare redeploys the Modal app.
+        ("push", "flash/serving/src/engine/lora_engine.py", "fail", ("true", "true")),
+        ("push", "README.md", "changed", ("false", "false")),
+        # An explicit dispatch reverifies everything without consulting the fingerprint.
+        ("workflow_dispatch", "", "unchanged", ("true", "true")),
+    ],
+)
+def test_modal_app_redeploys_only_when_its_fingerprint_changes(
+    workflow, event, changed, modal_sources, expected, tmp_path
+):
+    job = _load(WORKFLOW_DIR / workflow)["jobs"]["deploy"]
+    steps = _steps(job)
+    gate = next(step for step in steps if step.get("id") == "gate")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    (bin_dir / "python3").write_text(
+        "#!/bin/bash\n"
+        'if [ "$1" = flash/serving/app/modal_sources.py ]; then\n'
+        '  echo "$*" >> "$CALLS"\n'
+        '  [ "$MODAL_SOURCES" = fail ] && exit 1\n'
+        '  echo "$MODAL_SOURCES"; exit 0\n'
+        "fi\n"
+        'printf "%s\\n" "$PREVIOUS_SHA"\n'
+    )
+    (bin_dir / "git").write_text(
+        '#!/bin/bash\nif [ "$1" = diff ]; then printf "%b\\n" "$CHANGED"; fi\nexit 0\n'
+    )
+    for stub in bin_dir.iterdir():
+        stub.chmod(0o755)
+    output = tmp_path / "outputs"
+    completed = subprocess.run(
+        ["bash", "-e", "-c", gate["run"]],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env={
+            "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+            "EVENT": event,
+            "GITHUB_RUN_ATTEMPT": "1",
+            "CURRENT_SHA": CURRENT,
+            "PREVIOUS_SHA": PREVIOUS,
+            "CHANGED": changed,
+            "MODAL_SOURCES": modal_sources,
+            "CALLS": str(calls),
+            "GITHUB_OUTPUT": str(output),
+        },
+    )
+    assert completed.returncode == 0, completed.stderr
+    lines = output.read_text().splitlines()
+    assert (f"deploy={expected[0]}", f"deploy_modal={expected[1]}") == (
+        next(line for line in lines if line.startswith("deploy=")),
+        next(line for line in lines if line.startswith("deploy_modal=")),
+    )
+    if calls.exists():
+        # The fingerprint covers this workflow file too, at both revisions.
+        assert calls.read_text().split() == [
+            "flash/serving/app/modal_sources.py",
+            PREVIOUS,
+            CURRENT,
+            f".github/workflows/{workflow}",
+        ]
+
+    modal_deploys = [step for step in steps if "modal_app.py" in step.get("run", "")]
+    assert [step["if"] for step in modal_deploys] == ["steps.gate.outputs.deploy_modal == 'true'"]
+    canaries = [
+        step
+        for step in steps
+        if "promotion.gate" in step.get("run", "") or "serving readiness" in step.get("name", "")
+    ]
+    assert canaries
+    assert all(step["if"] == "steps.gate.outputs.deploy == 'true'" for step in canaries)
+
+
 @pytest.mark.parametrize("org_id", ["", "   ", "invalid", "11111111-2222-4333-8444-555555555555"])
 def test_canary_attribution_is_validated_before_production_deployment(org_id):
     step = _deploy_steps()[_step_index("Verify required serving runtime secrets")]

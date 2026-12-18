@@ -15,7 +15,7 @@ from pydantic import (
     model_validator,
 )
 
-from flash.schema import format_checkpoint_ref, parse_checkpoint_ref
+from flash.core.checkpoint_ref import format_checkpoint_ref, parse_checkpoint_ref
 from flash.serve.contract.provenance import immutable_binding_fingerprint
 from flash.serve.runtime.types import (
     validate_generation_max_tokens,

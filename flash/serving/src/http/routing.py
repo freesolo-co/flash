@@ -8,7 +8,7 @@ FastAPI app. Holds no app or request state -- pure bookkeeping over adapter reco
 from collections.abc import AsyncIterator
 from typing import Any, Protocol
 
-from flash.schema import parse_checkpoint_ref
+from flash.core.checkpoint_ref import parse_checkpoint_ref
 from flash.serving.app.inference_provider import modal_gpus_for, policy_for
 from flash.serving.lambda_cloud.config import placements
 from flash.serving.src.engine.model_config import (
