@@ -75,12 +75,12 @@ FLASH_QLA_REQUIREMENT = "flash-qla==0.1.2"
 # chalk's fused training kernels (core/child/kernels.py), applied inside the training engine. it
 # trains in THIS interpreter, so it is installed here and nowhere else; every chalk installer
 # self-tests on the gpu and keeps the previous forward when it declines.
-# TODO(chalk 0.6.0 release): chalk 0.6.0 (freesolo-co/chalk speed-final @ 45d9f4b) is not on PyPI
+# TODO(chalk 0.6.0 release): chalk 0.6.0 (freesolo-co/chalk speed-final @ 028a6a1) is not on PyPI
 # yet. this git pin needs read access to freesolo-co/chalk; it must become
 # "freesolo-chalk==0.6.0" (here and in Dockerfile.worker) once 0.6.0 is published.
 CHALK_REQUIREMENT = (
     "freesolo-chalk @ git+https://github.com/freesolo-co/chalk"
-    "@45d9f4b7384b3215ca9c4837de4b6f18db53bf7b"
+    "@028a6a19b8c8f95d259a2e375c0c6ed01f932cd5"
 )
 # the qwen3.5 architectures chalk's kernels patch: dense, and the moe variant (whose sparse block
 # chalk's expert-LoRA kernel owns). other architectures train on the eager kernels.
