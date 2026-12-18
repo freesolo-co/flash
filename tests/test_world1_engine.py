@@ -275,6 +275,79 @@ def test_stamp_fsdp2_rewrites_only_the_generation(tmp_path):
         stamp_fsdp2(str(tmp_path))
 
 
+@needs_torch
+def test_fused_adamw_only_for_the_unwrapped_cuda_torch_adamw(monkeypatch):
+    import dataclasses
+
+    import torch
+
+    from flash.engine.worker.train.core.child.world1 import fused_optimizer_config
+
+    @dataclasses.dataclass
+    class Optim:
+        optimizer_impl: str = "torch.optim"
+        optimizer: str = "AdamW"
+        lr: float = 1e-4
+        override_optimizer_config: dict | None = None
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    config = Optim(override_optimizer_config={"eps": 1e-8})
+    fused = fused_optimizer_config(config, unwrapped=True)
+    assert fused.override_optimizer_config == {"eps": 1e-8, "fused": True}
+    assert fused.lr == config.lr
+    assert config.override_optimizer_config == {"eps": 1e-8}
+    assert fused_optimizer_config(Optim(), unwrapped=True).override_optimizer_config == {
+        "fused": True
+    }
+    # FSDP2 engines, explicit choices, other optimizers and non-dataclass configs keep verl's build
+    assert fused_optimizer_config(config, unwrapped=False) is None
+    assert (
+        fused_optimizer_config(Optim(override_optimizer_config={"foreach": False}), unwrapped=True)
+        is None
+    )
+    assert (
+        fused_optimizer_config(Optim(override_optimizer_config={"fused": False}), unwrapped=True)
+        is None
+    )
+    assert fused_optimizer_config(Optim(optimizer_impl="torchao.optim"), unwrapped=True) is None
+    assert fused_optimizer_config(Optim(optimizer="SGD"), unwrapped=True) is None
+    assert fused_optimizer_config({"optimizer": "AdamW"}, unwrapped=True) is None
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert fused_optimizer_config(config, unwrapped=True) is None
+
+
+@needs_torch
+def test_saved_optimizer_step_is_on_the_cpu_like_fsdp2(monkeypatch):
+    """fused AdamW keeps ``step`` on the gpu; the checkpoint must still hold FSDP2's cpu form."""
+    import torch
+    import torch.nn as nn
+
+    from flash.engine.worker.train.core.child import world1
+
+    module = nn.Linear(2, 2, bias=False)
+    optimizer = torch.optim.AdamW(module.parameters(), lr=0.1)
+    module(torch.ones(1, 2)).sum().backward()
+    optimizer.step()
+    state = optimizer.state[module.weight]
+
+    class DeviceStep(torch.Tensor):
+        @property
+        def is_cpu(self):
+            return False
+
+    state["step"] = state["step"].as_subclass(DeviceStep)
+    monkeypatch.setattr(world1, "_shard", lambda mesh, value: ("sharded", value.shape))
+    with world1.dtensor_save_hooks(module, optimizer, mesh=None):
+        saved = optimizer.state_dict()
+    entries = saved["state"][0]
+    assert type(entries["step"]) is torch.Tensor
+    assert entries["step"].item() == 1
+    assert entries["exp_avg"] == ("sharded", module.weight.shape)
+    # the live optimizer state is untouched: a mid-run save must not leave DTensor moments behind
+    assert type(optimizer.state[module.weight]["step"]) is DeviceStep
+    assert type(optimizer.state[module.weight]["exp_avg"]) is torch.Tensor
+
+
 def test_runtime_option_defaults_on_and_round_trips():
     from flash.engine.worker.train.core.child.options import RuntimeOptions
 

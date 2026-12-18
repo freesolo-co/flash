@@ -140,24 +140,10 @@ RUN set -eu; \
     && echo "flash-attn: installed (${FLASH_ATTN_SPEC})" || echo "flash-attn: build failed, SDPA fallback"; \
     [ -z "${workdir}" ] || rm -rf "${workdir}"
 
-# FlashAttention-3 is NOT installed. It was, on the theory that the trainer would use it for the
-# Hopper full-attention layers, but it never reached the training forward for two independent
-# reasons and the wheel was pure build cost:
-#
-#   1. WRONG INTERPRETER. The install was a bare `pip install`, which targets THIS interpreter.
-#      Training runs in /opt/verl-venv, built without --system-site-packages (see the comment above
-#      the causal_conv1d install below), so the two have disjoint paths. FA2 and causal-conv1d both
-#      install with an explicit `--python /opt/verl-venv/bin/python`; FA3 never did, and the verl
-#      venv's own import assertion checks flash_attn + fla but never flash_attn_interface.
-#   2. NEVER SELECTED. Nothing sets `attn_implementation`, and verl hard-defaults it to
-#      "flash_attention_2" (verl/workers/config/model.py: the override_config.get default), so
-#      transformers dispatched FA2 on every arch regardless of what was installed.
-#
-# `FLASH_DISABLE_FA3`, described at the time as the escape hatch, was itself already a dead key
-# filtered by providers/_lifecycle/worker.py's _REMOVED_OPTIMIZATION_ENV.
-#
-# Re-adding FA3 means doing BOTH: install into /opt/verl-venv AND plumb attn_implementation through
-# to the child, gated to sm90. Do not re-add the wheel alone -- that is the state this removes.
+# FlashAttention-3 is not installed in THIS interpreter: nothing trains here (training runs in
+# /opt/verl-venv, built without --system-site-packages) and transformers is never asked for it (verl
+# hard-defaults attn_implementation to flash_attention_2). The hopper FA3 wheel the trainer uses
+# lives in the verl venv below, where chalk's attn_varlen calls it directly.
 
 # causal_conv1d: the short depthwise causal conv kernel whose ``seq_idx`` arg resets the conv at
 # example boundaries. Together with fla's ``cu_seqlens`` (which resets the DeltaNet recurrence) it
@@ -316,6 +302,8 @@ ENV FLASH_VERL_PYTHON=/opt/verl-venv/bin/python \
 # implementation. Override vLLM's old dependency pin in the training interpreter only;
 # the parent interpreter and serving image keep their separately validated dependencies.
 # Keep these requirements and the cubin digest aligned with VERL_FLASHINFER_REQUIREMENTS.
+# chalk is pinned to a git commit (CHALK_REQUIREMENT) until freesolo-chalk 0.6.0 is on PyPI; that
+# fetch needs read access to freesolo-co/chalk. Switch both to freesolo-chalk==0.6.0 on release.
 ARG VERL_FLASHINFER_CUBIN="flashinfer-cubin @ https://github.com/flashinfer-ai/flashinfer/releases/download/v0.6.14/flashinfer_cubin-0.6.14-py3-none-any.whl#sha256=7bbed9f3851b59f3f6f6cb344810775bbce8a1c012ecf9a502bebd91cfb6433e"
 RUN --mount=type=cache,id=flash-worker-uv-cu128,target=/root/.cache/uv,sharing=locked \
     printf '%s\n' "numpy==2.2.6" "vllm==0.19.1" "transformers==5.12.1" \
@@ -340,7 +328,7 @@ RUN --mount=type=cache,id=flash-worker-uv-cu128,target=/root/.cache/uv,sharing=l
         "flash-qla==0.1.2" \
         "tilelang==0.1.9" \
         "apache-tvm-ffi==0.1.9" \
-        "freesolo-chalk==0.5.7" \
+        "freesolo-chalk @ git+https://github.com/freesolo-co/chalk@35006105becea12fdb5de31993654b90e86f8003" \
     && rm -f /tmp/verl-overrides.txt
 
 # flash-attn is REQUIRED here. Both backends default remove-padding ON
@@ -401,6 +389,18 @@ RUN --mount=type=cache,id=flash-worker-uv-cu128,target=/root/.cache/uv,sharing=l
     uv pip install --python /opt/verl-venv/bin/python "causal-conv1d==1.6.2.post1" --no-build-isolation --reinstall-package causal-conv1d \
     && /opt/verl-venv/bin/python -c "import causal_conv1d" \
     && echo "causal_conv1d (verl venv): installed (GDN boundary resets enabled)"
+
+# Hopper FlashAttention-3 in the VERL VENV, for chalk's attn_varlen (core/child/kernels.py): the
+# full-attention layers call FA3's varlen kernel directly on sm90 with verl's cu_seqlens, which is
+# why nothing needs transformers' attn_implementation. chalk's "if_fa3" mode imports
+# flash_attn_interface and self-tests fwd+bwd on the gpu; any other arch, an import failure or a
+# failed self-test keeps flash-attn 2. Prebuilt abi3 cu128 wheel (torch 2.10 ABI), digest-pinned,
+# --no-deps so it cannot move the venv's torch.
+ARG FLASH_ATTN3_SPEC="flash_attn_3 @ https://download.pytorch.org/whl/cu128/flash_attn_3-3.0.1-cp310-abi3-manylinux_2_28_x86_64.whl#sha256=ad5a4df356a786e817dd2ba2e63bb6406dc13d1695fae0b6ba090b8968832ad9"
+RUN --mount=type=cache,id=flash-worker-uv-cu128,target=/root/.cache/uv,sharing=locked \
+    uv pip install --python /opt/verl-venv/bin/python --no-deps "${FLASH_ATTN3_SPEC}" \
+    && /opt/verl-venv/bin/python -c "import importlib.util as u; assert u.find_spec('flash_attn_interface'), 'flash_attn_3 missing'" \
+    && echo "flash_attn_3 (verl venv): installed"
 
 # Neutralize tilelang's libcudart stub in THIS venv, after the last install that can write tilelang
 # into it (the install above and the flash-attn one before it) and before anything imports vLLM here.

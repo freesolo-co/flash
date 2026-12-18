@@ -82,6 +82,19 @@ class FlashFSDPEngine(FSDPEngineWithLMHead):
 
         return use_ref_adapter(self.module)
 
+    def _build_optimizer(self, module):
+        from flash.engine.worker.train.core.child.world1 import fused_optimizer_config
+
+        config = fused_optimizer_config(
+            self.optimizer_config, unwrapped=getattr(self, "world1_grads", None) is not None
+        )
+        if config is None:
+            return super()._build_optimizer(module)
+        from verl.workers.config.optimizer import build_optimizer
+
+        print("[flash-verl] fused AdamW on the unwrapped world-size-1 module", flush=True)
+        return build_optimizer(module.parameters(), config)
+
     def _build_lr_scheduler(self, optimizer):
         if self.runtime.algorithm != "sft":
             return super()._build_lr_scheduler(optimizer)

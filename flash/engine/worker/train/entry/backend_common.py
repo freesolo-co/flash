@@ -72,13 +72,19 @@ FLA_REQUIREMENT = (
 # the pinned FLA dispatcher selects FlashQLA only when its native hardware and shape
 # verifier accepts the request; Flash does not replace the model's kernel callable.
 FLASH_QLA_REQUIREMENT = "flash-qla==0.1.2"
-# chalk's fused Triton RMSNorm / SwiGLU / RoPE / QK-norm+RoPE epilogue, applied inside the training
-# engine (core/child/kernels.py). it trains in THIS interpreter, so it is installed here and nowhere
-# else; every chalk installer self-tests on the gpu and keeps the eager module when it declines.
-CHALK_REQUIREMENT = "freesolo-chalk==0.5.7"
-# the dense qwen3.5 classes chalk's enabled kernels patch. other architectures (qwen3.5-moe included,
-# whose norm/mlp classes live in a different module) train on the eager kernels, as before.
-CHALK_MODEL_TYPES = frozenset({"qwen3_5"})
+# chalk's fused training kernels (core/child/kernels.py), applied inside the training engine. it
+# trains in THIS interpreter, so it is installed here and nowhere else; every chalk installer
+# self-tests on the gpu and keeps the previous forward when it declines.
+# TODO(chalk 0.6.0 release): chalk 0.6.0 (freesolo-co/chalk speed-final @ 3500610) is not on PyPI
+# yet. this git pin needs read access to freesolo-co/chalk; it must become
+# "freesolo-chalk==0.6.0" (here and in Dockerfile.worker) once 0.6.0 is published.
+CHALK_REQUIREMENT = (
+    "freesolo-chalk @ git+https://github.com/freesolo-co/chalk"
+    "@35006105becea12fdb5de31993654b90e86f8003"
+)
+# the qwen3.5 architectures chalk's kernels patch: dense, and the moe variant (whose sparse block
+# chalk's expert-LoRA kernel owns). other architectures train on the eager kernels.
+CHALK_MODEL_TYPES = frozenset({"qwen3_5", "qwen3_5_moe"})
 
 
 def chalk_kernels_for(model_type: str | None) -> bool:
