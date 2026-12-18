@@ -9,13 +9,27 @@ launches, releases or the capacity controller.
 
 import asyncio
 import logging
+import time
+from decimal import Decimal
 
-from flash.serving.app.inference_provider import capacity_for
+from flash.serving.app.inference_provider import capacity_for, modal_gpus_for
 from flash.serving.lambda_cloud.config import NoCapacityError
 
 logger = logging.getLogger(__name__)
 
 PROVIDERS = ("nebius", "lambda")
+QUOTE_SECONDS = 60  # price quotes are reused this long (the capacity controller asks every tick)
+MODAL_CATALOG_GPU = {"A10G": "A10", "A100-80GB": "A100 SXM"}
+
+
+def modal_quote(model):
+    """USD per GPU-hour of the cheapest GPU class ``model``'s Modal engine runs on (list price)."""
+    from flash.providers.core.base import get_gpu_info
+
+    return min(
+        Decimal(str(get_gpu_info(MODAL_CATALOG_GPU.get(gpu, gpu)).hourly_usd))
+        for gpu in modal_gpus_for(model)
+    )
 
 
 class CombinedLedger:
@@ -49,6 +63,7 @@ class FleetChooser:
         # Serializes the shared capacity check with the host's capacity controller.
         self.capacity_lock = capacity_lock or asyncio.Lock()
         self._shared_capacity = None
+        self._quotes = {}  # model -> (monotonic time, {provider: USD per GPU-hour or None})
 
     @property
     def api(self):
@@ -79,10 +94,16 @@ class FleetChooser:
     def providers_for(self, model):
         return PROVIDERS if self.spot_serves(model) else ("lambda",)
 
-    async def cheapest_first(self, model):
-        """The providers ``model`` may launch on, by current USD per GPU-hour (Spot on a tie;
-        a provider without a quote goes last)."""
+    async def quotes(self, model):
+        """``{provider: USD per GPU-hour or None}`` for the providers ``model`` may launch on."""
         providers = self.providers_for(model)
+        cached = self._quotes.get(model)
+        if (
+            cached
+            and time.monotonic() - cached[0] < QUOTE_SECONDS
+            and set(cached[1]) == set(providers)
+        ):
+            return cached[1]
         quotes = {}
         for name in providers:
             try:
@@ -90,7 +111,20 @@ class FleetChooser:
             except Exception as exc:
                 logger.warning("%s price quote for %s failed: %r", name, model, exc)
                 quotes[name] = None
-        return sorted(providers, key=lambda n: (quotes[n] is None, quotes[n] or 0))
+        self._quotes[model] = (time.monotonic(), quotes)
+        return quotes
+
+    async def cheapest_first(self, model):
+        """The providers ``model`` may launch on, by current USD per GPU-hour (Spot on a tie;
+        a provider without a quote goes last)."""
+        quotes = await self.quotes(model)
+        return sorted(quotes, key=lambda n: (quotes[n] is None, quotes[n] or 0))
+
+    async def modal_is_cheapest(self, model):
+        """Whether ``model``'s Modal engine GPU costs less per GPU-hour than any VM it could
+        launch now (then demand stays on Modal and no VM is launched)."""
+        vm = [q for q in (await self.quotes(model)).values() if q is not None]
+        return not vm or modal_quote(model) < min(vm)
 
     async def provider_of(self, owner):
         for provider, fleet in self.fleets.items():

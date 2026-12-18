@@ -205,6 +205,25 @@ async def test_one_off_requests_stay_on_modal_and_never_launch_lambda():
 
 
 @pytest.mark.anyio
+async def test_sustained_demand_stays_on_modal_while_its_gpu_is_the_cheapest():
+    model = "Qwen/Qwen3.5-4B"
+    control, primary, _, now = zero_floor(model)
+    control.fleet.modal_is_cheapest = AsyncMock(return_value=True)
+    await control.choose(model)
+    for _ in range(SUSTAINED_DEMAND_SECONDS // 60):
+        now[0] += 60
+        await control.choose(model)
+    await control.reconcile_model(model)
+    assert primary.update_autoscaler.aio.await_args.kwargs["min_containers"] == 0
+    control.fleet.modal_is_cheapest = AsyncMock(return_value=False)  # a VM became cheaper
+    await control.reconcile_model(model)
+    assert primary.update_autoscaler.aio.await_args.kwargs["min_containers"] == 1
+    control.fleet.modal_is_cheapest = AsyncMock(side_effect=RuntimeError("quote"))
+    await control.reconcile_model(model)  # a failed comparison keeps the VM decision
+    assert primary.update_autoscaler.aio.await_args.kwargs["min_containers"] == 1
+
+
+@pytest.mark.anyio
 async def test_sustained_short_requests_boot_lambda_then_return_to_zero():
     model = "Qwen/Qwen3.5-4B"
     control, primary, fallback, now = zero_floor(model)

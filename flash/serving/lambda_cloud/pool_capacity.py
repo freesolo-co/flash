@@ -112,6 +112,16 @@ class SharedCapacity:
             return 0
         return await self.fleet.ready_count(model, revision=revision)
 
+    async def _modal_is_cheapest(self, model):
+        check = getattr(self.fleet, "modal_is_cheapest", None)  # only the Spot chooser compares
+        if check is None:
+            return False
+        try:
+            return await check(model)
+        except Exception as exc:
+            logger.warning("Price comparison for %s failed: %r", model, exc)
+            return False
+
     async def reconcile_model(self, model, *, revision=None):
         revision = revision or (await self.serving_release())["revision"]
         policy = policy_for(model)
@@ -139,6 +149,8 @@ class SharedCapacity:
             if ready or sustained or burst
             else 0
         )
+        if demand and await self._modal_is_cheapest(model):
+            demand = 0  # Modal's GPU is the cheapest per GPU-hour: demand stays there
         desired = min(
             policy.max_capacity,
             max(minimum_for(model, self.fleet.environment), demand),

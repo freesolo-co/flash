@@ -518,8 +518,31 @@ def test_the_cheapest_provider_launches_first(tmp_path):
     assert run(fleets.launch(OWNER, BASE, bootstrap, REV))["provider"] == "lambda"
     assert cli.created == []
     fleets.fleets["lambda"].price = "3.79"
+    fleets._quotes.clear()
     assert run(fleets.cheapest_first(BASE)) == ["nebius", "lambda"]
     assert run(fleets.launch("2" * 32, BASE, bootstrap, REV))["provider"] == "nebius"
+
+
+def test_modal_is_cheapest_compares_its_gpu_list_price_with_every_vm_quote(tmp_path):
+    from flash.serving.nebius_cloud.chooser import modal_quote
+
+    assert modal_quote(BASE) == Decimal("1.9908")  # L40S
+    assert modal_quote(MOE) == Decimal("4.9896")  # H200
+    fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "1.9"}), lambda_price="3.79")
+    assert run(fleets.modal_is_cheapest(BASE)) is False  # Spot $1.90 < L40S
+    fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "2.0"}), lambda_price="3.79")
+    assert run(fleets.modal_is_cheapest(BASE)) is True  # L40S $1.99 < Spot $2.00
+    fleets = chooser(tmp_path, FakeCli({}))  # no VM quote at all
+    assert run(fleets.modal_is_cheapest(BASE)) is True
+
+
+def test_quotes_are_reused_for_a_minute(tmp_path):
+    fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "1.9"}), lambda_price="3.79")
+    first = run(fleets.quotes(BASE))
+    fleets.fleets["lambda"].price = "1.0"
+    assert run(fleets.quotes(BASE)) == first
+    fleets._quotes[BASE] = (0.0, first)  # expired
+    assert run(fleets.quotes(BASE))["lambda"] == Decimal("1.0")
 
 
 def test_a_rebalance_needs_spot_to_be_cheaper(tmp_path):
