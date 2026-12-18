@@ -56,7 +56,11 @@ class RoundIO(Protocol):
 
     def judge(self, messages: list[dict]) -> str: ...
 
-    def submit_scorer(self, round_id: str, org_id: str, project_id: str, records: list) -> str: ...
+    def new_scorer_run_id(self) -> str: ...
+
+    def submit_scorer(
+        self, round_id: str, org_id: str, project_id: str, records: list, run_id: str
+    ) -> None: ...
 
     def wait_scorer(
         self, run_id: str, org_id: str, project_id: str, stopped: Callable[[], bool]
@@ -330,23 +334,30 @@ class RoundExecution:
     def train_scorer(self, train: list, verdicts: _Journal) -> str:
         if self.scorer_model:
             return self.scorer_model
+        records = [
+            {
+                "input": scorer_user_prompt(model, self.spec.current["model"], row.request),
+                "output": "Y" if label else "N",
+            }
+            for row in train
+            for model in self.models
+            if (label := self._label(verdicts, row.id, model)) is not None
+        ]
+        if not records:
+            raise RoundAborted("no judged training examples")
+        self._check()
         if not self.scorer_run_id:
-            records = [
-                {
-                    "input": scorer_user_prompt(model, self.spec.current["model"], row.request),
-                    "output": "Y" if label else "N",
-                }
-                for row in train
-                for model in self.models
-                if (label := self._label(verdicts, row.id, model)) is not None
-            ]
-            if not records:
-                raise RoundAborted("no judged training examples")
-            self._check()
-            self.scorer_run_id = self.io.submit_scorer(
-                self.spec.round_id, self.spec.org_id, self.spec.project_id, records
-            )
+            # The run id is recorded before the run is submitted, so a round resumed after a
+            # crash mid-submission finds its run instead of training (and billing) a second one.
+            self.scorer_run_id = self.io.new_scorer_run_id()
             self.update(scorer_run_id=self.scorer_run_id)
+        self.io.submit_scorer(
+            self.spec.round_id,
+            self.spec.org_id,
+            self.spec.project_id,
+            records,
+            self.scorer_run_id,
+        )
         self.scorer_model = self.io.wait_scorer(
             self.scorer_run_id, self.spec.org_id, self.spec.project_id, self.stopped
         )

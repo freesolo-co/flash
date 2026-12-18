@@ -18,7 +18,7 @@ import re
 import tempfile
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -144,6 +144,22 @@ def scorer_spec(slug: str, project_id: str) -> dict:
     }
 
 
+def _require_affordable(run_id: str, estimate_usd: float, org_id: str) -> None:
+    """The ordinary pre-submit affordability check of a billed run; RoundAborted when refused."""
+    from fastapi import HTTPException
+
+    from flash.server.routes.runs import _precheck_budget_or_block
+
+    try:
+        _precheck_budget_or_block(run_id=run_id, estimate_usd=estimate_usd, org_id=org_id)
+    except HTTPException as exc:
+        if exc.status_code == 402:
+            raise RoundAborted(
+                "the organization cannot cover the scorer training run (payment required)"
+            ) from None
+        raise RoundAborted(f"scorer training billing check failed: {exc.detail}") from None
+
+
 def routing_project_id(org_id: str) -> str:
     """The stable project UUID a router without a project trains its scorers under."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"freesolo-routing:{org_id}"))
@@ -159,10 +175,14 @@ class PlaneRoundIO:
 
     # backend ---------------------------------------------------------------------------------
 
-    def fetch_dataset(self, url: str) -> list[str]:
-        response = self.client.get(url, headers=backend_headers(url), timeout=DATASET_TIMEOUT_S)
-        response.raise_for_status()
-        return response.text.splitlines()
+    def fetch_dataset(self, url: str) -> Iterator[str]:
+        """The dataset's JSONL lines, streamed: a window of full payloads is never held as one
+        string on the plane."""
+        with self.client.stream(
+            "GET", url, headers=backend_headers(url), timeout=DATASET_TIMEOUT_S
+        ) as response:
+            response.raise_for_status()
+            yield from response.iter_lines()
 
     # prices ----------------------------------------------------------------------------------
 
@@ -284,21 +304,28 @@ class PlaneRoundIO:
 
     # scorer training -------------------------------------------------------------------------
 
-    def submit_scorer(self, round_id: str, org_id: str, project_id: str, records: list) -> str:
-        import flash.runner.lifecycle.submit as run_submission
+    def new_scorer_run_id(self) -> str:
         from flash.runner.lifecycle.state import new_run_id
+
+        return new_run_id()
+
+    def submit_scorer(
+        self, round_id: str, org_id: str, project_id: str, records: list, run_id: str
+    ) -> None:
+        """Publish the scorer package and submit run ``run_id``; a no-op once it is recorded."""
+        import flash.runner.lifecycle.submit as run_submission
         from flash.schema import spec_from_dict
         from flash.server.domain.registry import blob_envs
         from flash.server.platform import db
 
+        if db.run_owner(run_id) is not None:
+            return
         key = internal_key_row()
         slug = env_slug(org_id, round_id)
         with tempfile.TemporaryDirectory(prefix="flash-routing-scorer-") as tmp:
             write_scorer_package(Path(tmp), records)
             blob_envs.publish(slug, Path(tmp))
-        spec = spec_from_dict(
-            scorer_spec(slug, project_id), run_id=new_run_id(), project_required=True
-        )
+        spec = spec_from_dict(scorer_spec(slug, project_id), run_id=run_id, project_required=True)
         # Bills like any training run of the org, even though the platform key submits it.
         billing_context = {"org_id": org_id}
         platform_context = {"org_id": org_id, "project_id": project_id}
@@ -308,7 +335,7 @@ class PlaneRoundIO:
             platform_context=platform_context,
             owner_key_id=key["id"],
         )
-        run_id = prepared.public_spec.run_id
+        _require_affordable(run_id, prepared.estimated_cost_usd, org_id)
         db.record_run(run_id, key["id"], org_id=org_id)
         run_submission.submit_job(
             prepared.public_spec,
@@ -320,7 +347,6 @@ class PlaneRoundIO:
             platform_context=platform_context,
         )
         logger.info("routing_scorer_submitted round=%s run=%s", round_id, run_id)
-        return run_id
 
     def _wait(self, stopped: Callable[[], bool], seconds: float) -> None:
         deadline = time.monotonic() + seconds

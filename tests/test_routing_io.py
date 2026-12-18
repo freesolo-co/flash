@@ -10,6 +10,7 @@ import pytest
 from flash.routing.prompt import SYSTEM_PROMPT
 from flash.server.domain.ops import judge, routing_io
 from flash.server.domain.ops.routing_pipeline import RoundAborted, RoundStopped
+from flash.server.routes import runs as runs_route
 
 BACKEND = "https://api.freesolo.test"
 PROJECT = "4f2c1f5e-8c1a-4b55-9a3c-2d7e8f9a0b1c"
@@ -100,7 +101,7 @@ def test_submit_scorer_publishes_the_package_and_submits_a_billed_run(monkeypatc
 
     def prepare_job(spec, **kwargs):
         submitted["prepare"] = (spec, kwargs)
-        return SimpleNamespace(public_spec=spec)
+        return SimpleNamespace(public_spec=spec, estimated_cost_usd=1.25)
 
     def submit_job(spec, **kwargs):
         submitted["submit"] = (spec, kwargs)
@@ -109,8 +110,14 @@ def test_submit_scorer_publishes_the_package_and_submits_a_billed_run(monkeypatc
     monkeypatch.setattr(run_submission, "prepare_job", prepare_job)
     monkeypatch.setattr(run_submission, "submit_job", submit_job)
     monkeypatch.setattr(db, "record_run", lambda *a, **k: recorded.append((a, k)))
+    monkeypatch.setattr(db, "run_owner", lambda run_id: None)
+    prechecks = []
+    monkeypatch.setattr(
+        runs_route, "_precheck_budget_or_block", lambda **kwargs: prechecks.append(kwargs)
+    )
     records = [{"input": "x", "output": "Y"}]
-    run_id = _io().submit_scorer("round-1", "org-1", PROJECT, records)
+    run_id = "flash-1-abcdef12"
+    assert _io().submit_scorer("round-1", "org-1", PROJECT, records, run_id) is None
 
     assert published["slug"] == "freesolo-routing/org-1/round-1"
     assert published["files"] == ["dataset/train.jsonl", "environment.py", "pyproject.toml"]
@@ -128,6 +135,56 @@ def test_submit_scorer_publishes_the_package_and_submits_a_billed_run(monkeypatc
     assert submit_kwargs["supervisor"] == "sup"
     assert submit_kwargs["billing_context"] == {"org_id": "org-1"}
     assert recorded == [((run_id, 7), {"org_id": "org-1"})]
+    assert prechecks == [{"run_id": run_id, "estimate_usd": 1.25, "org_id": "org-1"}]
+
+
+def test_submit_scorer_is_a_no_op_for_a_run_already_recorded(monkeypatch):
+    from flash.server.domain.registry import blob_envs
+    from flash.server.platform import db
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("a recorded scorer run must not be published or submitted again")
+
+    monkeypatch.setattr(db, "run_owner", lambda run_id: 7)
+    monkeypatch.setattr(blob_envs, "publish", unexpected)
+    monkeypatch.setattr(db, "record_run", unexpected)
+    _io().submit_scorer("round-1", "org-1", PROJECT, [{"input": "x", "output": "Y"}], "run-1")
+
+
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (402, "cannot cover the scorer training run"),
+        (502, "billing check failed"),
+    ],
+)
+def test_submit_scorer_aborts_when_the_org_cannot_pay(monkeypatch, status, message):
+    from fastapi import HTTPException
+
+    import flash.runner.lifecycle.submit as run_submission
+    from flash.server.domain.registry import blob_envs
+    from flash.server.platform import db
+
+    def refuse(**kwargs):
+        raise HTTPException(status_code=status, detail="nope")
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("an unaffordable scorer run must not be recorded or submitted")
+
+    monkeypatch.setattr(db, "run_owner", lambda run_id: None)
+    monkeypatch.setattr(blob_envs, "publish", lambda slug, root: None)
+    monkeypatch.setattr(
+        run_submission,
+        "prepare_job",
+        lambda spec, **kwargs: SimpleNamespace(public_spec=spec, estimated_cost_usd=3.0),
+    )
+    monkeypatch.setattr(runs_route, "_precheck_budget_or_block", refuse)
+    monkeypatch.setattr(db, "record_run", unexpected)
+    monkeypatch.setattr(run_submission, "submit_job", unexpected)
+    with pytest.raises(RoundAborted, match=message):
+        _io().submit_scorer(
+            "round-1", "org-1", PROJECT, [{"input": "x", "output": "Y"}], "flash-1-abcdef12"
+        )
 
 
 # ---------------------------------------------------------------------------------------------
@@ -331,11 +388,11 @@ def test_dataset_fetch_and_callbacks_carry_the_key_only_to_the_backend():
         return httpx.Response(200, text='{"a": 1}\n{"b": 2}\n')
 
     io = _io(handler)
-    assert io.fetch_dataset(f"{BACKEND}/api/routing/internal/rounds/r/dataset") == [
+    assert list(io.fetch_dataset(f"{BACKEND}/api/routing/internal/rounds/r/dataset")) == [
         '{"a": 1}',
         '{"b": 2}',
     ]
-    io.fetch_dataset("https://elsewhere.test/dataset")
+    list(io.fetch_dataset("https://elsewhere.test/dataset"))
     assert seen[0].headers["authorization"] == "Bearer internal-secret"
     assert "authorization" not in seen[1].headers
 
@@ -357,7 +414,7 @@ def test_callback_transport_errors_return_none():
 
 def test_dataset_fetch_errors_raise():
     with pytest.raises(httpx.HTTPStatusError):
-        _io(lambda request: httpx.Response(404)).fetch_dataset(f"{BACKEND}/x")
+        list(_io(lambda request: httpx.Response(404)).fetch_dataset(f"{BACKEND}/x"))
 
 
 def test_prices_default_from_serving_prices(monkeypatch):

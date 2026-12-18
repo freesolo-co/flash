@@ -31,6 +31,31 @@ def _line(index, *, content=None, **extra):
     return json.dumps(row)
 
 
+def test_parse_reads_the_backend_dataset_rows():
+    # The exact row shape the backend's /rounds/{id}/dataset streams.
+    def backend_row(index, model="gpt-x"):
+        return json.dumps(
+            {
+                "id": f"b{index}",
+                "created_at": f"2026-12-01T00:00:{index:02d}.123456+00:00",
+                "request": {"model": "router/acme", "messages": [{"role": "user", "content": "q"}]},
+                "response": {"choices": [{"message": {"content": f"a{index}"}}]},
+                "model": model,
+                "prompt_tokens": 12,
+                "completion_tokens": 4,
+            }
+        )
+
+    lines = [backend_row(0), backend_row(1, model="cheap/model")]
+    total, rows = dataset.parse_dataset(lines, "gpt-x")
+    assert total == 2
+    [row] = rows
+    assert row.id == "b0"
+    assert row.request == {"messages": [{"role": "user", "content": "q"}]}
+    assert row.answer == "a0"
+    assert (row.prompt_tokens, row.completion_tokens) == (12, 4)
+
+
 def test_parse_keeps_replayable_fields_and_skips_unusable_rows():
     lines = [
         _line(0),
@@ -157,14 +182,18 @@ def _scored(top):
 def test_yes_probability_normalizes_y_against_n():
     top = [
         {"token": "Y", "logprob": math.log(0.6)},
-        {"token": " y", "logprob": math.log(0.1)},
+        {"token": " Y", "logprob": math.log(0.1)},
+        {"token": "y", "logprob": math.log(0.05)},
         {"token": "N", "logprob": math.log(0.3)},
         {"token": "maybe", "logprob": math.log(0.01)},
         {"token": "N", "logprob": None},
     ]
+    # Case kept, whitespace stripped: exactly how serving reads the scorer.
     assert labels.yes_probability(_scored(top)) == pytest.approx(0.7)
-    assert labels.yes_probability(_scored([{"token": "x", "logprob": 0.0}])) == 0.0
+    with pytest.raises(ValueError, match="no probability on Y or N"):
+        labels.yes_probability(_scored([{"token": "x", "logprob": 0.0}]))
     only_first = {"choices": [{"logprobs": {"content": [{"token": "N", "logprob": -0.1}]}}]}
-    assert labels.yes_probability(only_first) == 0.0
+    with pytest.raises(ValueError, match="no probability on Y or N"):
+        labels.yes_probability(only_first)
     with pytest.raises(ValueError, match="no logprobs"):
         labels.yes_probability({"choices": [{"message": {"content": "Y"}}]})

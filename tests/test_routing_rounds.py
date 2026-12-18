@@ -94,6 +94,7 @@ class FakeIO:
         self.chat_error = None
         self.usage = (100, 50)
         self.wait_effect = None
+        self.submit_effect = None
 
     def fetch_dataset(self, url):
         return list(self.lines)
@@ -124,9 +125,17 @@ class FakeIO:
         good = "claude-mid:" in user or number % 2 == 0
         return json.dumps({"verdict": "tie" if good else "A"})
 
-    def submit_scorer(self, round_id, org_id, project_id, records):
-        self.submitted.append((round_id, org_id, project_id, records))
+    def new_scorer_run_id(self):
         return "scorer-run"
+
+    def submit_scorer(self, round_id, org_id, project_id, records, run_id):
+        # Idempotent like the real I/O: a run already submitted is not submitted again.
+        if any(submitted[-1] == run_id for submitted in self.submitted):
+            return
+        if self.submit_effect is not None:
+            effect, self.submit_effect = self.submit_effect, None
+            raise effect
+        self.submitted.append((round_id, org_id, project_id, records, run_id))
 
     def wait_scorer(self, run_id, org_id, project_id, stopped):
         self.waits.append(run_id)
@@ -273,7 +282,8 @@ def test_round_replays_judges_trains_scores_and_reports_metrics():
     assert {model for model, _ in io.chats} == {"Qwen/Qwen3.5-9B", "claude-mid"}
     assert len(io.judged) == 150 * 2
     assert len(io.scored) == 50 * 2
-    [(round_id, org_id, project_id, records)] = io.submitted
+    [(round_id, org_id, project_id, records, run_id)] = io.submitted
+    assert run_id == "scorer-run"
     assert (round_id, org_id) == ("round-1", "org-1")
     assert project_id == routing_rounds.validate(_body())["project_id"]
     assert len(records) == 100 * 2
@@ -332,6 +342,35 @@ def test_round_resumes_after_a_restart_without_redoing_recorded_work():
     assert len(io.submitted) == 1
     assert io.waits == ["scorer-run", "scorer-run"]
     assert [body["status"] for body in posts.final()] == ["succeeded"]
+
+
+def test_a_crash_mid_submission_resumes_with_the_recorded_scorer_run():
+    io, posts = FakeIO(), Posts()
+    io.submit_effect = RoundStopped("plane stepping down while submitting")
+    routing_rounds.submit(_body(), INTERNAL)
+    first = _runner(io, posts)
+    _drain(first)
+    # The run id is recorded before submission is attempted.
+    assert routing_rounds.get_row("round-1")["scorer_run_id"] == "scorer-run"
+    assert io.submitted == []
+    first.release()
+
+    later = time.time() + routing_rounds.STALE_SECONDS + 1
+    _drain(_runner(io, posts, clock=lambda: later))
+    assert [entry[-1] for entry in io.submitted] == ["scorer-run"]
+    assert io.waits == ["scorer-run"]
+    assert [body["status"] for body in posts.final()] == ["succeeded"]
+
+
+def test_a_runner_never_reclaims_a_round_it_is_still_executing():
+    routing_rounds.submit(_body(), INTERNAL)
+    now = time.time()
+    runner = _runner(FakeIO(), clock=lambda: now)
+    row = runner._claim(now)
+    assert row is not None
+    runner.active[row["round_id"]] = (threading.Event(), threading.Thread(target=lambda: None))
+    # Its heartbeat lapsed (a slow tick), but the round is still running here.
+    assert runner._claim(now + routing_rounds.STALE_SECONDS + 1) is None
 
 
 def test_a_stale_owner_loses_the_round_to_another_runner():

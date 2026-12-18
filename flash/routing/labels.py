@@ -56,20 +56,23 @@ def parse_verdict(content: str) -> bool:
 def yes_probability(response: Any) -> float:
     """P(Y) / (P(Y) + P(N)) from the top logprobs of a one-token scorer response.
 
-    A response with neither Y nor N among its top tokens scores 0: route to current.
+    Read exactly as serving reads it (flash.serving.src.routing.decision): tokens compared after
+    stripping whitespace, case kept. A response with neither Y nor N among its top tokens raises,
+    as serving then routes to current; the candidate is not routed to on that request.
     """
     try:
-        first = response["choices"][0]["logprobs"]["content"][0]
-        top = first.get("top_logprobs") or [first]
+        top = response["choices"][0]["logprobs"]["content"][0].get("top_logprobs") or []
     except (KeyError, IndexError, TypeError, AttributeError):
         raise ValueError("scorer response carries no logprobs") from None
     yes = no = 0.0
     for entry in top:
         if not isinstance(entry, dict) or not isinstance(entry.get("logprob"), (int, float)):
             continue
-        token = str(entry.get("token") or "").strip().upper()
+        token = str(entry.get("token") or "").strip()
         if token == "Y":
             yes += math.exp(entry["logprob"])
         elif token == "N":
             no += math.exp(entry["logprob"])
-    return yes / (yes + no) if yes + no > 0 else 0.0
+    if yes + no <= 0:
+        raise ValueError("scorer put no probability on Y or N")
+    return yes / (yes + no)

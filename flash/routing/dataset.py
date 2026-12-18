@@ -158,7 +158,8 @@ def _timestamp(value: Any, fallback: float) -> float:
 
 
 def _is_current(row: dict[str, Any], current_model: str) -> bool:
-    routed = row.get("routed_model")
+    # The backend's dataset names the answering model ``model``; a raw row names it routed_model.
+    routed = row.get("routed_model", row.get("model"))
     return not routed or routed == current_model
 
 

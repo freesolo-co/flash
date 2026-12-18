@@ -267,6 +267,9 @@ class RoutingRoundRunner:
         self.active: dict[str, tuple[threading.Event, threading.Thread]] = {}
         self._thread: threading.Thread | None = None
         self._last_cleanup = 0.0
+        # Final statuses are sent from the loop and from a round's own thread as it finishes;
+        # one sender at a time keeps a status from being posted twice.
+        self._deliver_lock = threading.Lock()
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._loop, name="routing-rounds", daemon=True)
@@ -329,13 +332,17 @@ class RoutingRoundRunner:
             self._cleanup(now)
 
     def _claim(self, now: float) -> dict | None:
+        # A round this runner is still executing is never claimed again, even if its heartbeat
+        # lapsed (a slow tick): a second thread would replay, judge and train it twice.
+        running = tuple(self.active)
+        exclude = f" AND round_id NOT IN ({','.join('?' * len(running))})" if running else ""
         conn = _conn()
         with conn:
             row = conn.execute(
                 "SELECT round_id FROM routing_rounds WHERE state IN (?,?) AND "
-                "(owner IS NULL OR heartbeat_at IS NULL OR heartbeat_at < ?) "
-                "ORDER BY created_at LIMIT 1",
-                (*ACTIVE_STATES, now - STALE_SECONDS),
+                "(owner IS NULL OR heartbeat_at IS NULL OR heartbeat_at < ?)"
+                f"{exclude} ORDER BY created_at LIMIT 1",
+                (*ACTIVE_STATES, now - STALE_SECONDS, *running),
             ).fetchone()
             if row is None:
                 return None
@@ -408,6 +415,10 @@ class RoutingRoundRunner:
 
     def deliver_pending(self, now: float, *, round_id: str | None = None) -> None:
         """Send due final statuses; a refused or day-old one is dropped with a log line."""
+        with self._deliver_lock:
+            self._deliver_pending(now, round_id)
+
+    def _deliver_pending(self, now: float, round_id: str | None) -> None:
         query = "SELECT * FROM routing_rounds WHERE callback_pending=1 AND callback_next_at<=?"
         args: list[Any] = [now]
         if round_id is not None:
