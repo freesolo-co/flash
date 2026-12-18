@@ -367,3 +367,55 @@ def test_drain_cancels_pending_capacity_refreshes_and_they_never_write(tmp_path,
         assert writes == []
 
     run(go())
+
+
+def test_fleet_mutations_are_fenced_once_control_moves_on(tmp_path, monkeypatch):
+    async def go():
+        host, _ = make_host(tmp_path, monkeypatch)
+        calls = []
+
+        async def release(owner):
+            calls.append(owner)
+
+        host.fleet.release = release
+        host.leading = True
+        await host.fleet_call("release", "a")
+        await host._lock.acquire()  # a fleet operation holds the lock
+        queued = asyncio.create_task(host.fleet_call("release", "b"))
+        await asyncio.sleep(0.01)
+        host.begin_drain()
+        host._lock.release()
+        with pytest.raises(host_module.FleetControlLost):
+            await queued
+        with pytest.raises(host_module.FleetControlLost):
+            await host.fleet_call("launch", "c")
+        assert calls == ["a"]
+
+    run(go())
+
+
+def test_a_release_pending_at_handover_leaves_lease_and_pin_alone():
+    writes = []
+    host = SimpleNamespace(revision=REV, releasing=set(), leading=True)
+
+    async def fleet_call(*args):
+        writes.append(args)
+
+    async def delete(owner):
+        writes.append(("tls", owner))
+
+    host.fleet_call = fleet_call
+    host.tls_store = SimpleNamespace(delete=delete)
+    pool = bare_pool(host)
+    pool.affinity = SimpleNamespace(picks={}, spills={})
+    replica = Replica("w", MODEL, REV, None)
+
+    class SlowClose:
+        async def aclose(self):
+            host.leading = False  # SIGTERM lands while the transport closes
+
+    replica.transport = SlowClose()
+    pool.replicas["w"] = replica
+    run(pool._release(replica))
+    assert writes == []
+    assert "w" not in pool.replicas

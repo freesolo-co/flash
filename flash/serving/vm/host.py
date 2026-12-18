@@ -47,6 +47,10 @@ ACTIVATE_RETRY_SECONDS = 30
 HANDOVER_WAIT_SECONDS = 30
 
 
+class FleetControlLost(RuntimeError):
+    """A fleet mutation from a process that no longer holds the control lease."""
+
+
 class VmEnginePool:
     def __init__(
         self,
@@ -148,7 +152,14 @@ class VmEnginePool:
     def _chooser(self):
         return hasattr(self.fleet, "fleets")
 
+    def _fence(self, name):
+        """Fleet mutations only from the controlling process: once control moved on (drain), a
+        launch or release queued here would act on workers the new controller owns."""
+        if not self.leading:
+            raise FleetControlLost(f"fleet {name} refused: this host no longer controls the fleet")
+
     async def fleet_call(self, name, *args, rebalance=False):
+        self._fence(name)
         if self._chooser:
             # Per-provider locks inside the chooser: a slow Spot create never blocks the rest.
             kwargs = {"rebalance": rebalance} if name == "launch" else {}
@@ -158,6 +169,7 @@ class VmEnginePool:
 
             raise NoCapacityError("Nebius Spot serving is off")
         async with self._lock:
+            self._fence(name)  # control may have moved on while this waited for the lock
             return await getattr(self.fleet, name)(*args)
 
     def spot_serves(self, model):

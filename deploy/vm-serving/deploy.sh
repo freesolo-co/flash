@@ -55,6 +55,15 @@ record_identity() {
 
 # A commit from before the green slot existed: recreate blue in place, as deploys used to.
 if ! "${compose[@]}" config --services | grep -qx "serving-$env-green"; then
+    # That image ignores the fleet control lease: no newer green slot may keep running beside it.
+    # Stopping waits for green's drain (its in-flight requests), then blue takes over.
+    green="$(docker ps --quiet --filter "label=com.docker.compose.project=flash-serving" \
+        --filter "label=com.docker.compose.service=serving-$env-green")"
+    if [[ -n "$green" ]]; then
+        echo "stopping green ${green:0:12} before a pre-green release starts on blue"
+        docker update --restart=no "$green" >/dev/null || true
+        docker stop --timeout "$KILL_AFTER" "$green" >/dev/null || true
+    fi
     record_identity
     "${compose[@]}" up -d --no-build "serving-$env"
     for _ in $(seq 1 90); do

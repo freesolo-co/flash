@@ -677,6 +677,7 @@ def test_host_wires_the_chooser_only_when_spot_is_on(tmp_path):
     assert on.status()["nebius_spot"]["mode"] == "serve"
     with pytest.raises(ValueError, match="LAMBDA_CONTROL"):
         make(settings(US), lambda_control=False)
+    off.leading = True  # the controlling process
     with pytest.raises(NoCapacityError, match="off"):
         run(off.fleet_call("launch", OWNER, BASE, bootstrap, REV, rebalance=True))
 

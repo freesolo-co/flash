@@ -504,11 +504,15 @@ class LambdaPool:
             await replica.aclose()
             # Always: a launch cancelled mid-call may still have created the VM. Release is by
             # owner and a no-op without a lease; the durable lease and the reaper cover a failure.
-            with contextlib.suppress(Exception):
-                async with asyncio.timeout(60):
-                    await self.host.fleet_call("release", replica.owner)
-            with contextlib.suppress(Exception):
-                await self.host.tls_store.delete(replica.owner)
+            # Only the controlling process releases: after a handover the lease and pin belong to
+            # the new controller, which may already route to this worker (fleet_call is fenced).
+            if self._leads():
+                with contextlib.suppress(Exception):
+                    async with asyncio.timeout(60):
+                        await self.host.fleet_call("release", replica.owner)
+            if self._leads():
+                with contextlib.suppress(Exception):
+                    await self.host.tls_store.delete(replica.owner)
         finally:
             releasing.discard(replica.owner)
         await self._notify()
