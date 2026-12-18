@@ -65,13 +65,10 @@ class Replica:
         return self.ready and not self.retiring
 
     def busy(self):
-        """Requests on the worker: this process's, or, for a worker adopted from a host that may
-        still be draining, any router's as of its last /health."""
-        if self.in_flight:
-            return True
-        reported = self.health.get("in_flight")
-        shared = time.monotonic() < self.shared_until
-        return shared and isinstance(reported, int) and reported > 0
+        """Requests on the worker from this process, or possibly from another router: a worker
+        adopted from a host that may still be draining stays through that drain window, since
+        the draining host can still dispatch retries and resumes to it after any /health sample."""
+        return bool(self.in_flight) or time.monotonic() < self.shared_until
 
     async def aclose(self):
         if self.transport is not None:

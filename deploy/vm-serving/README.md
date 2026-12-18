@@ -45,7 +45,7 @@ the identity in the env file. Then, blue/green:
    cleared). It closes its port, so Caddy ([serving.caddy](serving.caddy), installed under
    `/etc/caddy/sites/`, `lb_policy first`) sends new requests to the new slot; it hands fleet
    control over at once, and finishes its in-flight requests for up to 900 s. The new process
-   adopts its workers and does not retire a worker that still reports requests in flight.
+   adopts its workers and keeps them through the 900 s drain window (no retirement).
 3. A deploy that finds the idle slot still draining waits for it (killing it at the end of its
    budget) before starting. A new release that never reports healthy is retired and the old slot
    keeps serving.

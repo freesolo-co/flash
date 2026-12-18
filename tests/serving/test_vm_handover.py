@@ -262,13 +262,11 @@ def test_an_adopted_worker_busy_for_the_draining_host_is_not_retired(monkeypatch
 
     run(pool.tick())
     assert retired == []
-    old.health = {"ok": True, "in_flight": 0}
+    old.health = {"ok": True, "in_flight": 0}  # a sampled zero: the old host may still dispatch
     run(pool.tick())
-    assert retired == ["old"]
+    assert retired == []
 
-    retired.clear()
-    old.health = {"ok": True, "in_flight": 2}
-    now[0] += control_lease.DRAIN_SECONDS + 1  # past the drain: a stuck count holds nothing
+    now[0] += control_lease.DRAIN_SECONDS + 1  # the draining host is gone
     run(pool.tick())
     assert retired == ["old"]
 
