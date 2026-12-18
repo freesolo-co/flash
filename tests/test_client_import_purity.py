@@ -132,7 +132,9 @@ def test_client_modules_import_without_any_third_party_package():
 
 def test_serving_contract_imports_only_shared_identity_modules():
     contract = REPO_ROOT / "flash" / "serve" / "contract"
-    allowed_flash_prefixes = ("flash.schema", "flash.serve.contract")
+    # flash.core.checkpoint_ref is the dependency-free home of the checkpoint identity flash.schema
+    # re-exports; importing it keeps the serving Modal image clear of the training config graph.
+    allowed_flash_prefixes = ("flash.schema", "flash.core.checkpoint_ref", "flash.serve.contract")
     violations: list[str] = []
 
     for path in sorted(contract.glob("*.py")):
