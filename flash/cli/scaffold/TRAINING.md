@@ -824,6 +824,14 @@ spending another GPU run:
 - **Judge the trend, not a single number.** The proof of training is the curve:
   loss falling (SFT) or `reward` rising over steps (GRPO). Record the base/early
   value and the final value. A flat or noisy trend with no improvement is not success.
+- **Watch for steps with no learning signal (GRPO).** Each step line in `flash runs log`
+  (and each `metrics_last` row in `flash runs status`) carries `frac_zero_std`
+  (`frac_reward_zero_std`): the fraction of prompt groups whose completions all earned the
+  same reward, so they give no gradient. `zero_std_dropped` (`zero_std_rows_dropped`) is
+  how many of those groups' rows were left out of the update, and `update_skipped=1` means
+  every group was like that and the step made no optimizer update. A run that keeps
+  skipping updates is not learning: make the task harder or easier, or make the reward
+  more graded.
 - **Read the model's outputs, not just the metrics.** A rising reward (or falling loss)
   can come from reward-hacking or a degenerate output the metric still credits — metrics
   alone never establish that the model got better. For GRPO, `flash runs log` surfaces a

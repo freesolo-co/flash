@@ -273,3 +273,28 @@ def test_stream_applies_the_configured_response_limit(tmp_path):
             + "\n"
         )
     assert lines == ["step:1 - response_length/clip_ratio:0.0"]
+
+
+def test_inert_group_metrics_reach_the_metric_history_as_integers():
+    from flash.engine.worker.train.rl.child.metrics import _metric_line
+
+    record = {
+        "step": 4,
+        "data": {
+            "critic/rewards/mean": 0.5,
+            "flash/zero_adv_frac": 0.25,
+            "flash/zero_adv_rows_dropped": 12.0,
+            "flash/update_skipped": 0.0,
+        },
+    }
+    row = parse_verl_step_metrics("(TaskRunner pid=7) " + _metric_line(record))
+    assert row == {
+        "step": 4,
+        "reward": 0.5,
+        "frac_reward_zero_std": 0.25,
+        "zero_std_rows_dropped": 12,
+        "update_skipped": 0,
+    }
+    assert isinstance(row["zero_std_rows_dropped"], int)
+    skipped = {"step": 5, "data": {"flash/zero_adv_frac": 1.0, "flash/update_skipped": 1.0}}
+    assert parse_verl_step_metrics(_metric_line(skipped))["update_skipped"] == 1
