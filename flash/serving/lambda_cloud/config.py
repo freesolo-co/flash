@@ -107,8 +107,13 @@ def offers(catalog, model, *, excluded=()):
     return candidates
 
 
-def select_region(catalog, model, *, excluded=()):
+def select_region(catalog, model, *, excluded=(), below=None):
+    """The cheapest approved offer with capacity; ``below`` (USD per hour) bounds its price."""
     candidates = offers(catalog, model, excluded=excluded)
+    if below is not None:
+        candidates = [c for c in candidates if c[0] < below * 100]
+        if not candidates:
+            raise NoCapacityError(f"no Lambda offer below ${below}/h")
     if not candidates:
         allowed = placements(model)
         raise NoCapacityError(

@@ -189,11 +189,10 @@ class FleetChooser:
                 failure = NoCapacityError(f"Lambda ${quote}/h is not below ${below}/h")
                 refused.add(name)
                 continue
-            bound = {"below": below} if name == "nebius" else {}
             async with self.locks[name]:
                 try:
                     result = await self.fleets[name].launch(
-                        owner, model, user_data, revision, checked=True, **bound
+                        owner, model, user_data, revision, checked=True, below=below
                     )
                 except NoCapacityError as exc:
                     failure = exc

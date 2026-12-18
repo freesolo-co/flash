@@ -59,8 +59,9 @@ class Fleet:
         cents = [catalog[t]["instance_type"]["price_cents_per_hour"] for t in types if t in catalog]
         return Decimal(min(cents)) / 100 if cents else None
 
-    async def launch(self, owner, model, user_data, revision, *, checked=False):
+    async def launch(self, owner, model, user_data, revision, *, checked=False, below=None):
         """``checked``: the caller (``FleetChooser``) already ran the shared capacity check.
+        ``below``: buy only an offer under this USD per hour (a cheaper alternative exists).
         ``user_data`` is the cloud-init, or ``site -> str`` rendering it (``site`` None here)."""
         if callable(user_data):
             user_data = user_data(None)
@@ -88,6 +89,7 @@ class Fleet:
             await self.api.call("GET", "instance-types"),
             model,
             excluded=self._capacity_rejections,
+            below=below,
         )
         record = {
             "instance_type": instance_type,

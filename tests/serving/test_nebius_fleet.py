@@ -468,9 +468,11 @@ class FakeLambdaFleet:
     async def allocations(self, model, revision):
         return 0, 0
 
-    async def launch(self, owner, model, user_data, revision, *, checked=False):
+    async def launch(self, owner, model, user_data, revision, *, checked=False, below=None):
         if not self.capacity:
             raise NoCapacityError("no Lambda")
+        if below is not None and self.price is not None and Decimal(self.price) >= below:
+            raise NoCapacityError("no Lambda offer below the bound")
         self.launched.append((owner, user_data))
         await self.ledger.put(owner, {"model": model, "revision": revision, "heartbeat": 0})
         return {"id": "l-1", "status": "booting"}
@@ -588,9 +590,24 @@ def test_running_cheap_spot_workers_are_not_drained_to_modal(tmp_path):
     rows = _busy(US.project_id, 4, {"flash-owner": "flash-serving"})
     cli = FakeCli({("us-central1", H100): "1.9"}, {US.project_id: rows})
     fleets = chooser(tmp_path, cli, lambda_price="3.79")
-    run(fleets.nebius.ledger.put("a" * 32, {"model": BASE, "revision": REV, "live_usd": "1.9"}))
+    run(
+        fleets.nebius.ledger.put(
+            "a" * 32,
+            {"model": BASE, "revision": REV, "live_usd": "1.9", "site": US.key, "spot_gpu": "H100"},
+        )
+    )
     assert run(fleets.modal_is_cheapest(BASE)) is True  # no new VM beats Modal's $1.99
     assert run(fleets.modal_is_cheapest(BASE, running=True)) is False  # the running one does
+
+
+def test_a_running_spot_worker_is_priced_at_its_live_rate_not_its_launch_rate(tmp_path):
+    cli = FakeCli({("us-central1", H100): "2.1"})
+    fleet = make_fleet(tmp_path, cli, settings(US, max_usd="3.00"))
+    record = {"model": BASE, "revision": REV, "live_usd": "1.9", "site": US.key, "spot_gpu": "H100"}
+    run(fleet.ledger.put("a" * 32, record))
+    assert run(fleet.running_price(BASE)) == Decimal("2.1")
+    run(fleet.ledger.put("a" * 32, {**record, "released": True}))
+    assert run(fleet.running_price(BASE)) is None
 
 
 def test_a_refused_lambda_no_longer_bounds_spot(tmp_path):

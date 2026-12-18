@@ -34,6 +34,17 @@ def test_select_cheapest_available_approved_gpu_without_guessing_instance_ids():
     assert select_region({"h": offer("H200 (141 GB SXM5)")}, MOE) == ("h", "us-west-1")
 
 
+def test_a_price_bound_never_buys_a_dearer_lambda_offer():
+    from decimal import Decimal
+
+    from flash.serving.lambda_cloud.config import NoCapacityError
+
+    catalog = {"cheap": offer("H100 (80 GB PCIe)", 150), "dear": offer("H100 (80 GB SXM5)", 379)}
+    assert select_region(catalog, SMALL, below=Decimal("1.99")) == ("cheap", "us-west-1")
+    with pytest.raises(NoCapacityError, match="below"):
+        select_region(catalog, SMALL, excluded={("cheap", "us-west-1")}, below=Decimal("1.99"))
+
+
 @pytest.mark.parametrize(
     "candidate",
     [

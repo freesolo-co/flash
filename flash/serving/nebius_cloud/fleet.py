@@ -368,13 +368,26 @@ class NebiusFleet:
 
     # ---- lifecycle --------------------------------------------------------------------------------
     async def running_price(self, model):
-        """Cheapest live Spot USD per GPU-hour among ``model``'s unreleased workers, or None."""
-        prices = [
-            Decimal(record["live_usd"])
+        """Cheapest current Spot USD per GPU-hour among ``model``'s unreleased workers (the live
+        price of each one's region and class, which is what it bills), or None."""
+        workers = [
+            record
             async for _owner, record in self.ledger.items()
-            if record["model"] == model and not record.get("released") and record.get("live_usd")
+            if record["model"] == model and not record.get("released")
         ]
-        return min(prices) if prices else None
+        if not workers:
+            return None
+        prices = await self._live_prices()
+        current = []
+        for record in workers:
+            site, gpu = self.sites.get(record.get("site")), record.get("spot_gpu")
+            live = (
+                prices.get((site.region, SPOT_GPUS[gpu].platform_in(site.region)))
+                if site is not None and gpu in SPOT_GPUS
+                else None
+            )
+            current.append(live if live is not None else Decimal(record["live_usd"]))
+        return min(current)
 
     async def allocations(self, model, revision):
         """(allocated, occupied by ``revision``) for the shared capacity check."""
