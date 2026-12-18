@@ -5,8 +5,11 @@
 #
 # Each environment has two deploy slots (deploy.sh): blue (8100 / 8101) and green (8110 / 8111).
 # lb_policy first sends requests to blue while it is up, otherwise to green. A draining slot closes
-# its port: the refused dial marks it down for fail_duration and the request goes to the other
-# slot (lb_try_duration). With both slots down, requests wait up to lb_try_duration for one.
+# its port: refused dials mark it down for fail_duration and the request goes to the other slot
+# (lb_try_duration). With both slots down, requests wait up to lb_try_duration for one. Every proxy
+# error counts as a failure, including a client's request body timing out (read_body), which
+# happens many times a minute under production load: max_fails keeps those from benching a
+# healthy slot, while a closed port fails every dial and trips it at once.
 # No active health check: /healthz turns 503 when accounting is unhealthy, and with one slot up
 # that would stop all serving instead of just this deploy slot.
 serve.freesolo.co {
@@ -15,7 +18,8 @@ serve.freesolo.co {
 		lb_policy first
 		lb_try_duration 180s
 		lb_try_interval 250ms
-		fail_duration 10s
+		fail_duration 2s
+		max_fails 5
 		flush_interval -1
 	}
 }
@@ -26,7 +30,8 @@ serve-dev.freesolo.co {
 		lb_policy first
 		lb_try_duration 180s
 		lb_try_interval 250ms
-		fail_duration 10s
+		fail_duration 2s
+		max_fails 5
 		flush_interval -1
 	}
 }
