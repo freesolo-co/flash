@@ -16,6 +16,11 @@ from flash.core.catalog import (
     resolve_model,
     serving_lora_rank_cap,
 )
+from flash.core.checkpoint_ref import (  # noqa: F401  (re-exported)
+    RUN_ID_PATTERN,
+    format_checkpoint_ref,
+    parse_checkpoint_ref,
+)
 from flash.core.grpo import resolve_grpo_rollout_shape
 from flash.core.spec import (
     FIXED_SEED,
@@ -57,42 +62,13 @@ from flash.schema.fields import (
 MIN_LORA_RANK = 1
 
 _OWNER_REPO_RE = r"[A-Za-z0-9][A-Za-z0-9._-]*"
-_RUN_ID_RE = r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
-_CHECKPOINT_REF_RE = re.compile(
-    rf"^(?P<run_id>{_RUN_ID_RE})/(?:(?P<final>final)|step-(?P<step>0|[1-9][0-9]{{0,17}}))$"
-)
+_RUN_ID_RE = RUN_ID_PATTERN
 # INTERNAL artifact-store locator (`<owner>/<repo>:<phase>/<run_id>[/checkpoints/step-N]`); built by
 # the control plane from run metadata and consumed by the worker — not accepted from users anywhere.
 _ADAPTER_STORAGE_REF_RE = re.compile(
     rf"^(?P<repo>{_OWNER_REPO_RE}/{_OWNER_REPO_RE}):(?P<phase>sft|rl|custom)/"
     rf"(?P<run_id>{_RUN_ID_RE})(?P<checkpoint>/checkpoints/step-\d+)?$"
 )
-
-
-def parse_checkpoint_ref(text: str) -> tuple[str, int | None] | None:
-    """parse `<run_id>/final` or `<run_id>/step-N` into its canonical components."""
-    if not isinstance(text, str):
-        return None
-    match = _CHECKPOINT_REF_RE.fullmatch(text)
-    if match is None:
-        return None
-    step = match.group("step")
-    return match.group("run_id"), int(step) if step is not None else None
-
-
-def format_checkpoint_ref(run_id: str, step: int | None = None) -> str:
-    """format and validate one canonical permanent checkpoint identity."""
-    if not isinstance(run_id, str) or re.fullmatch(_RUN_ID_RE, run_id) is None:
-        raise ValueError("invalid run_id for checkpoint identity")
-    if step is None:
-        checkpoint_id = f"{run_id}/final"
-    else:
-        if isinstance(step, bool) or not isinstance(step, int) or step < 0:
-            raise ValueError("checkpoint step must be a non-negative integer")
-        checkpoint_id = f"{run_id}/step-{step}"
-    if parse_checkpoint_ref(checkpoint_id) is None:
-        raise ValueError("invalid checkpoint identity components")
-    return checkpoint_id
 
 
 def checkpoint_storage_ref(hf_repo: str, phase: str, run_id: str, step: int | None = None) -> str:

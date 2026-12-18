@@ -9,7 +9,7 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
-from flash.schema import parse_checkpoint_ref
+from flash.core.checkpoint_ref import parse_checkpoint_ref
 from flash.serve.request.runtime_support import (
     argument_names,
     is_adapter_tensor_file,

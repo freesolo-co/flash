@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import time
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -453,16 +454,25 @@ class FakeLambdaFleet:
     environment = "main"
     api = object()
 
-    def __init__(self, tmp_path, *, capacity=True):
+    def __init__(self, tmp_path, *, capacity=True, price=None):
         self.ledger = SqliteLedger(open_database(str(tmp_path / "s.db")), "leases")
         self.capacity, self.launched, self.shared_capacity = capacity, [], None
+        self.price = price
+
+    async def quote(self, model):
+        return None if self.price is None else Decimal(self.price)
+
+    async def running_price(self, model):
+        return None
 
     async def allocations(self, model, revision):
         return 0, 0
 
-    async def launch(self, owner, model, user_data, revision, *, checked=False):
+    async def launch(self, owner, model, user_data, revision, *, checked=False, below=None):
         if not self.capacity:
             raise NoCapacityError("no Lambda")
+        if below is not None and self.price is not None and Decimal(self.price) >= below:
+            raise NoCapacityError("no Lambda offer below the bound")
         self.launched.append((owner, user_data))
         await self.ledger.put(owner, {"model": model, "revision": revision, "heartbeat": 0})
         return {"id": "l-1", "status": "booting"}
@@ -481,10 +491,12 @@ def bootstrap(site_):
     return f"nebius:{site_.key}" if site_ else "lambda"
 
 
-def chooser(tmp_path, cli, spot=None, *, lambda_capacity=True):
+def chooser(tmp_path, cli, spot=None, *, lambda_capacity=True, lambda_price=None):
     spot = spot or settings(US)
     return FleetChooser(
-        FakeLambdaFleet(tmp_path, capacity=lambda_capacity), make_fleet(tmp_path, cli, spot), spot
+        FakeLambdaFleet(tmp_path, capacity=lambda_capacity, price=lambda_price),
+        make_fleet(tmp_path, cli, spot),
+        spot,
     )
 
 
@@ -503,6 +515,130 @@ def test_spot_first_then_lambda_and_lease_routing(tmp_path):
     assert run(fleets.ledger.get("2" * 32))["provider"] == "lambda"
     assert run(fleets.allocated_count(BASE)) == 2  # one Spot + the fake Lambda's one
     assert run(fleets.reap())["expired_owners"] == 1
+
+
+def test_the_cheapest_provider_launches_first(tmp_path):
+    cli = FakeCli({("us-central1", H100): "1.9"})
+    fleets = chooser(tmp_path, cli, lambda_price="1.5")
+    assert run(fleets.cheapest_first(BASE)) == ["lambda", "nebius"]
+    assert run(fleets.launch(OWNER, BASE, bootstrap, REV))["provider"] == "lambda"
+    assert cli.created == []
+    fleets.fleets["lambda"].price = "3.79"
+    fleets._quotes.clear()
+    assert run(fleets.cheapest_first(BASE)) == ["nebius", "lambda"]
+    assert run(fleets.launch("2" * 32, BASE, bootstrap, REV))["provider"] == "nebius"
+
+
+def test_modal_is_cheapest_compares_its_gpu_list_price_with_every_vm_quote(tmp_path):
+    from flash.serving.nebius_cloud.chooser import modal_quote
+
+    assert modal_quote(BASE) == Decimal("1.9908")  # L40S
+    assert modal_quote(MOE) == Decimal("4.9896")  # H200
+    fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "1.9"}), lambda_price="3.79")
+    assert run(fleets.modal_is_cheapest(BASE)) is False  # Spot $1.90 < L40S
+    fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "2.0"}), lambda_price="3.79")
+    assert run(fleets.modal_is_cheapest(BASE)) is True  # L40S $1.99 < Spot $2.00
+    fleets = chooser(tmp_path, FakeCli({}))  # no VM quote at all
+    assert run(fleets.modal_is_cheapest(BASE)) is True
+
+
+def test_a_spot_quote_skips_a_full_site(tmp_path):
+    rows = _busy(US.project_id, 4, {"flash-owner": "flash-serving"})
+    cli = FakeCli({("us-central1", H100): "1.0", ("eu-north1", H100): "1.9"}, {US.project_id: rows})
+    fleet = make_fleet(tmp_path, cli, settings(US, EU))
+    assert run(fleet.quote(BASE)) == Decimal("1.9")  # the full $1.00 site is not on offer
+    fleets = chooser(tmp_path, cli, settings(US, EU), lambda_price="1.5")
+    assert run(fleets.cheapest_first(BASE)) == ["lambda", "nebius"]
+
+
+def test_a_failed_price_lookup_keeps_the_vm_decision(tmp_path):
+    fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "1.9"}), lambda_price="3.79")
+
+    async def broken():
+        raise RuntimeError("price list down")
+
+    fleets.nebius.cli.prices = broken
+    with pytest.raises(RuntimeError, match="incomplete"):
+        run(fleets.modal_is_cheapest(BASE))
+    assert run(fleets.cheapest_first(BASE)) == ["lambda", "nebius"]
+
+
+def test_a_failed_site_usage_lookup_keeps_the_vm_decision(tmp_path):
+    fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "1.0"}), lambda_price="3.79")
+
+    async def broken(*args, profile=""):
+        raise RuntimeError("instance list down")
+
+    fleets.nebius.cli.items = broken
+    with pytest.raises(RuntimeError, match="incomplete"):
+        run(fleets.modal_is_cheapest(BASE))
+
+
+def test_a_refused_cheap_site_falls_to_a_cheaper_lambda_not_a_dearer_spot(tmp_path):
+    cli = FakeCli({("us-central1", H100): "1.0", ("eu-north1", H100): "1.9"})
+    cli.refuse[US.project_id] = "ResourceExhausted"
+    fleets = chooser(tmp_path, cli, settings(US, EU), lambda_price="1.5")
+    assert run(fleets.launch(OWNER, BASE, bootstrap, REV))["provider"] == "lambda"
+    assert cli.created == []  # the $1.90 site was never tried
+    cli.refuse.clear()
+    fleets.nebius._refused.clear()
+    assert run(fleets.launch("2" * 32, BASE, bootstrap, REV))["provider"] == "nebius"
+
+
+def test_running_cheap_spot_workers_are_not_drained_to_modal(tmp_path):
+    # the only Spot site is full of this model's own $1.90 workers, so a launch quote has none
+    rows = _busy(US.project_id, 4, {"flash-owner": "flash-serving"})
+    cli = FakeCli({("us-central1", H100): "1.9"}, {US.project_id: rows})
+    fleets = chooser(tmp_path, cli, lambda_price="3.79")
+    run(
+        fleets.nebius.ledger.put(
+            "a" * 32,
+            {"model": BASE, "revision": REV, "live_usd": "1.9", "site": US.key, "spot_gpu": "H100"},
+        )
+    )
+    assert run(fleets.modal_is_cheapest(BASE)) is True  # no new VM beats Modal's $1.99
+    assert run(fleets.modal_is_cheapest(BASE, running=True)) is False  # the running one does
+
+
+def test_a_running_spot_worker_is_priced_at_its_live_rate_not_its_launch_rate(tmp_path):
+    cli = FakeCli({("us-central1", H100): "2.1"})
+    fleet = make_fleet(tmp_path, cli, settings(US, max_usd="3.00"))
+    record = {"model": BASE, "revision": REV, "live_usd": "1.9", "site": US.key, "spot_gpu": "H100"}
+    run(fleet.ledger.put("a" * 32, record))
+    assert run(fleet.running_price(BASE)) == Decimal("2.1")
+    run(fleet.ledger.put("a" * 32, {**record, "released": True}))
+    assert run(fleet.running_price(BASE)) is None
+
+
+def test_a_refused_lambda_no_longer_bounds_spot(tmp_path):
+    cli = FakeCli({("us-central1", H100): "1.9"})
+    fleets = chooser(tmp_path, cli, lambda_capacity=False, lambda_price="1.5")
+    assert run(fleets.launch(OWNER, BASE, bootstrap, REV))["provider"] == "nebius"
+
+
+def test_after_a_spot_refusal_lambda_dearer_than_modal_is_not_launched(tmp_path):
+    cli = FakeCli({("us-central1", H100): "1.9"})
+    cli.refuse[US.project_id] = "ResourceExhausted"
+    fleets = chooser(tmp_path, cli, lambda_price="3.79")
+    with pytest.raises(NoCapacityError, match="not below"):
+        run(fleets.launch(OWNER, BASE, bootstrap, REV))
+    assert fleets.fleets["lambda"].launched == []
+
+
+def test_quotes_are_reused_for_a_minute(tmp_path):
+    fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "1.9"}), lambda_price="3.79")
+    first = run(fleets.quotes(BASE))
+    fleets.fleets["lambda"].price = "1.0"
+    assert run(fleets.quotes(BASE)) == first
+    fleets._quotes[BASE] = (time.monotonic() - 61, first)  # expired
+    assert run(fleets.quotes(BASE))["lambda"] == Decimal("1.0")
+
+
+def test_a_rebalance_needs_spot_to_be_cheaper(tmp_path):
+    fleets = chooser(tmp_path, FakeCli({("us-central1", H100): "1.9"}), lambda_price="1.5")
+    with pytest.raises(NoCapacityError, match="not cheaper"):
+        run(fleets.launch(OWNER, BASE, bootstrap, REV, rebalance=True))
+    assert fleets.fleets["lambda"].launched == []
 
 
 def test_spot_is_skipped_unless_serving_the_model(tmp_path):
@@ -677,6 +813,7 @@ def test_host_wires_the_chooser_only_when_spot_is_on(tmp_path):
     assert on.status()["nebius_spot"]["mode"] == "serve"
     with pytest.raises(ValueError, match="LAMBDA_CONTROL"):
         make(settings(US), lambda_control=False)
+    off.leading = True  # the controlling process
     with pytest.raises(NoCapacityError, match="off"):
         run(off.fleet_call("launch", OWNER, BASE, bootstrap, REV, rebalance=True))
 
@@ -944,7 +1081,7 @@ def test_a_slow_spot_reap_never_holds_up_scaling(tmp_path, monkeypatch):
         monkeypatch.setattr(host_module, "RECONCILE_SECONDS", 0.01)
         reconciled, stuck = [], asyncio.Event()
 
-        async def nothing(*args):
+        async def nothing(*args, **kwargs):
             return None
 
         async def reconcile():
@@ -962,10 +1099,9 @@ def test_a_slow_spot_reap_never_holds_up_scaling(tmp_path, monkeypatch):
         await host.start()
         await asyncio.sleep(0.2)
         assert len(reconciled) > 3
+        host.begin_drain()
         host.shutting_down = True
-        for task in host._tasks:
-            task.cancel()
-        await asyncio.gather(*host._tasks, return_exceptions=True)
+        await asyncio.gather(*host._tasks, *host._control_tasks, return_exceptions=True)
 
     run(go())
 

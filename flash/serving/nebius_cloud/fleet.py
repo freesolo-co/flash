@@ -38,6 +38,7 @@ PRICE_TTL_SECONDS = 120
 BOOT_DISK_GIB = 279  # NRD disks come in 93-GiB units; the image plus caches fit comfortably
 # Create and delete wait for the operation; deleting a running VM first drains it (about 60 s).
 OPERATION_TIMEOUT_SECONDS = 300
+USAGE_QUOTE_SECONDS = 30  # a price quote may count a site's VMs this stale; a launch never does
 # Storm guard (docs/nebius-spot-serving.md §6).
 SITE_STORM = (2, 30 * 60, 2 * 3600)  # preemptions, within seconds, skip seconds
 MODEL_STORM = (3, 60 * 60, 2 * 3600)
@@ -189,6 +190,7 @@ class NebiusFleet:
         self.storm = StormGuard(clock=clock)
         self._refused = {}  # (site, gpu) -> skip until
         self._prices = (0.0, {})
+        self._usage_cache = {}  # site -> (clock, usage or None), read by quotes only
 
     # ---- identity -------------------------------------------------------------------------------
     def name(self, owner):
@@ -242,7 +244,8 @@ class NebiusFleet:
         )
         return preemptible, public, serving
 
-    async def _candidates(self, model):
+    async def _priced(self, model):
+        """``[(price, site order, site, gpu)]`` at or under the cap, cheapest first."""
         gpus = gpus_for(model)
         if not gpus:
             raise NoCapacityError(f"no Spot class is approved for {model}")
@@ -252,29 +255,55 @@ class NebiusFleet:
             prices = await self._live_prices()
         except Exception as exc:
             raise NoCapacityError(f"Nebius Spot prices unavailable: {exc!r}") from None
-        order = {key: index for index, key in enumerate(self.sites)}
         priced = []
-        for site in self.sites.values():
+        for index, site in enumerate(self.sites.values()):
             if self.storm.site_blocked(site.key):
                 continue
             for gpu in gpus:
-                platform = SPOT_GPUS[gpu].platform_in(site.region)
-                price = prices.get((site.region, platform))
-                if price is None or price > self.settings.max_usd:
-                    continue
-                if (site.key, gpu) in self._refused:
-                    continue
-                priced.append((price, order[site.key], site, gpu))
+                price = prices.get((site.region, SPOT_GPUS[gpu].platform_in(site.region)))
+                if (
+                    price is not None
+                    and price <= self.settings.max_usd
+                    and (site.key, gpu) not in self._refused
+                ):
+                    priced.append((price, index, site, gpu))
+        return sorted(priced, key=lambda c: (c[0], c[1]))
+
+    async def quote(self, model):
+        """Cheapest Spot USD per GPU-hour a launch for ``model`` could get now, or None (no
+        eligible site). Site usage up to ``USAGE_QUOTE_SECONDS`` old; a failed lookup raises."""
+        if not gpus_for(model):
+            return None
+        try:
+            candidates = await self._candidates(model, quoting=True)
+        except NoCapacityError as exc:
+            if "prices unavailable" in str(exc):
+                raise
+            return None
+        return candidates[0][0]
+
+    async def _usage(self, site, quoting):
+        cached = self._usage_cache.get(site.key)
+        if quoting and cached and self.clock() - cached[0] < USAGE_QUOTE_SECONDS:
+            return cached[1]
+        try:
+            usage = await self._site_usage(site)
+        except Exception as exc:
+            logger.warning("Nebius site %s usage unavailable: %r", site.key, exc)
+            usage = None
+        self._usage_cache[site.key] = (self.clock(), usage)
+        return usage
+
+    async def _candidates(self, model, *, quoting=False):
+        """Sites and classes a launch may use, cheapest first; ``quoting`` stops at the first."""
         usage = {}
         candidates = []
-        for price, index, site, gpu in sorted(priced, key=lambda c: (c[0], c[1])):
+        for price, index, site, gpu in await self._priced(model):
             if site.key not in usage:
-                try:
-                    usage[site.key] = await self._site_usage(site)
-                except Exception as exc:
-                    logger.warning("Nebius site %s usage unavailable: %r", site.key, exc)
-                    usage[site.key] = None
+                usage[site.key] = await self._usage(site, quoting)
             if usage[site.key] is None:
+                if quoting:  # unknown, not full: a quote must not skip a cheaper site
+                    raise RuntimeError(f"Nebius site {site.key} usage unavailable")
                 continue
             preemptible, public, serving = usage[site.key]
             if site.preemptible_vm_limit is not None and (
@@ -286,6 +315,8 @@ class NebiusFleet:
             if site.public_ip_limit is not None and public >= site.public_ip_limit:
                 continue
             candidates.append((price, index, site, gpu))
+            if quoting:
+                break
         if not candidates:
             raise NoCapacityError(
                 f"no Nebius Spot site for {model} within ${self.settings.max_usd}/h"
@@ -336,6 +367,28 @@ class NebiusFleet:
         }
 
     # ---- lifecycle --------------------------------------------------------------------------------
+    async def running_price(self, model):
+        """Cheapest current Spot USD per GPU-hour among ``model``'s unreleased workers (the live
+        price of each one's region and class, which is what it bills), or None."""
+        workers = [
+            record
+            async for _owner, record in self.ledger.items()
+            if record["model"] == model and not record.get("released")
+        ]
+        if not workers:
+            return None
+        prices = await self._live_prices()
+        current = []
+        for record in workers:
+            site, gpu = self.sites.get(record.get("site")), record.get("spot_gpu")
+            live = (
+                prices.get((site.region, SPOT_GPUS[gpu].platform_in(site.region)))
+                if site is not None and gpu in SPOT_GPUS
+                else None
+            )
+            current.append(live if live is not None else Decimal(record["live_usd"]))
+        return min(current)
+
     async def allocations(self, model, revision):
         """(allocated, occupied by ``revision``) for the shared capacity check."""
         allocated = occupied = 0
@@ -345,8 +398,10 @@ class NebiusFleet:
                 occupied += record["revision"] == revision
         return allocated, occupied
 
-    async def launch(self, owner, model, user_data, revision, *, checked=False):
-        """Create a Spot worker; ``user_data(site)`` renders its cloud-init for the chosen site."""
+    async def launch(self, owner, model, user_data, revision, *, checked=False, below=None):
+        """Create a Spot worker; ``user_data(site)`` renders its cloud-init for the chosen site.
+        ``below``: only sites priced under it (a cheaper alternative), so a refused cheap site
+        never turns into a dearer Spot worker."""
         if not re.fullmatch(r"[0-9a-f]{40}", revision):
             raise ValueError("Nebius launch requires a source revision")
         name = self.name(owner)
@@ -366,6 +421,8 @@ class NebiusFleet:
             if occupied >= capacity_for(model, "lambda")[1]:
                 raise NoCapacityError("model/release replica limit reached; pending cleanup")
         for price, _index, site, gpu in await self._candidates(model):
+            if below is not None and price >= below:
+                break  # cheapest first: every remaining site costs at least as much
             bid = bid_usd(price, self.settings.max_usd)
             try:
                 policy = await self.cli.pricing_policy(

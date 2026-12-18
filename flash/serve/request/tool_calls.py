@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from flash.core.catalog import TOOL_CALLING_MODELS
+from flash.core.tool_calling import TOOL_CALLING_MODELS
 from flash.serve.contract.protocol import MAX_CHAT_REQUEST_BYTES, TEXT_TYPES
 from flash.serve.request import text_scan
 from flash.serve.request.custom_tools import (

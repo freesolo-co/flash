@@ -174,6 +174,72 @@ def test_snapshot_boot_sleeps_and_restore_rebuilds_replica_state(booted, monkeyp
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("snapshot_task", "environ", "expected"),
+    [
+        # Modal rewrites MODAL_TASK_ID from the restore state: only a restore changes it.
+        (
+            "ta-builder",
+            {"MODAL_TASK_ID": "ta-restored", "MODAL_ENABLE_SNAP_RESTORE": "1"},
+            "restored",
+        ),
+        ("ta-builder", {"MODAL_TASK_ID": "ta-builder", "MODAL_ENABLE_SNAP_RESTORE": "1"}, "built"),
+        # The worker took no snapshot, so Modal ran both hooks back to back.
+        ("ta-builder", {"MODAL_TASK_ID": "ta-builder"}, "unsnapshotted"),
+        # Without a task identity a restore cannot be proven; never claim one.
+        (None, {"MODAL_TASK_ID": "ta-restored", "MODAL_ENABLE_SNAP_RESTORE": "1"}, "built"),
+        ("ta-builder", {"MODAL_ENABLE_SNAP_RESTORE": "1"}, "built"),
+    ],
+)
+def test_snapshot_boot_kind_tells_a_restore_from_a_build(snapshot_task, environ, expected) -> None:
+    assert snapshot.snapshot_boot_kind(snapshot_task, environ) == expected
+
+
+@pytest.mark.parametrize(
+    ("restore_task", "enabled", "kind", "line"),
+    [
+        ("ta-restored", "1", "restored", "restored from memory snapshot in "),
+        ("ta-builder", "1", "built", "built a memory snapshot in "),
+        ("ta-builder", None, "unsnapshotted", "booted without a memory snapshot in "),
+    ],
+)
+def test_snapshot_wake_logs_built_or_restored(
+    booted, monkeypatch, capsys, restore_task, enabled, kind, line
+) -> None:
+    make, _fakes, _ = booted
+    monkeypatch.setattr("flash.serving.src.engine.lora_engine.boot_elapsed_seconds", lambda: 97.0)
+
+    async def scenario() -> None:
+        engine = make()
+        monkeypatch.setenv("MODAL_TASK_ID", "ta-builder")
+        if enabled is None:
+            monkeypatch.delenv("MODAL_ENABLE_SNAP_RESTORE", raising=False)
+        else:
+            monkeypatch.setenv("MODAL_ENABLE_SNAP_RESTORE", enabled)
+        await engine._load(snapshot=True)
+        monkeypatch.setenv("MODAL_TASK_ID", restore_task)
+        await engine._restore_from_snapshot()
+        try:
+            assert engine._replica_boot_kind == kind
+            if kind == "restored":
+                assert engine._replica_boot_duration_seconds < 97.0
+            else:
+                # A build paid the full boot, so its telemetry reports that, not the wake.
+                assert engine._replica_boot_duration_seconds == 97.0
+        finally:
+            engine.engine = None
+            await engine._shutdown()
+
+    asyncio.run(scenario())
+    lines = [text for text in capsys.readouterr().out.splitlines() if "memory snapshot" in text]
+    assert len(lines) == 1
+    assert lines[0].startswith(f"serving: Qwen/Qwen3.5-9B-Base {line}")
+    assert ("restored" in lines[0]) is (kind == "restored")
+    assert "woke from" not in lines[0]
+    if kind != "restored":
+        assert "in 97.0s (woke in " in lines[0]
+
+
 def test_restore_fails_closed_when_the_woken_engine_cannot_generate(booted) -> None:
     make, fakes, _ = booted
 

@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from flash.schema import format_checkpoint_ref, parse_checkpoint_ref
+from flash.core.checkpoint_ref import format_checkpoint_ref, parse_checkpoint_ref
 
 CheckpointKey = tuple[str, str]
 

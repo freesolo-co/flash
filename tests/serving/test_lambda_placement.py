@@ -34,6 +34,17 @@ def test_select_cheapest_available_approved_gpu_without_guessing_instance_ids():
     assert select_region({"h": offer("H200 (141 GB SXM5)")}, MOE) == ("h", "us-west-1")
 
 
+def test_a_price_bound_never_buys_a_dearer_lambda_offer():
+    from decimal import Decimal
+
+    from flash.serving.lambda_cloud.config import NoCapacityError
+
+    catalog = {"cheap": offer("H100 (80 GB PCIe)", 150), "dear": offer("H100 (80 GB SXM5)", 379)}
+    assert select_region(catalog, SMALL, below=Decimal("1.99")) == ("cheap", "us-west-1")
+    with pytest.raises(NoCapacityError, match="below"):
+        select_region(catalog, SMALL, excluded={("cheap", "us-west-1")}, below=Decimal("1.99"))
+
+
 @pytest.mark.parametrize(
     "candidate",
     [
@@ -160,3 +171,60 @@ def test_rejected_offer_does_not_prevent_trying_other_available_shapes():
     }
     excluded = {("h100-pcie", "us-west-1")}
     assert select_region(catalog, model, excluded=excluded) == ("h100", "us-west-1")
+
+
+def test_a_lambda_quote_is_the_cheapest_approved_offer_with_capacity():
+    from decimal import Decimal
+
+    from flash.serving.lambda_cloud.fleet import Fleet
+
+    class Api:
+        async def call(self, method, path):
+            return {
+                "pcie": offer("H100 (80 GB PCIe)", 379, regions=()),  # no capacity
+                "sxm": offer("H100 (80 GB SXM5)", 489),
+                "a10": offer("A10 (24 GB PCIe)", 75),  # not rented on Lambda
+            }
+
+    fleet = Fleet.__new__(Fleet)
+    fleet.api, fleet.clock, fleet._capacity_rejections = Api(), lambda: 100.0, {}
+    import asyncio
+
+    assert asyncio.run(fleet.quote(SMALL)) == Decimal("4.89")
+    fleet._capacity_rejections = {("sxm", "us-west-1"): 200.0}  # just refused for capacity
+    assert asyncio.run(fleet.quote(SMALL)) is None
+    fleet._capacity_rejections = {("sxm", "us-west-1"): 50.0}  # expired
+    assert asyncio.run(fleet.quote(SMALL)) == Decimal("4.89")
+
+
+def test_a_lambda_running_price_is_its_cheapest_unreleased_workers_type():
+    import asyncio
+    from decimal import Decimal
+
+    from flash.serving.lambda_cloud.fleet import Fleet
+
+    class Api:
+        async def call(self, method, path):
+            return {"pcie": offer("H100 (80 GB PCIe)", 379, regions=()), "sxm": offer("H100", 489)}
+
+    class Ledger:
+        def __init__(self, records):
+            self.records = records
+
+        async def items(self):
+            for item in self.records.items():
+                yield item
+
+    fleet = Fleet.__new__(Fleet)
+    fleet.api = Api()
+    fleet.ledger = Ledger(
+        {
+            "a": {"model": SMALL, "instance_type": "sxm"},
+            "b": {"model": SMALL, "instance_type": "pcie"},  # priced though out of stock now
+            "c": {"model": SMALL, "instance_type": "pcie", "released": True},
+            "d": {"model": MOE, "instance_type": "pcie"},
+        }
+    )
+    assert asyncio.run(fleet.running_price(SMALL)) == Decimal("3.79")
+    fleet.ledger = Ledger({"c": {"model": SMALL, "instance_type": "pcie", "released": True}})
+    assert asyncio.run(fleet.running_price(SMALL)) is None

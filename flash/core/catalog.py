@@ -7,6 +7,7 @@ from math import ceil
 from typing import Any
 
 from flash.content.image_descriptors import MAX_IMAGES_PER_CONVERSATION
+from flash.core.tool_calling import TOOL_CALLING_MODELS  # noqa: F401  (re-exported)
 
 ALGORITHMS = ("sft", "grpo")
 # Every `algorithm =` a run config accepts: the built-in recipes plus a `[custom]` script. Built-in
@@ -29,21 +30,6 @@ _IMAGE_TRAINING_MODELS = frozenset(
 # architecture fact, deliberately separate from the image-training product gate above: the 0.8B and
 # 4B are text-only for training but still pay the vision engine's runtime memory.
 _VISION_TOWER_MODELS = frozenset(
-    {
-        "Qwen/Qwen3.5-0.8B",
-        "Qwen/Qwen3.5-0.8B-Base",
-        "Qwen/Qwen3.5-4B",
-        "Qwen/Qwen3.5-9B",
-        "Qwen/Qwen3.5-9B-Base",
-        "Qwen/Qwen3.8-27B",
-        "Qwen/Qwen3.6-35B-A3B",
-    }
-)
-
-
-# Native templates qualified against the shared Qwen3 coder grammar and replay contract.
-# New model families must pass the tool-template matrix before joining this set.
-TOOL_CALLING_MODELS = frozenset(
     {
         "Qwen/Qwen3.5-0.8B",
         "Qwen/Qwen3.5-0.8B-Base",

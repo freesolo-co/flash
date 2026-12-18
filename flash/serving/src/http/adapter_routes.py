@@ -13,7 +13,7 @@ from typing import Any, TypeGuard
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, status
 
-from flash.schema import parse_checkpoint_ref
+from flash.core.checkpoint_ref import parse_checkpoint_ref
 from flash.serving.src.engine.model_config import is_supported_base_model, supports_lora
 from flash.serving.src.http.context import ServingContext
 from flash.serving.src.io.requests import _assert_supported_base_model
