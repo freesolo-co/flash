@@ -170,10 +170,18 @@ class VmEnginePool:
         return self._chooser and self.nebius.serves(model)
 
     async def _refresh_capacity(self, model):
-        if not self.active:
+        if not (self.active and self.leading):
             raise RuntimeError("Cannot refresh a superseded capacity controller")
         async with self._lock:
+            # Control may have moved on while this waited behind a fleet operation.
+            if not (self.active and self.leading):
+                raise RuntimeError("Cannot refresh a superseded capacity controller")
             await self.capacity.reconcile_model(model)
+
+    def _cancel_refreshes(self):
+        refresh = getattr(self.capacity, "refresh", None)
+        for task in list(getattr(refresh, "tasks", {}).values()):
+            task.cancel()
 
     async def _choose(self, model):
         pool = self.pools.get(model)
@@ -240,6 +248,7 @@ class VmEnginePool:
 
     async def _stop_control(self):
         tasks, self._control_tasks = self._control_tasks, []
+        self._cancel_refreshes()
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -257,6 +266,7 @@ class VmEnginePool:
         self._settled.set()
         for task in [*self._tasks, *self._control_tasks]:
             task.cancel()
+        self._cancel_refreshes()  # routing-triggered rechecks write shared capacity too
         self.lease.release()
         logger.info("Serving host draining: fleet control handed over")
 

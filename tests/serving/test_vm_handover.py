@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import yaml
 
 from flash.serving.vm import control_lease
@@ -328,3 +329,41 @@ def test_deploy_files_cover_the_drain_and_both_slots():
     upstreams = re.findall(r"reverse_proxy (127\.0\.0\.1:\d+) (127\.0\.0\.1:\d+)", caddy)
     assert upstreams == [("127.0.0.1:8100", "127.0.0.1:8110"), ("127.0.0.1:8101", "127.0.0.1:8111")]
     assert caddy.count("\t\tlb_policy first\n") == 2
+
+
+def test_drain_cancels_pending_capacity_refreshes_and_they_never_write(tmp_path, monkeypatch):
+    async def go():
+        host, _ = make_host(tmp_path, monkeypatch)
+        host.active = host.leading = True
+        writes = []
+
+        async def reconcile_model(model, **_):
+            writes.append(model)
+
+        host.capacity.reconcile_model = reconcile_model
+        await host._lock.acquire()  # a fleet operation holds the lock
+        refresh = host.capacity.refresh
+        waiting = asyncio.create_task(refresh(MODEL))
+        await asyncio.sleep(0.01)
+        pending = list(refresh.tasks.values())
+        assert pending
+        host.begin_drain()
+        host._lock.release()
+        await asyncio.gather(*pending, waiting, return_exceptions=True)
+        assert writes == []
+        assert refresh.tasks == {}
+
+        # A recheck that reaches the lock after control moved on does not write either.
+        host2, _ = make_host(tmp_path, monkeypatch)
+        host2.active = host2.leading = True
+        host2.capacity.reconcile_model = reconcile_model
+        await host2._lock.acquire()
+        late = asyncio.create_task(host2._refresh_capacity(MODEL))
+        await asyncio.sleep(0.01)
+        host2.leading = False
+        host2._lock.release()
+        with pytest.raises(RuntimeError, match="superseded"):
+            await late
+        assert writes == []
+
+    run(go())

@@ -92,7 +92,8 @@ retire() {
     docker update --restart=no "$id" >/dev/null || true
     docker kill --signal SIGTERM "$id" >/dev/null || true
     printf '%s %s\n' "$id" "$(date +%s)" >>"$state/retiring"
-    setsid bash -c "sleep $KILL_AFTER; docker kill '$id'" </dev/null >/dev/null 2>&1 &
+    # 9>&-: the timer must not inherit (and hold) the deploy lock.
+    setsid bash -c "sleep $KILL_AFTER; docker kill '$id'" </dev/null >/dev/null 2>&1 9>&- &
     echo "retiring ${id:0:12}; it drains for up to ${DRAIN_SECONDS}s"
 }
 
