@@ -45,6 +45,11 @@ ACTIVATE_RETRY_SECONDS = 30
 # A request reaching a process that waits for the draining one to hand over fleet control waits
 # this long for it (normally about a second) before falling back to the Modal GPU engines.
 HANDOVER_WAIT_SECONDS = 30
+# At drain, the lease waits this long at most for a running DeepSeek pool update (a Modal call).
+SCALER_HANDOVER_SECONDS = 120
+# A TLS pin without a lease is dropped only after this long: a launch (this process's or a
+# draining one's) writes its lease after its first provider calls, up to a 300 s Spot create.
+PIN_GRACE_SECONDS = 900
 
 
 class FleetControlLost(RuntimeError):
@@ -125,6 +130,8 @@ class VmEnginePool:
         self._settled = asyncio.Event()  # control taken (active) or given up (draining)
         self._control_tasks = []
         self.releasing = set()  # owners whose lease this process is releasing right now
+        self._scaler_call = self._handover = None  # running DeepSeek update; deferred lease release
+        self._pins_without_lease = {}  # owner -> monotonic first seen (see _adopt)
         self.reserved = None
         if reserved_mode != "off":
             if self.fleet is None or environment != "main":
@@ -279,8 +286,19 @@ class VmEnginePool:
         for task in [*self._tasks, *self._control_tasks]:
             task.cancel()
         self._cancel_refreshes()  # routing-triggered rechecks write shared capacity too
+        scaler = self._scaler_call
+        if scaler is None or scaler.done():
+            self.lease.release()
+            logger.info("Serving host draining: fleet control handed over")
+        else:
+            self._handover = asyncio.get_running_loop().create_task(self._release_after(scaler))
+
+    async def _release_after(self, scaler):
+        """Hand control over once the DeepSeek scaler's running Modal update finished."""
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(asyncio.shield(scaler), SCALER_HANDOVER_SECONDS)
         self.lease.release()
-        logger.info("Serving host draining: fleet control handed over")
+        logger.info("Serving host draining: fleet control handed over after the scaler update")
 
     async def _control(self):
         while not self.active:
@@ -303,7 +321,7 @@ class VmEnginePool:
                 if time.monotonic() - last_reconcile >= RECONCILE_SECONDS:
                     last_reconcile = time.monotonic()
                     # Workers a draining process launched after this one took over.
-                    await self._adopt(sweep=True)
+                    await self._adopt()
                     async with self._lock:
                         if not self._chooser:
                             self._log_reaped(await self.fleet.reap())
@@ -327,18 +345,25 @@ class VmEnginePool:
         if reaped.get("expired_owners"):
             logger.warning("Reaped %s expired serving leases", reaped["expired_owners"])
 
-    async def _adopt(self, *, sweep=False):
+    async def _adopt(self):
         """Resume heartbeats for this host's live leases after a restart (no orphaned GPUs).
 
         A pin whose launch never wrote a lease (capacity wait interrupted by the restart) is
-        dropped: no VM was created for it. ``sweep`` (every reconcile) only adds live leases this
-        process does not route yet: workers a draining process launched after the handover.
+        dropped once it stayed lease-less for ``PIN_GRACE_SECONDS``: a draining process's launch
+        may still write it. Run again every reconcile, it adds live leases this process does not
+        route yet: workers a draining process launched after the handover.
         """
-        now = time.time()
-        if not sweep:
-            async for owner, _ in self.tls_store.items():  # noqa: PERF102 (async ledger)
-                if await self.fleet.ledger.get(owner) is None:  # both providers' leases
+        now, clock = time.time(), time.monotonic()
+        seen = {}
+        async for owner, _ in self.tls_store.items():  # noqa: PERF102 (async ledger)
+            if any(owner in p.replicas for p in self.pools.values()):
+                continue  # this process's own launch
+            if await self.fleet.ledger.get(owner) is None:  # both providers' leases
+                first = seen[owner] = self._pins_without_lease.get(owner, clock)
+                if clock - first > PIN_GRACE_SECONDS:
                     await self.tls_store.delete(owner)
+                    del seen[owner]
+        self._pins_without_lease = seen
         async for owner, record in self.fleet.ledger.items():
             if record.get("released") or now - record["heartbeat"] > LEASE_SECONDS:
                 continue
@@ -377,7 +402,10 @@ class VmEnginePool:
 
         while True:
             try:
-                await asyncio.to_thread(tick)
+                # Shielded and tracked: a cancel cannot stop the thread, so the handover waits
+                # for it before another process's scaler may run (begin_drain).
+                self._scaler_call = asyncio.ensure_future(asyncio.to_thread(tick))
+                await asyncio.shield(self._scaler_call)
             except Exception as exc:
                 logger.warning("DeepSeek pool update failed: %r", exc)
             await asyncio.sleep(POOL_SAMPLE_SECONDS)
@@ -388,6 +416,8 @@ class VmEnginePool:
         self.begin_drain()
         self.shutting_down = True
         await asyncio.gather(*self._tasks, *self._control_tasks, return_exceptions=True)
+        if self._handover is not None:
+            await asyncio.gather(self._handover, return_exceptions=True)
         replica_tasks = [
             replica.task
             for pool in self.pools.values()

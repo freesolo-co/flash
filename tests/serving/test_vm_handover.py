@@ -172,10 +172,14 @@ def test_sweep_adopts_only_unknown_live_leases(tmp_path, monkeypatch):
         host.releasing.add("2" * 32)
         started = []
         host.pools[MODEL].start = lambda replica, adopted=False: started.append(replica)
-        await host._adopt(sweep=True)
+        await host._adopt()
         assert [r.owner for r in started] == ["3" * 32]
         assert started[0].shared_until > time.monotonic() + control_lease.DRAIN_SECONDS - 5
-        assert await host.tls_store.get("4" * 32) is not None  # a sweep never drops pins
+        assert await host.tls_store.get("4" * 32) is not None  # may still get its lease
+        monkeypatch.setattr(host_module, "PIN_GRACE_SECONDS", -1)
+        await host._adopt()
+        await host._adopt()
+        assert await host.tls_store.get("4" * 32) is None  # lease-less past the grace: dropped
 
     run(go())
 
@@ -419,3 +423,20 @@ def test_a_release_pending_at_handover_leaves_lease_and_pin_alone():
     run(pool._release(replica))
     assert writes == []
     assert "w" not in pool.replicas
+
+
+def test_drain_hands_over_only_after_a_running_deepseek_update(tmp_path, monkeypatch):
+    async def go():
+        host, _ = make_host(tmp_path, monkeypatch)
+        host.lease.acquire()
+        host.leading = True
+        done = asyncio.get_running_loop().create_future()
+        host._scaler_call = done
+        host.begin_drain()
+        other = ControlLease(open_database(str(tmp_path / "main.db")), holder="new")
+        assert other.acquire() is False  # the old scaler thread may still write
+        done.set_result(None)
+        await host._handover
+        assert other.acquire() is True
+
+    run(go())
