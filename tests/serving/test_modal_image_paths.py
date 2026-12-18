@@ -94,7 +94,7 @@ def test_modal_image_applies_and_verifies_the_shared_vllm_repair() -> None:
     copy_index = source.index(".add_local_file(", install_index)
     run_index = source.index(".run_commands(", copy_index)
     env_index = source.index(".env(", run_index)
-    mount_index = source.index('.add_local_python_source("flash")', env_index)
+    mount_index = source.index('.add_local_python_source("flash"', env_index)
     assert install_index < copy_index < run_index < env_index < mount_index
     command = source[run_index:env_index]
     apply = "python /root/patch_vllm_moe_lora.py &&"

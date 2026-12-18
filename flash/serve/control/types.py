@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import PurePosixPath
 from typing import Literal, TypeAlias
 
-from flash.schema import parse_checkpoint_ref
+from flash.core.checkpoint_ref import parse_checkpoint_ref
 
 from ._canonical import canonical_json
 from ._urls import validate_modal_public_url

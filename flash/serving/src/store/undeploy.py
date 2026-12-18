@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import BackgroundTasks, HTTPException, status
 from fastapi.responses import JSONResponse
 
-from flash.schema import parse_checkpoint_ref
+from flash.core.checkpoint_ref import parse_checkpoint_ref
 from flash.serving.src.http.routing import AdapterRouter
 from flash.serving.src.io.schemas import AdapterRecord
 from flash.serving.src.store.access import _get_stored, _replace_stored_cas

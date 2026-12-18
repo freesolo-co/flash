@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING, Any
 
-from flash.schema import parse_checkpoint_ref
+from flash.core.checkpoint_ref import parse_checkpoint_ref
 
 if TYPE_CHECKING:
     from flash.serving.src.accounting.usage import AuthorizedTraffic
