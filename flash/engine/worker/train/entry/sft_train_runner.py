@@ -27,6 +27,7 @@ from flash.engine.plan.steps import sft_data_parallel_cards
 from flash.engine.worker.io.heartbeat import append_step_metrics
 from flash.engine.worker.runtime.state import WorkerContext
 from flash.engine.worker.train.entry import sft_train as _sft_train
+from flash.engine.worker.train.entry.chalk_policy import sft_chalk_enabled
 from flash.engine.worker.train.entry.sft_token_budget import sft_token_budget_multiplier
 from flash.engine.worker.verl.parallelism import ULYSSES_SEQUENCE_PARALLEL_SIZE
 
@@ -576,6 +577,7 @@ def _write_sft_launch(
     loggers: list[str],
     gdn_reset_arch: str | None,
     multimodal: bool = False,
+    chalk_training: bool = False,
 ) -> tuple[str, tuple[str, ...], str]:
     """write non-secret options for the packaged SFT entrypoint."""
     readiness_path = readiness_file(runtime_dir)
@@ -595,6 +597,8 @@ def _write_sft_launch(
             ),
             "multimodal": bool(multimodal),
             "gdn_model_type": gdn_reset_arch,
+            "chalk_kernels": chalk_training,
+            "fsdp_world1_unwrapped": chalk_training,
             "wandb": "wandb" in loggers,
         },
         sort_keys=True,
@@ -680,6 +684,9 @@ def _prepare_sft_child(
         loggers=loggers,
         gdn_reset_arch=gdn_reset_arch,
         multimodal=data.multimodal,
+        chalk_training=sft_chalk_enabled(
+            options, data, model, config, capabilities.caps, gdn_reset_arch, context.config.thinking
+        ),
     )
 
     # the RESOLVED width, not the allocated card count: it is what becomes --nproc-per-node below,

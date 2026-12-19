@@ -79,12 +79,13 @@ def _manifest_path(manager, local_path):
 
 
 @contextmanager
-def saving(manager, local_path):
+def saving(manager, local_path, *, unwrapped=False):
     """Filter only this model's state during the native checkpoint operation."""
     from verl.utils.fsdp_utils import fsdp_version
 
     model_id, revision = _identity()
-    if fsdp_version(manager.model) != 2 or not manager.should_save_model:
+    # a world-1 engine without FSDP2 writes the same FSDP2 format through world1.py's hooks.
+    if fsdp_version(manager.model) != (0 if unwrapped else 2) or not manager.should_save_model:
         raise RuntimeError("compact checkpoints require the FSDP2 model save contract")
     path = _manifest_path(manager, local_path)
 
@@ -116,15 +117,28 @@ def saving(manager, local_path):
 
 
 @contextmanager
-def loading(manager, local_path):
+def loading(manager, local_path, *, unwrapped=False):
     """Fill omitted base keys for this load, retaining native strict validation."""
-    if local_path is None or not _manifest_path(manager, local_path).exists():
+    if local_path is None:
         yield
+        return
+    if not _manifest_path(manager, local_path).exists():
+        # Legacy full checkpoints have no manifest. A partial state without one must not
+        # fall through to verl's LoRA-only strict=False load with unchecked missing keys.
+        def require_full_state(model, state, *unused):
+            if set(state) != set(model.state_dict()):
+                raise RuntimeError("missing compact checkpoint manifest for partial model")
+
+        handle = manager.model.register_load_state_dict_pre_hook(require_full_state)
+        try:
+            yield
+        finally:
+            handle.remove()
         return
     from verl.utils.fsdp_utils import fsdp_version
 
     model_id, revision = _identity()
-    if fsdp_version(manager.model) != 2:
+    if fsdp_version(manager.model) != (0 if unwrapped else 2):
         raise RuntimeError("compact recovery requires FSDP2")
     path = _manifest_path(manager, local_path)
     if path.is_symlink() or path.stat().st_size > 4 * 1024**2:

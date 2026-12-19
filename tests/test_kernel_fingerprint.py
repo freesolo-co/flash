@@ -374,7 +374,7 @@ def test_training_interpreter_pins_and_bake_entry_invalidate_cache():
     cache, base = kf.collect_inputs(ROOT)
     assert "vllm==0.19.1" in cache["verl_stack"]
     before = kf.compute_fingerprints(cache, base)[0]
-    for key in ("verl_stack", "bake_entry_sha256", "flashinfer_aot_sha256"):
+    for key in ("verl_stack", "bake_entry_sha256", "flashinfer_aot_sha256", "chalk_stack_sha256"):
         assert kf.compute_fingerprints({**cache, key: cache[key] + "changed"}, base)[0] != before
 
 
@@ -388,6 +388,7 @@ def test_kernel_runtime_changes_invalidate_cache(tmp_path, changed):
         "docker/bake_sandbox_entry.py",
         "flash/engine/worker/runtime/kernel_warmup.py",
         "flash/engine/worker/train/core/child/flashinfer_cache.py",
+        "flash/engine/worker/train/core/child/chalk_stack.py",
         "flash/engine/worker/perf/__init__.py",
         "flash/providers/_lifecycle/bootstrapping/bootstrap.py",
         "flash/snapshot/archive.py",
