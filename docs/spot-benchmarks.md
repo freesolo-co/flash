@@ -25,8 +25,11 @@ The first test isolates packed sequence IDs. The second compares scoring and gra
 
 ```sh
 python -m scripts.bench_spot_serve_stream --reference "$ref/generation.py"
-python -m scripts.bench_spot_serve --model Qwen/Qwen3.5-9B-Base --arm baseline
-python -m scripts.bench_spot_serve --model Qwen/Qwen3.5-9B-Base --arm candidate
+python -m scripts.bench_spot_serve --model Qwen/Qwen3.5-9B-Base --arm baseline > baseline.json
+python -m scripts.bench_spot_serve --model Qwen/Qwen3.5-9B-Base --arm candidate > candidate.json
+python -m scripts.compare_spot_serve baseline.json candidate.json --max-slowdown-pct 10
 ```
 
-The stream replay measures synthetic logits, device-to-host transfer and host-side stream processing separately. It is not model throughput. The last two commands start independent offline vLLM engines with prefix caching off and on, respectively. They require the pinned public weights or permission to download them. Compare only matching GPU, revision, seed, batch size and prompt hashes. Check completion hashes and actual cache hits before interpreting throughput. Repeat with reversed arm order to control for warm caches. A shared-prefix gain alone does not justify a serving default change.
+The stream replay measures synthetic logits, device-to-host transfer and host-side stream processing separately. It is not model throughput. The next two commands start independent offline vLLM engines with prefix caching off and on, respectively. They require the pinned public weights or permission to download them. Repeat with reversed arm order to control for warm caches. A shared-prefix gain alone does not justify a serving default change.
+
+The offline comparison regenerates the expected prompt hashes and validates the full case matrix, GPU, runtime, engine settings, token counts and cache telemetry. Rates use total generated tokens divided by total measured seconds per case, excluding warm-up. The command exits 2 for incomparable data and 1 for a completion digest mismatch or a slowdown above the optional limit in any case. Mismatched samples are numbered from 1 and the affected case has no speedup claim. A digest mismatch calls for output inspection, not an assumption about quality.

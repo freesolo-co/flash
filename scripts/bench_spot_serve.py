@@ -43,17 +43,8 @@ def workload(seed, name, batch, repeats):
         yield index, rows, decode
 
 
-def start(args):
-    # The availability probe can initialize CUDA before vLLM starts EngineCore.
-    os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
-    os.environ.setdefault("VLLM_NO_USAGE_STATS", "1")
-    os.environ.setdefault("VLLM_LOGGING_LEVEL", "ERROR")
-    import torch
-    import vllm
-
-    if vllm.__version__ != "0.23.0" or not torch.cuda.is_available():
-        raise RuntimeError("CUDA and stock vLLM 0.23.0 required")
-    settings = {
+def engine_settings(args):
+    return {
         "model": args.model,
         "revision": REVISIONS[args.model],
         "seed": args.seed,
@@ -67,9 +58,33 @@ def start(args):
         "limit_mm_per_prompt": {"image": 0, "video": 0},
         "gpu_memory_utilization": 0.85,
     }
+
+
+def start(args):
+    # The availability probe can initialize CUDA before vLLM starts EngineCore.
+    os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
+    os.environ.setdefault("VLLM_NO_USAGE_STATS", "1")
+    os.environ.setdefault("VLLM_LOGGING_LEVEL", "ERROR")
+    import torch
+    import vllm
+
+    if vllm.__version__ != "0.23.0" or not torch.cuda.is_available():
+        raise RuntimeError("CUDA and stock vLLM 0.23.0 required")
+    if torch.cuda.device_count() != 1:
+        raise RuntimeError("expose exactly one GPU")
+    settings = engine_settings(args)
     llm = vllm.LLM(**settings)
     info = {"settings": settings, "vllm": vllm.__version__, "torch": torch.__version__}
     info.update(gpu=torch.cuda.get_device_name(), cuda=torch.version.cuda)
+    cache = llm.llm_engine.vllm_config.cache_config
+    info["cache"] = {
+        "enable_prefix_caching": cache.enable_prefix_caching,
+        "block_size": cache.block_size,
+        "num_gpu_blocks": cache.num_gpu_blocks,
+        "mamba_cache_mode": cache.mamba_cache_mode,
+    }
+    if cache.enable_prefix_caching is not settings["enable_prefix_caching"]:
+        raise ValueError(f"effective prefix caching differs from {args.arm}: {info['cache']}")
 
     def generate(rows, decode, shared, *, priming):
         max_hits = shared if args.arm == "candidate" else 0
@@ -84,8 +99,8 @@ def start(args):
         seconds = time.perf_counter() - before
         if not math.isfinite(seconds) or seconds <= 0:
             raise ValueError("invalid wall time")
-        completions, cached = [], 0
-        for row, request in zip(rows, outputs, strict=True):
+        completions, cached = [], []
+        for index, (row, request) in enumerate(zip(rows, outputs, strict=True)):
             (out,) = request.outputs
             if not request.finished or request.prompt_token_ids != row:
                 raise ValueError("unfinished or mismatched request")
@@ -95,9 +110,10 @@ def start(args):
             hits = request.num_cached_tokens
             if type(hits) is not int or not min_hits <= hits <= max_hits:
                 raise ValueError(
-                    f"unexpected cached tokens: {hits!r}, expected {min_hits}..{max_hits}"
+                    f"request {index}: unexpected cached tokens: {hits!r}, "
+                    f"expected {min_hits}..{max_hits}, cache={info['cache']}"
                 )
-            cached += hits
+            cached.append(hits)
         free, total = torch.cuda.mem_get_info()
         n = len(rows) * decode
         return {
@@ -105,7 +121,8 @@ def start(args):
             "output_tokens": n,
             "output_tokens_s": n / seconds,
             "logical_tokens_s": (n + sum(map(len, rows))) / seconds,
-            "cached_tokens": cached,
+            "cached_tokens": sum(cached),
+            "cached_tokens_by_request": cached,
             "completion_sha256": digest(completions),
             "device_used_bytes_after": total - free,
             "device_total_bytes": total,
@@ -148,7 +165,12 @@ def run(args):
                 sample = {"prompt_sha256": digest(rows)}
                 if not args.cpu_smoke:
                     # Only the priming batch can mix cold and already cached prefixes.
-                    sample.update(generate(rows, decode, shared, priming=i < 0))
+                    try:
+                        sample.update(generate(rows, decode, shared, priming=i < 0))
+                    except Exception as exc:
+                        raise RuntimeError(
+                            f"{args.arm} {name} batch={batch} sample={i}: {exc}"
+                        ) from exc
                 if i > 0:
                     samples.append(sample)
             report["cases"].append(
