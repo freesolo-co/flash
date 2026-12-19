@@ -97,5 +97,8 @@ def test_custom_optimizer_checkpoint_reload_and_generation(tmp_path):
         result = exercise(backend, 2, lambda: None)
     assert len(result["steps"]) == 2
     assert result["restore_verified"]
+    assert result["warmup"]["grad_norm"] > 0
+    assert len(result["inputs_sha256"]) == 64
+    assert result["initial_parameter_sha256"] != result["parameter_sha256"]
     assert result["generated_ids"]
     assert (tmp_path / "final" / "state.pt").exists()

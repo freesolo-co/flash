@@ -29,6 +29,16 @@ def validate(report):
     ):
         if not re.fullmatch("[0-9a-f]{64}", h):
             raise ValueError("invalid digest")
+    if any(k in report for k in ("inputs_sha256", "initial_parameter_sha256", "warmup")):
+        for k in ("inputs_sha256", "initial_parameter_sha256"):
+            if not re.fullmatch("[0-9a-f]{64}", report.get(k, "")):
+                raise ValueError(f"invalid {k}")
+        warmup = report.get("warmup", {})
+        if (
+            not all(number(warmup.get(k)) for k in ("loss", "grad_norm"))
+            or warmup["grad_norm"] <= 0
+        ):
+            raise ValueError("invalid warmup")
     ids, probe = report["generated_ids"], report["probe_logprobs"]
     if not 1 <= len(ids) <= 16 or not all(type(i) is int and i >= 0 for i in ids):
         raise ValueError("invalid generation")
@@ -64,6 +74,11 @@ def compare(baseline, candidate):
         for k in ("parameter_sha256", "adapter", "probe_logprobs", "generated_ids")
         if baseline[k] != candidate[k]
     ]
+    for key in ("inputs_sha256", "initial_parameter_sha256", "warmup"):
+        if key not in baseline or key not in candidate:
+            drift.append(f"missing {key}")
+        elif baseline[key] != candidate[key]:
+            drift.append(key)
     for i, (a, b) in enumerate(zip(baseline["steps"], candidate["steps"], strict=True), 1):
         if (a["tokens"], a["targets"]) != (b["tokens"], b["targets"]):
             raise ValueError(f"mismatched workload at step {i}")

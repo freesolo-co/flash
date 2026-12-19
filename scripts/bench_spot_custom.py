@@ -33,8 +33,22 @@ def _examples(worker):
         }
 
 
+def initial_parameters(worker):
+    """Use the checkpoint digest convention before any optimizer or timing work."""
+    import torch
+
+    digest = hashlib.sha256()
+    for name, tensor in sorted(worker.model.named_parameters()):
+        if tensor.requires_grad:
+            digest.update(name.encode())
+            digest.update(tensor.detach().cpu().contiguous().view(torch.uint8).numpy().tobytes())
+    return digest.hexdigest()
+
+
 def exercise(worker, steps, synchronize):
     rows = list(_examples(worker))
+    inputs = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+    initial_sha = initial_parameters(worker)
     probe = rows.pop()
     prompt = probe["tokens"][: probe["target_positions"][0] + 1]
 
@@ -57,7 +71,9 @@ def exercise(worker, steps, synchronize):
         norm = update["grad_norm"]
         if not math.isfinite(loss) or not math.isfinite(norm) or norm <= 0 or elapsed <= 0:
             raise RuntimeError("invalid optimizer step")
-        if i:  # The first real update warms both kernels and optimizer state.
+        if not i:  # Record first-step divergence without including cold-start time.
+            warmup = {"loss": loss, "grad_norm": norm}
+        else:
             measured.append(
                 {
                     "seconds": elapsed,
@@ -89,6 +105,9 @@ def exercise(worker, steps, synchronize):
     if not sequence["tokens"] or len(sequence["tokens"]) != len(sequence["logprobs"]):
         raise RuntimeError("incomplete post-restore generation")
     return {
+        "inputs_sha256": inputs,
+        "initial_parameter_sha256": initial_sha,
+        "warmup": warmup,
         "warmup_updates": 1,
         "steps": measured,
         "checkpoint_s": save_s,

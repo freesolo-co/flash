@@ -21,6 +21,9 @@ def pair():
         "parameter_sha256": "1" * 64,
         "adapter": {"weights_sha256": "2" * 64, "config_sha256": "3" * 64},
         "warmup_updates": 1,
+        "inputs_sha256": "a" * 64,
+        "initial_parameter_sha256": "b" * 64,
+        "warmup": {"loss": 1.5, "grad_norm": 2.0},
         "restore_verified": True,
         "generated_ids": [1, 2],
         "probe_logprobs": [-1.0],
@@ -33,6 +36,23 @@ def pair():
     new["backend_sha256"] = "4" * 64
     new["steps"][1]["seconds"] = 1
     return ref, new
+
+
+@pytest.mark.parametrize("key", ["inputs_sha256", "initial_parameter_sha256", "warmup"])
+def test_unequal_start_or_warmup_disqualifies_result(pair, key):
+    pair[1][key] = {"loss": 0.5, "grad_norm": 1.0} if key == "warmup" else "c" * 64
+    result = compare(*pair)
+    assert result["drift"] == [key]
+    assert "speedup" not in result
+
+
+def test_legacy_reports_are_descriptive_only(pair):
+    for report in pair:
+        for key in ("inputs_sha256", "initial_parameter_sha256", "warmup"):
+            del report[key]
+    result = compare(*pair)
+    assert "missing initial_parameter_sha256" in result["drift"]
+    assert "speedup" not in result
 
 
 def test_compare_recomputes_throughput(pair):
