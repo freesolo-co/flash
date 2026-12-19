@@ -25,7 +25,10 @@ from flash.engine.worker.train.core.child.glue import (
     parent_image_digests,
     validate_structured_messages,
 )
-from flash.engine.worker.train.entry.backend_common import BoundedThreadingHTTPServer
+from flash.engine.worker.train.entry.backend_common import (
+    _BRIDGE_WORKER_THREADS,
+    BoundedThreadingHTTPServer,
+)
 from flash.engine.worker.train.entry.score_batcher import ScoreBatcher
 from flash.engine.worker.train.rl.rollout.group_judge import bridge_threads, group_key
 from flash.engine.worker.train.rl.rollout.scoring import RolloutScoreRequest, score_rollouts
@@ -743,6 +746,7 @@ def start_reward_server(
     multi_turn_bridge=None,
     rollout_batch: int = 0,
     score_batch=None,
+    generation_size: int = 0,
     identity_ledger=None,
     judged_score=None,
     worker_threads: int | None = None,
@@ -757,10 +761,14 @@ def start_reward_server(
     # which keeps that same one-call-at-a-time boundary while coalescing concurrent verl requests into
     # the env's own batched scorer.
     score_lock = threading.Lock()
+    # Each /score submitter holds a worker until it gets its result. Once every worker
+    # is waiting, no additional request can reach the batcher during the grace period.
+    threads = worker_threads or _BRIDGE_WORKER_THREADS
     score_batcher = (
         ScoreBatcher(
             score_batch,
-            max_batch_size=_SINGLE_TURN_SCORE_BATCH_SIZE,
+            max_batch_size=min(_SINGLE_TURN_SCORE_BATCH_SIZE, threads),
+            generation_size=generation_size,
             flush_wait_s=_SINGLE_TURN_SCORE_FLUSH_WAIT_S,
             label="single-turn reward score batcher",
             thread_name="flash-grpo-reward-scorer",
@@ -873,8 +881,7 @@ def start_reward_server(
                 finally:
                     self.server_close()
 
-    pool = {"worker_threads": worker_threads} if worker_threads else {}
-    server = _RewardBridgeHTTPServer(("127.0.0.1", 0), _Handler, **pool)
+    server = _RewardBridgeHTTPServer(("127.0.0.1", 0), _Handler, worker_threads=threads)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_address[1]
     return server, f"http://127.0.0.1:{port}"

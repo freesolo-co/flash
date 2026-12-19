@@ -31,6 +31,16 @@ For each workload, alternate baseline and candidate order across at least three 
 - `response_tokens_per_step_second` uses the sum of observed mean response lengths times generations per step, divided by summed step seconds. It measures response work per training second, not raw GPU decode speed. Multi-turn lengths can include tool context.
 - Compare skipped updates, response lengths, mean training reward, peak memory and held-out task scores before accepting a speedup. Different skipped-update counts invalidate a pair; `null` means an older journal did not report them. A timing gate alone cannot establish quality parity.
 
+## Single-turn reward bridge
+
+```sh
+python -m scripts.benchmark_reward_bridge --repeats 8 > reward-bridge.json
+```
+
+Run from a checkout with the script's pinned reference commit available locally. This compares two loopback `/score` servers using the same HTTP client, worker pool and deterministic scorer. The script verifies the reference files by digest, discards a warmup pair, alternates order and checks each response against its request. `elapsed_ms` starts at first submission; `tail_ms` starts when the client has queued the last request, not when it reaches the server. Inspect `samples[].batches` for differences in grouping, especially near the grace deadline.
+
+A full pool of blocked handlers cannot accept more scores. A synchronous generation can also flush once all its remaining scores have arrived. An asynchronous partial batch is the negative control: with free handlers and no known generation boundary it should still wait for the grace period. These measurements exclude generation, training and real environment work. They do not establish an end-to-end speedup. In a worker journal, `timing_s/gen` includes replay sampling and end-of-sampling work such as putting replicas to sleep; it is not decode time alone.
+
 ## Packed GDN microbenchmark
 
 From the checkout on a CUDA worker with the training stack installed:

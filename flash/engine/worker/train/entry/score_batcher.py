@@ -58,6 +58,9 @@ class ScoreBatcher:
     is validated before any waiter is completed: a strict zip checked while scattering would resolve
     a prefix before discovering a length mismatch, leaving some requests answered and the rest
     failed off the same batch.
+
+    Set ``generation_size`` only when the next generation cannot start until the previous
+    one has received all its scores. Zero leaves the stream unbounded (e.g. APRIL).
     """
 
     def __init__(
@@ -69,7 +72,14 @@ class ScoreBatcher:
         label: str,
         thread_name: str,
         max_concurrent_batches: int = 1,
+        generation_size: int = 0,
     ) -> None:
+        if type(generation_size) is not int or generation_size < 0:
+            raise ValueError("generation size must be a nonnegative integer")
+        if generation_size and max_concurrent_batches != 1:
+            raise ValueError("fixed generations require a single consumer")
+        self._generation_size = generation_size
+        self._remaining = generation_size
         if max_batch_size <= 0:
             raise ValueError(f"{label} batch size must be positive")
         if max_concurrent_batches <= 0:
@@ -137,13 +147,18 @@ class ScoreBatcher:
                         return None
                     self._condition.wait()
                 deadline = self._pending[0].enqueued_at + self.flush_wait_s
-                while len(self._pending) < self.max_batch_size and not self._closed:
+                # A synchronous generation cannot submit the next step until every reward
+                # returns. Count claims under the queue lock, not out-of-order HTTP arrivals.
+                target = min(self.max_batch_size, self._remaining or self.max_batch_size)
+                while len(self._pending) < target and not self._closed:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
                     self._condition.wait(remaining)
-                batch = self._pending[: self.max_batch_size]
+                batch = self._pending[:target]
                 if batch:
+                    if self._generation_size:
+                        self._remaining = self._remaining - len(batch) or self._generation_size
                     break
                 # the queue emptied while this held no claim: `close` cancelled it, or another
                 # consumer claimed it. dispatching now would score an empty batch.

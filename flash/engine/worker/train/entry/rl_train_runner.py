@@ -424,9 +424,9 @@ def _start_reward_runtime(
     april = inp.get("rollout_mode", "sync") == "april"
     # partial rollouts finish out of submission order, so a step's scored completions no longer
     # form one counted generation: april closes each preview generation at the step line instead.
-    observability = RewardObservabilityBuffer(
-        generation_size=0 if april else int(inp["prompts_per_step"]) * int(inp["group_size"]),
-    )
+    rollout_batch = int(inp["prompts_per_step"]) * int(inp["group_size"])
+    generation_size = 0 if april else rollout_batch
+    observability = RewardObservabilityBuffer(generation_size=generation_size)
     identity_ledger = (
         PartialRolloutIdentityLedger(
             int(inp["prompts_per_step"]),
@@ -519,8 +519,9 @@ def _start_reward_runtime(
         _score_for_profile,
         example_count=len(rollout_examples),
         multi_turn_bridge=multi_turn_bridge,
-        rollout_batch=int(inp["prompts_per_step"]) * int(inp["group_size"]),
+        rollout_batch=rollout_batch,
         score_batch=None if inp["multi_turn"] else _score_batch,
+        generation_size=generation_size,
         identity_ledger=identity_ledger,
         judged_score=judged_score,
         worker_threads=bridge_threads(inp),

@@ -6694,12 +6694,11 @@ def test_the_generation_size_is_the_configured_rollout_count():
     # test_freq=-1 and val_before_train=False, so every completion reaching the bridge is one of
     # these -- a validation pass would desynchronize the count from the step lines.
     src = " ".join(inspect.getsource(rl_runner._start_reward_runtime).split())
-    construction = src[src.index("RewardObservabilityBuffer(") :]
-    construction = construction[: construction.index("wandb_link")]
-    assert (
-        'generation_size=0 if april else int(inp["prompts_per_step"]) * int(inp["group_size"])'
-        in construction
-    )
+    assert 'rollout_batch = int(inp["prompts_per_step"]) * int(inp["group_size"])' in src
+    assert "generation_size = 0 if april else rollout_batch" in src
+    assert "RewardObservabilityBuffer(generation_size=generation_size)" in src
+    bridge = src[src.index("start_reward_server(") : src.index("return _RewardRuntime(")]
+    assert "generation_size=generation_size," in bridge
     overrides = rl_verl.build_verl_overrides(_overrides_cfg())
     assert "trainer.test_freq=-1" in overrides
     assert "trainer.val_before_train=False" in overrides

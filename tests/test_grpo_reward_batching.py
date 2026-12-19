@@ -168,6 +168,111 @@ def test_waiter_complete_preserves_first_outcome():
     assert error_first.error is shutdown_error
 
 
+@pytest.mark.parametrize(
+    ("workers", "generation", "count", "expected_batches"),
+    [
+        (None, 0, 16, [16]),  # overlapping generations: pool bound only
+        (3, 0, 6, [3, 3]),
+        (None, 8, 8, [8]),  # the whole synchronous step fits in the pool
+        (3, 5, 5, [3, 2]),  # last two must not wait for another generation
+    ],
+)
+def test_full_reward_bridge_flushes_without_waiting_for_grace(
+    monkeypatch, workers, generation, count, expected_batches
+):
+    monkeypatch.setattr(rl_multi_turn, "_SINGLE_TURN_SCORE_FLUSH_WAIT_S", 60.0)
+    calls = []
+
+    def score(requests):
+        calls.append(len(requests))
+        return [i + float(text) for i, text in requests]
+
+    server, url = rl_multi_turn.start_reward_server(
+        None,
+        example_count=count,
+        score_batch=score,
+        generation_size=generation,
+        worker_threads=workers,
+    )
+
+    def request(i):
+        return grpo_multiturn.post_json(url, "/score", {"index": i, "solution_str": str(i)})
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=count) as pool:
+        try:
+            for _ in range(2):  # the tail must reset before the next generation
+                jobs = [pool.submit(request, i) for i in range(count)]
+                _, pending = concurrent.futures.wait(jobs, timeout=5.0)
+                assert not pending, "unreachable batch size stalled the bridge"
+                assert [j.result()["score"] for j in jobs] == [2 * i for i in range(count)]
+            assert calls == expected_batches * 2
+        finally:
+            server.shutdown()
+
+
+@pytest.mark.parametrize(("size", "consumers"), [(-1, 1), (1.5, 1), (8, 2)])
+def test_invalid_fixed_generation_rejected(size, consumers):
+    with pytest.raises(ValueError, match="generation"):
+        ScoreBatcher(
+            list,
+            max_batch_size=4,
+            flush_wait_s=60,
+            generation_size=size,
+            max_concurrent_batches=consumers,
+            label="test",
+            thread_name="test-invalid",
+        )
+
+
+@pytest.mark.parametrize("generation", [0, 5])
+def test_partial_batch_keeps_grace_when_more_rows_can_arrive(monkeypatch, generation):
+    batcher = ScoreBatcher(
+        list,
+        max_batch_size=4,
+        flush_wait_s=60,
+        generation_size=generation,
+        label="test",
+        thread_name="test-grace",
+    )
+    waiters = [score_batcher._Waiter(i, time.monotonic(), label="test") for i in range(4)]
+    batcher._pending.extend(waiters[:3])
+
+    def wait_for_last_request(timeout):
+        assert 0 < timeout <= 60
+        batcher._pending.append(waiters[-1])
+
+    monkeypatch.setattr(batcher._condition, "wait", wait_for_last_request)
+    assert batcher._claim_batch() == waiters
+    batcher._settle(waiters)
+    batcher.close(0)
+
+
+def test_partial_reward_batch_counts_only_rows_actually_claimed():
+    batcher = ScoreBatcher(
+        lambda requests: requests,
+        max_batch_size=4,
+        flush_wait_s=60,
+        generation_size=5,
+        label="test",
+        thread_name="test-partial",
+    )
+    # First two aged out while generation was still running; the fresh tail of three is full.
+    for count, age in [(2, 120), (3, 0), (4, 0), (1, 0)]:
+        waiters = [
+            score_batcher._Waiter(i, time.monotonic() - age, label="test") for i in range(count)
+        ]
+        batcher._pending.extend(waiters)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            job = pool.submit(batcher._claim_batch)
+            try:
+                assert job.result(timeout=2) == waiters
+            finally:
+                if not job.done():
+                    batcher.close(0)
+        batcher._settle(waiters)
+    batcher.close(0)
+
+
 def test_concurrent_single_turn_requests_are_batched_and_scattered_in_order(monkeypatch):
     calls = []
     live = 0
