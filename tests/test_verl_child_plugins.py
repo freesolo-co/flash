@@ -354,6 +354,98 @@ def test_sft_required_checkpoint_waits_for_publication_before_retention(monkeypa
     assert handler.saved == [2, 4, 7]
 
 
+@pytest.mark.parametrize("per_turn", [False, True])
+def test_actor_reads_corrected_mask_once_with_update_fields(monkeypatch, per_turn):
+    torch = pytest.importorskip("torch")
+    from flash.engine.worker.train.rl.child.inert_groups import Row
+
+    class Fields(dict):
+        def select(self, *names):
+            return SimpleNamespace(to_padded_tensor=lambda: {k: self[k] for k in names})
+
+    fields = Fields(
+        uid=("a", "a"),
+        response_mask=torch.tensor([[1, 0], [0, 0]]),
+        advantages=torch.tensor([[0.5, 7], [-0.5, 0]]),
+        rm_scores=torch.tensor([[1.0, 0], [0.0, 0]]),
+        extra_fields=({}, {}),
+    )
+    reads = []
+
+    def fetch(*, keys, partition_id, select_fields):
+        reads.append(select_fields)
+        return Fields({name: fields[name] for name in select_fields})
+
+    _modules(
+        monkeypatch,
+        {
+            "transfer_queue": {"kv_batch_get": fetch},
+            "tensordict": {"TensorDict": object},
+            "verl": {"DataProto": object},
+            "verl.workers.utils.padding": {"response_to_nested": object},
+            "flash.engine.worker.train.core.child.trainer": {
+                "FlashSyncTrainer": object,
+                "FlashColocateAsyncTrainer": object,
+            },
+        },
+    )
+    recipe = _import_recipe(monkeypatch, "flash.engine.worker.train.rl.child.trainer")
+    batch = SimpleNamespace(keys=["a0", "a1"], partition_id="train", tags=[{}, {}])
+    assert recipe.queue_rows(batch, per_turn=per_turn) == [
+        Row("a", False, 0.5, 1.0, True, 0),
+        Row("a", False, 0.0, 0.0, False, 0),
+    ]
+    reads.clear()
+    # An empty post-correction mask must still fail before actor dispatch or inert skipping.
+    fields["response_mask"].zero_()
+    trainer = recipe.FlashGrpoTrainer.__new__(recipe.FlashGrpoTrainer)
+    trainer.runtime = SimpleNamespace(per_turn_credit=per_turn)
+    with pytest.raises(RuntimeError, match="no trainable response tokens"):
+        trainer._update_actor(batch, {})
+    assert reads == [
+        ["uid", "response_mask", "rm_scores", "advantages"] + (["extra_fields"] if per_turn else [])
+    ]
+
+
+@pytest.mark.parametrize("lengths", [[1], [1, 1, 1], [1, 7, 4096, 3, 1]])
+def test_packed_gdn_supplies_exact_output_size(monkeypatch, lengths):
+    torch = pytest.importorskip("torch")
+    from flash.engine.worker.train.core.child.model import _gdn_seq_idx
+
+    repeat = torch.repeat_interleave
+    sizes = []
+
+    def tracked(*args, **kwargs):
+        sizes.append(kwargs.get("output_size"))
+        return repeat(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "repeat_interleave", tracked)
+    positions = torch.cat([torch.arange(n) for n in lengths]).view(1, -1)
+    boundaries = torch.tensor([0, *lengths]).cumsum(0, dtype=torch.int32)
+    result = _gdn_seq_idx(positions, boundaries)
+    assert sizes == [sum(lengths)]
+    assert result.dtype == torch.int32
+    assert result.is_contiguous()
+    assert result.tolist() == [[i for i, n in enumerate(lengths) for _ in range(n)]]
+
+
+def test_packed_gdn_expansion_avoids_cuda_host_sync():
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA sync diagnostics")
+    from flash.engine.worker.train.core.child.model import _gdn_seq_idx
+
+    positions = torch.tensor([[0, 1, 2, 0, 0, 1]], device="cuda")
+    boundaries = torch.tensor([0, 3, 4, 6], dtype=torch.int32, device="cuda")
+    previous = torch.cuda.get_sync_debug_mode()
+    try:
+        torch.cuda.set_sync_debug_mode("error")
+        result = _gdn_seq_idx(positions, boundaries)
+    finally:
+        torch.cuda.set_sync_debug_mode(previous)
+    assert result.tolist() == [[0, 0, 0, 1, 2, 2]]
+
+
 def test_gdn_boundaries_are_confined_to_the_constructed_model():
     torch = pytest.importorskip("torch")
     pytest.importorskip("transformers")

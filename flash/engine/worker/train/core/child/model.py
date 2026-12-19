@@ -22,6 +22,9 @@ def _gdn_seq_idx(position_ids, cu_seq_lens):
         torch.repeat_interleave(
             torch.arange(lengths.numel(), device=position_ids.device, dtype=torch.int32),
             lengths.to(torch.int64),
+            # Packed boundaries span the flattened positions. Supplying the known size
+            # keeps repeat_interleave from reading the sum back from CUDA each forward.
+            output_size=position_ids.numel(),
         )
         .unsqueeze(0)
         .contiguous()

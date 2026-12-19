@@ -15,7 +15,9 @@ output length is fixed: realistic text matters for speculative decoding acceptan
 
 Each config runs closed loops at ``--levels`` concurrent requests (in flight per GPU) for
 ``--seconds`` each after a warm-up, and records TTFT, TPOT (mean inter-token time after the
-first token), end-to-end latency percentiles and aggregate token throughput.
+first token), end-to-end latency percentiles and aggregate token throughput. ``steady_output_tps``
+counts tokens delivered by successful streams during the fixed window, including warm-up requests
+still in flight. ``output_tps`` measures requests started in the window through their final drain.
 
 Configs (comma separated, fields joined by ``+``):
   base              production engine kwargs unchanged
@@ -115,14 +117,18 @@ async def _closed_loop(engine, specs, loras, concurrency, seconds, warmup):
     from vllm import SamplingParams
 
     rows, cursor = [], iter(range(10**9))
-    stop_at = time.monotonic() + warmup + seconds
+    if seconds <= 0:
+        raise ValueError("measurement window must be positive")
     measure_from = time.monotonic() + warmup
+    stop_at = measure_from + seconds
+    steady_tokens = 0
     errors = []
 
     async def one(spec):
         prompt, output, adapter = spec
         request_id = "lat-" + uuid.uuid4().hex
         start, first, last, count = time.monotonic(), None, None, 0
+        in_window = 0
         stream = engine.engine.generate(
             {"prompt_token_ids": prompt},
             SamplingParams(temperature=0.7, top_p=0.95, max_tokens=output, ignore_eos=True),
@@ -133,9 +139,14 @@ async def _closed_loop(engine, specs, loras, concurrency, seconds, warmup):
             async for item in stream:
                 last = item
                 if item.outputs:
-                    count = len(item.outputs[0].token_ids)
+                    now = time.monotonic()
+                    # vLLM streams cumulative IDs. One speculative burst can add many tokens.
+                    total = len(item.outputs[0].token_ids)
+                    if measure_from <= now < stop_at:
+                        in_window += total - count
+                    count = total
                     if first is None and count:
-                        first = time.monotonic()
+                        first = now
         finally:
             await stream.aclose()
         end = time.monotonic()
@@ -149,11 +160,13 @@ async def _closed_loop(engine, specs, loras, concurrency, seconds, warmup):
             "tpot": tpot,
             "prompt": len(prompt),
             "output": output,
+            "in_window": in_window,
             "lora": adapter is not None,
             "cached": getattr(last, "num_cached_tokens", None) or 0,
         }
 
     async def worker():
+        nonlocal steady_tokens
         while time.monotonic() < stop_at:
             spec = specs[next(cursor) % len(specs)]
             try:
@@ -161,6 +174,7 @@ async def _closed_loop(engine, specs, loras, concurrency, seconds, warmup):
             except Exception as exc:  # recorded, not fatal: one bad request must not void a run
                 errors.append(repr(exc))
                 continue
+            steady_tokens += row["in_window"]
             if row["start"] >= measure_from:
                 rows.append(row)
 
@@ -183,6 +197,7 @@ async def _closed_loop(engine, specs, loras, concurrency, seconds, warmup):
         "per_request_out_tps_p50": _percentile(
             [(r["output"] - 1) / (r["e2e"] - r["ttft"]) for r in rows if r["output"] > 1], 0.5
         ),
+        "steady_output_tps": round(steady_tokens / seconds, 1),
         "output_tps": round(sum(r["output"] for r in rows) / window, 1),
         "prompt_tps": round(sum(r["prompt"] for r in rows) / window, 1),
         "prefix_cache_share": round(

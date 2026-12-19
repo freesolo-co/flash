@@ -147,6 +147,7 @@ def test_grpo_rejects_mask_emptied_after_advantage_calculation(monkeypatch):
         recipe.tq, "kv_batch_get", lambda **kwargs: {"response_mask": torch.zeros(2, 3)}
     )
     trainer = recipe.FlashGrpoTrainer.__new__(recipe.FlashGrpoTrainer)
+    trainer.runtime = SimpleNamespace(per_turn_credit=False)
     with pytest.raises(RuntimeError, match="no trainable response tokens"):
         trainer._update_actor(SimpleNamespace(keys=["a", "b"], partition_id="train"), {})
 

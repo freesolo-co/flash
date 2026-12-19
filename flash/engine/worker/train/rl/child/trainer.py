@@ -26,11 +26,7 @@ from flash.engine.worker.train.rl.child.inert_groups import (
 )
 
 
-def require_trainable_responses(batch):
-    fields = tq.kv_batch_get(
-        keys=batch.keys, partition_id=batch.partition_id, select_fields=["response_mask"]
-    )
-    mask = fields["response_mask"]
+def require_trainable_responses(mask):
     values = mask.values() if mask.is_nested else mask
     if not bool(values.any()):
         raise RuntimeError(
@@ -68,17 +64,18 @@ class FlashGrpoPolicy:
         return super()._balance_batch(batch, metrics, **kwargs)
 
     def _compute_advantage(self, batch, metrics):
-        require_trainable_responses(batch)
+        fields = tq.kv_batch_get(
+            keys=batch.keys, partition_id=batch.partition_id, select_fields=["response_mask"]
+        )
+        require_trainable_responses(fields["response_mask"])
         batch = super()._compute_advantage(batch, metrics)
         if self.runtime.per_turn_credit:
             apply_queue_per_turn_credit(batch)
         return batch
 
     def _update_actor(self, batch, metrics):
-        # rollout correction can reject the last trainable tokens after advantage calculation.
-        require_trainable_responses(batch)
-        skip_allowed, drop_allowed = trainer_inert_policy(self)
         rows = queue_rows(batch, per_turn=self.runtime.per_turn_credit)
+        skip_allowed, drop_allowed = trainer_inert_policy(self)
         dp_size = actor_dp_size(self)
         skip, keep, plan_metrics = plan_update(
             rows, skip_allowed=skip_allowed, drop_allowed=drop_allowed, dp_size=dp_size
@@ -137,6 +134,9 @@ def queue_rows(batch, *, per_turn=False):
         select_fields=["uid", "response_mask", "rm_scores", "advantages"]
         + (["extra_fields"] if per_turn else []),
     )
+    # Rollout correction can remove the last trainable token after advantage calculation.
+    # Validate this snapshot, not a cached earlier mask or a second queue read.
+    require_trainable_responses(fields["response_mask"])
     uids = [str(uid) for uid in fields["uid"]]  # TransferQueue gives a LinkedList, not ndarray
     turns = [None] * len(uids)
     if per_turn:
