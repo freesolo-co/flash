@@ -2,7 +2,8 @@
 
 Run with the pinned training interpreter: ``python -m flash.engine.worker.runtime.chalk_warmup
 --out NEW_DIRECTORY``. Requires the cached 9B Base config, not weights. Only the raw backend
-subdirectories are for reuse. chalk.json records the stack and fresh-process Triton replay proof.
+subdirectories are for reuse. Keep the output at its final absolute path: Triton 3.6 stores
+absolute paths in group manifests. chalk.json records the stack and fresh-process replay proof.
 """
 
 from __future__ import annotations
@@ -228,6 +229,24 @@ def _run(cache: Path, scratch: Path, *, reload: bool) -> dict:
     return result
 
 
+def _relocate_groups(tree: Path, builder: Path, destination: Path) -> None:
+    # Triton 3.6 FileCacheManager.get_group drops children whose absolute paths
+    # no longer exist. Rewrite just this bake's local, same-directory artifacts.
+    for group in (tree / "triton").rglob("__grp__*.json"):
+        directory = group.parent.relative_to(tree)
+        record = json.loads(group.read_text())
+        children = record["child_paths"]
+        for name, original in children.items():
+            if (
+                Path(name).name != name
+                or original != str(builder / directory / name)
+                or not (group.parent / name).is_file()
+            ):
+                raise RuntimeError("invalid Triton cache group member")
+            children[name] = str(destination / directory / name)
+        group.write_text(json.dumps(record))
+
+
 def bake(out: Path) -> None:
     out = out.absolute()
     if out.exists() or out.is_symlink():
@@ -242,9 +261,11 @@ def bake(out: Path) -> None:
         # Invalidate any absolute paths back into the builder before replaying a disposable copy.
         cache = build.rename(root / "cache")
         verify = shutil.copytree(cache, root / "verify")
+        _relocate_groups(verify, build, verify)
         replay = _run(verify, root / "reload", reload=True)
         if cold["identity"] != replay["identity"]:
             raise RuntimeError("cache identity changed on reload")
+        _relocate_groups(cache, build, out)
         proof = {**cold, "reload_compiles": replay["compiles"]}
         (cache / "chalk.json").write_text(json.dumps(proof, sort_keys=True) + "\n")
         cache.rename(out)

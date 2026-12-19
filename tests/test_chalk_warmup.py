@@ -12,6 +12,22 @@ import pytest
 from flash.engine.worker.runtime import chalk_warmup as warm
 
 
+@pytest.mark.parametrize("name", ["missing.cubin", "../other.cubin", "foreign.cubin"])
+def test_relocation_rejects_unknown_members(tmp_path, name):
+    old = tmp_path / "builder"
+    cache = tmp_path / "verify"
+    d = cache / "triton/key"
+    d.mkdir(parents=True)
+    (d / "foreign.cubin").touch()
+    (d.parent / "other.cubin").touch()
+    origin = tmp_path if name == "foreign.cubin" else old
+    (d / "__grp__example.json").write_text(
+        json.dumps({"child_paths": {name: str(origin / "triton/key" / name)}})
+    )
+    with pytest.raises(RuntimeError, match="group member"):
+        warm._relocate_groups(cache, old, cache)
+
+
 def test_only_exact_offline_9b_config():
     source = Mock()
     config = source.from_pretrained.return_value
@@ -119,12 +135,15 @@ def test_isolated_cold_and_fresh_reload_only_publish_verified_cache(monkeypatch,
         assert "HF_TOKEN" not in env
         triton = Path(env["TRITON_CACHE_DIR"])
         artifact = triton / "example.cubin"
+        group = triton / "__grp__example.json"
+        record = {"child_paths": {artifact.name: str(artifact)}}
         reload = bool(calls)
         if reload:
             assert timeout == 120
             assert not Path(calls[0]["TRITON_CACHE_DIR"]).exists()
             for key in (*warm.KERNEL_CACHE_ENV_SUBDIRS, "CUDA_CACHE_PATH", "XDG_CACHE_HOME"):
                 assert env[key] != calls[0][key]
+            assert json.loads(group.read_text()) == record
             assert artifact.read_bytes() == b"cold"
             artifact.write_bytes(b"reload")
         else:
@@ -132,6 +151,7 @@ def test_isolated_cold_and_fresh_reload_only_publish_verified_cache(monkeypatch,
             assert not artifact.exists()
             if fault != "empty":
                 artifact.write_bytes(b"cold")
+                group.write_text(json.dumps(record))
         calls.append(env)
         report = {
             "identity": {"sm": "sm90"},
@@ -161,6 +181,8 @@ def test_isolated_cold_and_fresh_reload_only_publish_verified_cache(monkeypatch,
     assert len(proof["engaged"]) == 11
     assert proof["compiles"] == 218
     assert proof["reload_compiles"] == 0
+    group = json.loads((out / "triton/__grp__example.json").read_text())
+    assert group["child_paths"] == {"example.cubin": str(out / "triton/example.cubin")}
     assert (out / "triton/example.cubin").read_bytes() == b"cold"
     assert os.environ["TRITON_CACHE_DIR"] == "unrelated"
     with pytest.raises(FileExistsError):
