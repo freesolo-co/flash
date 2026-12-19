@@ -17,20 +17,6 @@ import shutil
 import subprocess
 from collections.abc import Sequence
 
-from flash.engine.worker.train.entry.backend_common import (
-    CAUSAL_CONV1D_REQUIREMENT,
-    FLA_REQUIREMENT,
-    FLASH_QLA_REQUIREMENT,
-    TRANSFORMERS_INSTALL_REQUIREMENT,
-    VERL_FLASHINFER_REQUIREMENTS,
-    VERL_REQUIREMENT_NAME,
-    VERL_REQUIREMENT_URL,
-    VERL_VENV_PYTHON,
-    VERL_VENV_STAMP,
-    _install_causal_conv1d,
-    _install_flash_attn,
-)
-
 # ---------------------------------------------------------------------------
 # batched child-interpreter capability probe
 # answer independent questions in one child to pay one torch/verl import. child probes may import only
@@ -386,6 +372,22 @@ def resolve_verl_python(workdir: str, *, install_wandb: bool = False) -> str:
     preset = os.environ.get("FLASH_VERL_PYTHON", "").strip()
     if preset:
         return preset
+
+    # backend_common re-exports these capability helpers; only venv provisioning needs it.
+    from flash.engine.worker.train.entry.backend_common import (
+        CAUSAL_CONV1D_REQUIREMENT,
+        FLA_REQUIREMENT,
+        FLASH_QLA_REQUIREMENT,
+        TRANSFORMERS_INSTALL_REQUIREMENT,
+        VERL_FLASHINFER_REQUIREMENTS,
+        VERL_REQUIREMENT_NAME,
+        VERL_REQUIREMENT_URL,
+        VERL_VENV_PYTHON,
+        VERL_VENV_STAMP,
+        _install_causal_conv1d,
+        _install_flash_attn,
+    )
+
     venv = os.path.join(workdir, "verl-venv")
     py = os.path.join(venv, "bin", "python")
     stamp = os.path.join(venv, "flash-verl-requirement")

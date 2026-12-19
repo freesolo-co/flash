@@ -243,6 +243,7 @@ def parse_max_steps(value: Any) -> int | None:
 
 CONTROL_PLANE_OWNED_ENV_KEYS = frozenset(
     {
+        "FLASH_VERL_PYTHON",
         "RUN_ID",
         "HF_REPO",
         "FLASH_ARTIFACT_BLOB_ACCOUNT_URL",
