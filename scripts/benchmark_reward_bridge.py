@@ -122,6 +122,9 @@ def main():
         (32, 0, True, 0),
         (128, 0, True, 0),
         (128, 0, True, 25),
+        # A large generation need not saturate the pool: ~10 requests per grace period.
+        (128, 10, False, 0),
+        (128, 10, True, 0),
     ]
     results = [run_case(ref, n, gap, sync, args.repeats, cost) for n, gap, sync, cost in cases]
     print(json.dumps({"reference": BASE, "cases": results}, allow_nan=False))
