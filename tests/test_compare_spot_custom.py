@@ -55,11 +55,44 @@ def test_legacy_reports_are_descriptive_only(pair):
     assert "speedup" not in result
 
 
-def test_compare_recomputes_throughput(pair):
+@pytest.fixture
+def control(pair):
+    repeat = deepcopy(pair[0])
+    for i, report in enumerate([*pair, repeat]):
+        report.update(run_id=f"{i:032x}", initial_state_sha256="5" * 64)
+    return repeat
+
+
+def test_compare_recomputes_throughput(pair, control):
     pair[1]["input_tokens_s"] = -1
-    result = compare(*pair)
+    assert "speedup" not in compare(*pair)
+    result = compare(*pair, control=control)
     assert result["speedup"] == 2
     assert result["baseline"]["input_tokens_s"] == 225
+    control["steps"][1]["seconds"] = 2
+    assert compare(*pair, control=control)["speedup"] == 1.5
+
+
+def test_reference_drift_disqualifies_identical_candidate_outputs(pair, control):
+    control["warmup"]["loss"] += 1e-6
+    result = compare(*pair, control=control)
+    assert result["drift"] == ["control: warmup"]
+    assert "speedup" not in result
+
+
+@pytest.mark.parametrize(("repeat_s", "candidate_s"), [(3, 2.99), (2, 1.8), (3, 5)])
+def test_noise_and_slowdowns_do_not_qualify(pair, control, repeat_s, candidate_s):
+    control["steps"][1]["seconds"] = repeat_s
+    pair[1]["steps"][1]["seconds"] = candidate_s
+    assert "speedup" not in compare(*pair, control=control)
+
+
+def test_reused_run_or_different_optimizer_snapshot_cannot_pass(pair, control):
+    with pytest.raises(ValueError, match="independent"):
+        compare(*pair, control=deepcopy(pair[0]))
+    pair[1]["initial_state_sha256"] = "6" * 64
+    with pytest.raises(ValueError, match="initial optimizer"):
+        compare(*pair, control=control)
 
 
 @pytest.mark.parametrize("field", ["grad_norm", "loss"])

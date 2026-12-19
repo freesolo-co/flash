@@ -17,12 +17,16 @@ Select a single catalog model with `--model`. `scripts/bench_spot_models.py` pin
 
 ```sh
 model=Qwen/Qwen3.5-9B-Base
+export PYTHONHASHSEED=42
 python -m scripts.bench_spot_custom --model "$model" --reference "$ref/backend.py" --output reference
-python -m scripts.bench_spot_custom --model "$model" --output current
-python -m scripts.compare_spot_custom reference/report.json current/report.json
+python -m scripts.bench_spot_custom --model "$model" --initial reference/initial --output current
+python -m scripts.bench_spot_custom --model "$model" --initial reference/initial --reference "$ref/backend.py" --output repeat
+python -m scripts.compare_spot_custom reference/report.json current/report.json --control repeat/report.json
 ```
 
-Compare each directory's `report.json` on the same hardware. Set `PYTHONHASHSEED=42` before both processes start so unordered adapter settings serialize consistently. One optimizer step warms the runtime, followed by six timed sparse-answer updates. The comparison requires matching tokenized examples, initial trainable weights, warm-up loss and gradient norm, measured losses and gradient norms, final parameter and adapter digests, held-out log probabilities and generated IDs. It omits speedup when evidence is missing or differs. If the two arms differ, repeat the reference in another clean process to test reproducibility. The benchmark saves `final`, performs an extra control update and verifies that reloading `final` restores the trained scores. The control update and checkpoint I/O are outside the measured training window. This exercises the custom optimizer, not the built-in SFT or GRPO recipes.
+Run each arm in a fresh process on the same hardware. The first arm saves `initial`; all three restore that trusted local checkpoint, including optimizer and Torch RNG state, before warmup. One optimizer step warms the runtime, followed by six timed sparse-answer updates. The benchmark saves `final`, performs a control update and verifies that reloading `final` restores the trained scores. The control update and checkpoint I/O are outside the measured training window. This exercises the custom optimizer, not the built-in SFT or GRPO recipes.
+
+The comparison checks distinct run IDs, the shared state digest, tokenized examples, initial trainable weights, warm-up and measured losses and gradient norms, final parameter and adapter digests, held-out log probabilities and generated IDs. Without an independent reference repeat the report is descriptive only. With a repeat, `speedup` requires exact parity and at least 5% higher throughput than the faster reference, with a gain larger than the relative spread between the two references. This screens candidates for further testing, not release. Repeat in reversed order and across seeds before drawing conclusions.
 
 For inference, use the **same** `current/final/adapter` and `current/final/metadata.json` for both arms. No optimizer state is needed. Use a clean process per arm:
 

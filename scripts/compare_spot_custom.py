@@ -61,10 +61,13 @@ def validate(report):
     }
 
 
-def compare(baseline, candidate):
+def _pair(baseline, candidate, *, repeat):
     rates = [validate(r) for r in (baseline, candidate)]
-    if baseline["backend_sha256"] != REFERENCE or candidate["backend_sha256"] == REFERENCE:
-        raise ValueError("expected 95bef359 followed by a distinct candidate")
+    if (
+        baseline["backend_sha256"] != REFERENCE
+        or (candidate["backend_sha256"] == REFERENCE) != repeat
+    ):
+        raise ValueError("expected 95bef359 for the baseline and control, and a distinct candidate")
     identity = ("model", "revision", "gpu", "torch", "cuda", "seed")
     for key in identity:
         if not baseline[key] or baseline[key] != candidate[key]:
@@ -85,8 +88,35 @@ def compare(baseline, candidate):
         drift.extend(f"step {i} {k}" for k in ("loss", "grad_norm") if a[k] != b[k])
     result = {k: baseline[k] for k in identity}
     result.update(baseline=rates[0], candidate=rates[1], drift=drift, steps=len(baseline["steps"]))
-    if not drift:
-        result["speedup"] = rates[1]["input_tokens_s"] / rates[0]["input_tokens_s"]
+    return result
+
+
+def compare(baseline, candidate, *, control=None):
+    result = _pair(baseline, candidate, repeat=False)
+    if control is None:
+        result["screen"] = "no reference repeat"
+        return result
+    repeat = _pair(baseline, control, repeat=True)
+    result["control"] = repeat["candidate"]
+    result["drift"].extend(f"control: {key}" for key in repeat["drift"])
+    reports = (baseline, control, candidate)
+    ids = [r.get("run_id", "") for r in reports]
+    if not all(re.fullmatch("[0-9a-f]{32}", i) for i in ids) or len(set(ids)) != 3:
+        raise ValueError("expected three independent run IDs")
+    states = [r.get("initial_state_sha256", "") for r in reports]
+    if not all(re.fullmatch("[0-9a-f]{64}", s) for s in states) or len(set(states)) != 1:
+        raise ValueError("expected identical initial optimizer and RNG state")
+    if result["drift"]:
+        result["screen"] = "numerical or output mismatch"
+        return result
+    # A screening rule, not a confidence interval. Compare against the faster reference.
+    low, high = sorted(result[k]["input_tokens_s"] for k in ("baseline", "control"))
+    result["reference_spread"] = high / low - 1
+    ratio = result["candidate"]["input_tokens_s"] / high
+    if ratio >= 1.05 and ratio > high / low:
+        result.update(screen="promising", speedup=ratio)
+    else:
+        result["screen"] = "below threshold or within reference variation"
     return result
 
 
@@ -94,9 +124,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("--control", type=Path, help="independent reference repeat for screening")
     args = parser.parse_args()
     try:
-        result = compare(*(json.loads(p.read_text()) for p in (args.baseline, args.candidate)))
+        result = compare(
+            json.loads(args.baseline.read_text()),
+            json.loads(args.candidate.read_text()),
+            control=json.loads(args.control.read_text()) if args.control else None,
+        )
         print(json.dumps(result, allow_nan=False, indent=2))
     except (ValueError, KeyError, OSError, TypeError, OverflowError) as exc:
         parser.error(str(exc))

@@ -45,6 +45,19 @@ def initial_parameters(worker):
     return digest.hexdigest()
 
 
+def restore_start(worker, initial):
+    """Use the same local, trusted optimizer and RNG snapshot even on its creating arm."""
+    if initial is None:
+        _call(worker, "save_checkpoint", name="initial")
+        initial = worker.checkpoint_dir / "initial"
+    worker.zero_grad()
+    metadata = worker.restore_checkpoint(initial)["checkpoint"]
+    if metadata["name"] != "initial" or metadata["parameter_sha256"] != initial_parameters(worker):
+        raise ValueError("initial checkpoint did not restore the expected trainable parameters")
+    with (initial / "state.pt").open("rb") as state:
+        return hashlib.file_digest(state, "sha256").hexdigest()
+
+
 def exercise(worker, steps, synchronize):
     rows = list(_examples(worker))
     inputs = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
@@ -157,9 +170,13 @@ def run(args):
     )
     torch.cuda.synchronize()
     load_s = time.perf_counter() - start
+    initial_state = restore_start(worker, args.initial)
+    torch.cuda.synchronize()
     torch.cuda.reset_peak_memory_stats()
     results = exercise(worker, args.steps, torch.cuda.synchronize)
     report = {
+        "run_id": os.urandom(16).hex(),
+        "initial_state_sha256": initial_state,
         "model": args.model,
         "revision": REVISIONS[args.model],
         "seed": 42,
@@ -181,6 +198,9 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--steps", type=int, default=6)
     parser.add_argument("--reference", type=Path, help="95bef359 backend for the baseline only")
+    parser.add_argument(
+        "--initial", type=Path, help="trusted initial checkpoint from the first arm"
+    )
     opts = parser.parse_args()
     if opts.steps < 2:
         parser.error("require at least two measured steps")

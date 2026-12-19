@@ -7,7 +7,7 @@ import pytest
 
 from flash.core.catalog import MODELS
 from scripts import bench_spot_serve as serve
-from scripts.bench_spot_custom import exercise
+from scripts.bench_spot_custom import exercise, initial_parameters, restore_start
 from scripts.bench_spot_models import REVISIONS, checkpoint_identity
 
 
@@ -94,7 +94,23 @@ def test_custom_optimizer_checkpoint_reload_and_generation(tmp_path):
         model.requires_grad_(False)
         model.model.layers[0].self_attn.v_proj.requires_grad_(True)
         backend = TorchBackend(model, codec, checkpoint_dir=tmp_path)
+        initial = restore_start(backend, None)
+        rng = torch.get_rng_state()
         result = exercise(backend, 2, lambda: None)
+        assert backend.optimizer.state
+        torch.manual_seed(88)
+        assert restore_start(backend, tmp_path / "initial") == initial
+        assert torch.equal(torch.get_rng_state(), rng)
+        assert not backend.optimizer.state
+        assert initial_parameters(backend) == result["initial_parameter_sha256"]
+        backend.checkpoint_dir = tmp_path / "repeat"
+        backend.checkpoint_dir.mkdir()
+        repeat = exercise(backend, 2, lambda: None)
+        for key in ("warmup", "parameter_sha256", "probe_logprobs", "generated_ids"):
+            assert result[key] == repeat[key]
+        for first, second in zip(result["steps"], repeat["steps"], strict=True):
+            assert first["loss"] == second["loss"]
+            assert first["grad_norm"] == second["grad_norm"]
     assert len(result["steps"]) == 2
     assert result["restore_verified"]
     assert result["warmup"]["grad_norm"] > 0
