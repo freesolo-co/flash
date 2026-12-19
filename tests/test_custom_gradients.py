@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -58,6 +59,90 @@ def client_and_backend(tmp_path, monkeypatch):
         "flash.custom.client.ApiClient", lambda *args, **kwargs: InProcessHTTP(session)
     )
     return TrainingClient("http://localhost", api_key="test"), backend
+
+
+def test_sparse_bf16_targets_share_one_normalizer_and_preserve_gradient(
+    client_and_backend, monkeypatch
+):
+    _, backend = client_and_backend
+    backend.model.bfloat16()
+    direct = copy.deepcopy(backend.model)
+    tokens = [1, 4, 3, 2, 4, 6]
+    positions = [1, 4]
+    targets = [[2, 1], [4, 5]]
+    weights = [[0.25, -0.5], [1.0, 0.75]]
+    row = Datum(tokens, weights, targets, target_positions=positions)
+    logits = direct(torch.tensor([tokens[:-1]])).logits[0].float()[positions]
+    normalizer = torch.logsumexp(logits, -1, keepdim=True)
+    expected = logits.gather(-1, torch.tensor(targets)) - normalizer
+    (-(expected * torch.tensor(weights)).sum()).backward()
+    values, indices = logits.topk(2)
+    calls = []
+    original = torch.logsumexp
+
+    def tracked(tensor, *args, **kwargs):
+        calls.append(tensor.shape)
+        return original(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "logsumexp", tracked)
+    result = backend.forward([row], top_k=2)["outputs"][0]
+    assert calls == [(2, 7)]
+    assert result["logprobs"] == expected.tolist()
+    assert result["top_logprobs"] == [
+        [{"token": t, "logprob": p} for t, p in zip(ids, probs, strict=True)]
+        for ids, probs in zip(indices.tolist(), (values - normalizer).tolist(), strict=True)
+    ]
+    backend.forward_backward([row])
+    assert torch.equal(backend.model.projection.weight.grad, direct.projection.weight.grad)
+
+
+@pytest.mark.parametrize("temperature", [0.0, 0.7])
+def test_sample_releases_scores_and_scores_only_completion(
+    client_and_backend, monkeypatch, temperature
+):
+    _, backend = client_and_backend
+    prompt, completion = [1, 2, 3, 4], [6, 2, 0]
+    backend.tokenizer = SimpleNamespace(
+        eos_token_id=0, pad_token_id=0, decode=lambda ids, **kwargs: "text"
+    )
+    tokens = torch.tensor([prompt + completion])
+    logits = backend.model(tokens[:, :-1]).logits[0].float()
+    expected = logits.gather(-1, tokens[0, 1:, None]) - logits.logsumexp(-1, keepdim=True)
+    scores = torch.arange(21).reshape(3, 7).float() / 7
+    behavior = [float(s.log_softmax(0)[t]) for s, t in zip(scores, completion, strict=True)]
+    refs = []
+
+    def generate(*, generation_config, **kwargs):
+        assert generation_config.output_scores == bool(temperature)
+        result = tuple(s[None].clone() for s in scores) if temperature else None
+        if result:
+            refs.extend(weakref.ref(t) for t in result)
+        return SimpleNamespace(sequences=tokens, scores=result)
+
+    def check_released(_module, _args):
+        assert all(ref() is None for ref in refs)
+
+    def check_window(tensor, *args, **kwargs):
+        assert tensor.shape == (len(completion), 7)
+        return tensor.logsumexp(*args, **kwargs)
+
+    backend.model.register_forward_pre_hook(check_released)
+    monkeypatch.setattr(backend.model, "generate", generate, raising=False)
+    monkeypatch.setattr(torch, "logsumexp", check_window)
+    result = backend.sample(prompt, 3, temperature, 2)
+    assert (
+        result["sequences"]
+        == [
+            {
+                "tokens": completion,
+                "text": "text",
+                "logprobs": expected[len(prompt) - 1 :, 0].tolist(),
+                "sampling_logprobs": behavior if temperature else [0.0] * 3,
+                "finish_reason": "stop",
+            }
+        ]
+        * 2
+    )
 
 
 def test_two_pass_cross_sequence_loss_has_exact_direct_autograd_gradient(client_and_backend):

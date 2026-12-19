@@ -132,31 +132,38 @@ class TorchBackend:
             "mm_token_type_ids": (ids == self._image_pad_id()).int(),
         }
 
-    def _logprobs(self, tokens, target_tokens=None, vision=None, target_positions=None):
-        """Logprobs of the targets: the next token ([T]) or a [T, K] target matrix.
-
-        target_positions keeps only those positions' rows (T becomes len(target_positions)).
-        """
+    def _logprobs(self, tokens, target_tokens=None, vision=None, target_positions=None, *, top_k=0):
+        """Return target logprobs and optional top-k, never the full vocabulary matrix."""
         import torch
 
         ids = self._tensor(tokens)
         inputs = ids[:, :-1]
-        logits = (
-            self.model(input_ids=inputs, use_cache=False, **self._vision_kwargs(inputs, vision))
-            .logits[0]
-            .float()
-        )
-        next_tokens = ids[0, 1:, None].to(logits.device)
+        logits = self.model(
+            input_ids=inputs, use_cache=False, **self._vision_kwargs(inputs, vision)
+        ).logits[0]
         if target_positions is not None:
-            rows = torch.tensor(target_positions, device=logits.device, dtype=torch.long)
-            logits, next_tokens = logits[rows], next_tokens[rows]
+            # Validated positions are strictly increasing. Select before upcasting so a
+            # single answer position doesn't need an FP32 copy of the entire prompt.
+            rows = (
+                target_positions
+                if isinstance(target_positions, slice)
+                else torch.tensor(target_positions, device=logits.device, dtype=torch.long)
+            )
+            logits = logits[rows]
+        logits = logits.float()
         if target_tokens is None:
-            targets = next_tokens
+            targets = ids[0, 1:, None].to(logits.device)
+            if target_positions is not None:
+                targets = targets[rows]
         else:
             targets = torch.tensor(target_tokens, device=logits.device, dtype=torch.long)
-        # gather targets and one normalizer per position; never copy a vocabulary row each.
-        selected = logits.gather(-1, targets) - torch.logsumexp(logits, dim=-1, keepdim=True)
-        return (selected.squeeze(-1) if target_tokens is None else selected), logits
+        normalizer = torch.logsumexp(logits, dim=-1, keepdim=True)
+        selected = logits.gather(-1, targets) - normalizer
+        top = None
+        if top_k:
+            values, indices = logits.topk(top_k, dim=-1)
+            top = (indices, values - normalizer)
+        return (selected.squeeze(-1) if target_tokens is None else selected), top
 
     def forward(self, data, top_k=0):
         import torch
@@ -164,13 +171,12 @@ class TorchBackend:
         outputs = []
         with torch.no_grad():
             for row in data:
-                logprobs, logits = self._logprobs(
-                    row.tokens, row.target_tokens, row.vision, row.target_positions
+                logprobs, top = self._logprobs(
+                    row.tokens, row.target_tokens, row.vision, row.target_positions, top_k=top_k
                 )
                 output = {"logprobs": logprobs.cpu().tolist()}
-                if top_k:
-                    values, indices = logits.topk(top_k, dim=-1)
-                    values -= torch.logsumexp(logits, dim=-1, keepdim=True)
+                if top is not None:
+                    indices, values = top
                     output["top_logprobs"] = [
                         [{"token": t, "logprob": p} for t, p in zip(ids, probs, strict=True)]
                         for ids, probs in zip(indices.tolist(), values.tolist(), strict=True)
@@ -246,7 +252,8 @@ class TorchBackend:
                     eos_token_id=self.tokenizer.eos_token_id,
                     pad_token_id=self.tokenizer.pad_token_id or self.tokenizer.eos_token_id,
                     return_dict_in_generate=True,
-                    output_scores=True,
+                    # Greedy behavior has log probability zero; never retain its vocab scores.
+                    output_scores=temperature > 0,
                 )
                 prompt_ids = self._tensor(prompt)
                 generated = self.model.generate(
@@ -257,18 +264,27 @@ class TorchBackend:
                 )
                 tokens = generated.sequences[0].tolist()
                 completion = tokens[len(prompt) :]
-                policy, _ = self._logprobs(tokens, vision=vision)
-                behavior = [
-                    torch.log_softmax(scores[0].float(), dim=-1)[token].item()
-                    if temperature
-                    else 0.0
-                    for scores, token in zip(generated.scores, completion, strict=True)
-                ]
+                if temperature:
+                    # Keep only the selected scalars, not views holding a full vocabulary
+                    # per token. Transfer once instead of synchronizing after every token.
+                    behavior = torch.stack(
+                        [
+                            torch.log_softmax(scores[0].float(), dim=-1)[token].clone()
+                            for scores, token in zip(generated.scores, completion, strict=True)
+                        ]
+                    ).tolist()
+                else:
+                    behavior = [0.0] * len(completion)
+                # Release generation scores and KV state before the policy forward.
+                del generated
+                policy, _ = self._logprobs(
+                    tokens, vision=vision, target_positions=slice(len(prompt) - 1, None)
+                )
                 sequences.append(
                     {
                         "tokens": completion,
                         "text": self.tokenizer.decode(completion, skip_special_tokens=False),
-                        "logprobs": policy[len(prompt) - 1 :].tolist(),
+                        "logprobs": policy.tolist(),
                         "sampling_logprobs": behavior,
                         "finish_reason": "stop"
                         if completion[-1] == self.tokenizer.eos_token_id
