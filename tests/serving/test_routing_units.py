@@ -315,12 +315,33 @@ class Clock:
         return self.now
 
 
+def test_default_resolver_does_not_share_inflight_lookups() -> None:
+    responses = iter([RESOLVE_BODY, {**RESOLVE_BODY, "id": "r2"}])
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = next(responses)
+        await asyncio.sleep(0)
+        return httpx.Response(200, json=body)
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            resolver = RouterResolver("https://b.test/", "key", client=client)
+            first, second = await asyncio.gather(
+                resolver.resolve("org-A", "support"), resolver.resolve("org-A", "support")
+            )
+            assert first is not None
+            assert second is not None
+            assert {first.id, second.id} == {"r1", "r2"}
+
+    asyncio.run(run())
+
+
 def _resolver(handler: Any, clock: Clock) -> RouterResolver:
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    return RouterResolver("https://b.test/", "key", client=client, clock=clock)
+    return RouterResolver("https://b.test/", "key", client=client, ttl_seconds=30, clock=clock)
 
 
-def test_resolver_caches_for_30_seconds_and_coalesces_misses() -> None:
+def test_opt_in_resolver_caches_for_30_seconds_and_coalesces_misses() -> None:
     calls: list[dict[str, Any]] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:

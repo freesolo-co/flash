@@ -512,24 +512,51 @@ def test_upstream_error_status_is_passed_through_and_logged(stream: bool) -> Non
     assert log.rows[0]["error"] == "upstream_error"
 
 
-def test_unknown_router_is_404_and_resolution_is_cached() -> None:
-    backend = Backend(None)
-    client, log, _, _, _ = _client(backend)
-
-    assert _chat(client).status_code == 404
-    assert _chat(client).status_code == 404
-    assert len(backend.resolves) == 1
-    assert log.rows == []
-
-
-def test_resolution_is_cached_across_requests() -> None:
+def test_recreated_slug_sends_per_call_key_only_to_new_provider() -> None:
     backend = Backend(_config(enabled=False))
     client, log, _, _, _ = _client(backend)
 
-    for _ in range(3):
-        assert _chat(client).status_code == 200
-    assert len(backend.resolves) == 1
-    assert len(log.rows) == 3
+    assert _chat(client).headers[ROUTED_MODEL_HEADER] == "openai:gpt-5"
+    backend.config = {
+        **_config(enabled=False),
+        "id": "router-2",
+        "current": {"provider": "google", "model": "gemini"},
+    }
+    response = _chat(client, headers={"X-Freesolo-Provider-Key": "new-key"})
+
+    assert response.headers[ROUTED_MODEL_HEADER] == "google:gemini"
+    assert backend.resolves == [{"org_id": ORG, "slug": "support"}] * 2
+    forwarded = [
+        (body["provider"], headers.get("x-freesolo-provider-key"))
+        for body, headers in backend.upstream
+    ]
+    assert forwarded == [("openai", None), ("google", "new-key")]
+    assert [row["router_id"] for row in log.rows] == ["router-1", "router-2"]
+
+
+def test_disabling_routing_skips_scorer_on_next_request() -> None:
+    backend = Backend(_config())
+    client, log, _, _, pool = _client(backend)
+
+    assert _chat(client).headers[ROUTED_MODEL_HEADER] == f"freesolo:{QWEN}"
+    backend.config = _config(enabled=False)
+    assert _chat(client).headers[ROUTED_MODEL_HEADER] == "openai:gpt-5"
+    assert log.rows[-1]["decision"]["reason"] == "routing_disabled"
+    assert [model for model, _ in pool.calls] == [SCORER, QWEN]
+
+
+def test_missing_or_invalid_resolution_never_reuses_last_provider() -> None:
+    backend = Backend(_config(enabled=False))
+    client, log, _, _, _ = _client(backend)
+
+    assert _chat(client).status_code == 200
+    backend.config = {}
+    assert _chat(client).status_code == 503
+    backend.config = None
+    assert _chat(client).status_code == 404
+    assert len(backend.upstream) == len(log.rows) == 1
+    backend.config = _config(enabled=False)
+    assert _chat(client).status_code == 200
 
 
 def test_router_requires_routing_services() -> None:
