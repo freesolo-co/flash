@@ -35,7 +35,9 @@ The reports identify the adapter by configuration and weight digests, not by a l
 
 ## Built-in worker runs
 
-Use a fresh Flash training container on an existing single-GPU Spot worker for **each** invocation. Provide the full pinned snapshot in its local Hugging Face cache, a preinstalled `FLASH_VERL_PYTHON`, only loopback networking, and a new empty `/tmp` mount. Do not mount credentials or a checkpoint handoff. Override the managed bootstrap command. These runs call the SFT and GRPO training entry points directly, without remote submissions or external rewards.
+Use a fresh Flash training container on an existing single-GPU Spot worker for **each** invocation. Override the managed bootstrap command. Mount the checkout read-only, with its root as the working directory and on `PYTHONPATH`. Mount the complete Hugging Face cache separately, including blobs and snapshot symlink targets. Use a preinstalled `FLASH_VERL_PYTHON`, loopback-only networking and a new empty, disk-backed `/tmp` mount sized for local checkpoints. Do not mount credentials, a checkpoint handoff or a precreated `/tmp/benchmark` subdirectory. If using ephemeral storage, copy results to a separate persistent output mount before the container exits.
+
+These runs call the SFT and GRPO entry points directly without remote submissions or external rewards. CPU smoke uses catalog sizing. GPU runs additionally read the pinned snapshot's config, weight index and safetensors headers, validate the shape against the catalog and repeat admission with exact revision geometry. Missing shards or mismatched geometry stop the run before training.
 
 ```sh
 python -m scripts.bench_spot_worker --model Qwen/Qwen3.5-9B-Base --algorithm sft --gpu H100

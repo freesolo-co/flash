@@ -115,8 +115,54 @@ def require_isolation():
     )
 
 
+def offline_admission(spec):
+    """Use the pinned snapshot's tensor headers instead of the unreachable Hub API."""
+    from math import prod
+
+    from huggingface_hub import snapshot_download
+    from safetensors import safe_open
+
+    from flash.core.catalog import MODELS
+    from flash.engine.plan import model_config_probe, vram
+
+    revision = REVISIONS[spec.model]
+    if revision != spec.model_revision:
+        raise ValueError("unexpected benchmark revision")
+    snapshot = Path(snapshot_download(spec.model, revision=revision, local_files_only=True))
+    if snapshot.name != revision:
+        raise ValueError("snapshot is not the requested pin")
+    config = json.loads((snapshot / "config.json").read_text())
+    index = json.loads((snapshot / "model.safetensors.index.json").read_text())["weight_map"]
+    counts = 0
+    shards = set(index.values())
+    if not shards or shards != {p.name for p in snapshot.glob("*.safetensors")}:
+        raise ValueError("incomplete or unexpected snapshot shards")
+    for filename in shards:
+        with safe_open(snapshot / filename, framework="np") as handle:
+            keys = set(handle.keys())
+            if keys != {k for k, v in index.items() if v == filename}:
+                raise ValueError("safetensors index does not match local weights")
+            counts += sum(prod(handle.get_slice(k).get_shape()) for k in keys)
+    geometry = (counts / 1e9, *vram._config_geometry(config))
+    if min(geometry) <= 0 or model_config_probe._config_mismatches(MODELS[spec.model], *geometry):
+        raise ValueError("incomplete or incompatible pinned model geometry")
+    # Single-use process: seed the same SHA-keyed memo used by SFT and GRPO launchers.
+    model_config_probe._CONFIG_PROBE_MEMO[spec.model, revision] = geometry
+    need = required_vram_gb(
+        spec.model,
+        spec.algorithm,
+        train=spec.train,
+        thinking=spec.thinking,
+        model_revision=revision,
+    )
+    if need > get_gpu_info(spec.gpu.type).vram_gb:
+        raise ValueError(f"pinned snapshot requires {need} GB on one card")
+    return need
+
+
 def train(spec, env):
     require_isolation()
+    pinned_need = offline_admission(spec)
     import torch
 
     from flash.engine.worker.perf import preflight_gpu_occupancy
@@ -139,7 +185,7 @@ def train(spec, env):
         run(context=context)
     finally:
         context.close()
-    return collect(spec, Path("/tmp"))
+    return {"pinned_vram_gb": pinned_need, **collect(spec, Path("/tmp"))}
 
 
 def collect(spec, tmp):

@@ -106,6 +106,72 @@ def test_isolation_refuses_network_and_stale_tmp(monkeypatch, tmp_path):
         bench.require_isolation()
 
 
+@pytest.mark.parametrize("algorithm", ["sft", "grpo"])
+def test_offline_pinned_geometry_reaches_worker_sizing(tmp_path, monkeypatch, capsys, algorithm):
+    from dataclasses import replace
+
+    import numpy as np
+    from safetensors.numpy import save_file
+
+    from flash.core.catalog import MODELS, resolve_vocab_size
+    from flash.engine.plan import model_config_probe, vram
+    from flash.engine.worker.train.rl.launch.verl_config import resolve_gpu_mem_util
+
+    spec = bench.make_spec(MODEL, algorithm, "H100", 4)
+    revision = spec.model_revision
+    model = replace(MODELS[MODEL], params_b=1024**2 / 1e9)
+    monkeypatch.setitem(MODELS, MODEL, model)
+    monkeypatch.setattr(model_config_probe, "_CONFIG_PROBE_MEMO", {})
+    monkeypatch.setattr(
+        vram, "fetch_hf_model_geometry", lambda *_a, **_kw: pytest.fail("Hub access")
+    )
+    snapshot = tmp_path / revision
+    snapshot.mkdir()
+    config = {
+        "vocab_size": model.vocab_size,
+        "hidden_size": model.hidden_size,
+        "num_hidden_layers": model.num_layers,
+        "num_attention_heads": model.num_attention_heads,
+    }
+    (snapshot / "config.json").write_text(json.dumps({"text_config": config}))
+    (snapshot / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": "model.safetensors"}})
+    )
+    save_file({"w": np.zeros((1024, 1024), dtype=np.float16)}, snapshot / "model.safetensors")
+
+    def local(repo_id, *, revision, local_files_only):
+        assert repo_id == MODEL
+        assert revision == spec.model_revision
+        assert local_files_only
+        return str(snapshot)
+
+    monkeypatch.setattr("huggingface_hub.snapshot_download", local)
+    assert 0 < bench.offline_admission(spec) <= 80
+    assert resolve_vocab_size(MODEL, revision) == model.vocab_size
+    assert vram.resolve_params_b(MODEL, revision) == model.params_b
+    if algorithm == "grpo":
+        inp = {
+            "model_id": MODEL,
+            "model_revision": revision,
+            "engine_len": 256,
+            "group_size": 4,
+            "lora_rank": 8,
+        }
+        util = resolve_gpu_mem_util(
+            inp, gpu_type="H100", n_gpus=1, fp8_kv=True, sleep_unsupported=False
+        )
+        assert util > 0
+        assert "rollout engine budget" in capsys.readouterr().out
+    (snapshot / "config.json").write_text(json.dumps({**config, "vocab_size": 1}))
+    with pytest.raises(ValueError, match="incompatible pinned model geometry"):
+        bench.offline_admission(spec)
+    (snapshot / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": "missing.safetensors"}})
+    )
+    with pytest.raises(ValueError, match="unexpected snapshot shards"):
+        bench.offline_admission(spec)
+
+
 def test_collect_requires_fresh_run_and_full_grpo_journal(tmp_path):
     spec = bench.make_spec(MODEL, "grpo", "H100", 4)
     output = tmp_path / "worker"
