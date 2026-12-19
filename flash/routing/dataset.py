@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from flash.routing.prompt import render_request
+from flash.routing.prompt import render_request, supports_text_routing
 
 EVAL_FRACTION = 0.2
 MIN_EVAL = 50
@@ -175,6 +175,9 @@ def parse_row(row: Any, index: int, current_model: str) -> LoggedRequest | None:
         return None
     request = replay_request(payload)
     if not isinstance(request.get("messages"), list) or not request["messages"]:
+        return None
+    # Filter before deduplication, replay, and the train/eval split, including older logs.
+    if not supports_text_routing(request):
         return None
     response = row.get("response_payload", row.get("response"))
     answer = answer_text(response)

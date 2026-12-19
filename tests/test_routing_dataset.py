@@ -86,6 +86,27 @@ def test_parse_keeps_replayable_fields_and_skips_unusable_rows():
     assert (rows[1].prompt_tokens, rows[1].completion_tokens) == (7, 5)
 
 
+@pytest.mark.parametrize("kind", ["image_url", "image", "input_image", "input_audio", "file"])
+def test_multimodal_requests_never_reach_replay_or_judge(kind):
+    text = {"type": "text", "text": "What does this show?"}
+    request = {
+        "messages": [
+            {
+                "role": "user",
+                "content": [text, {"type": kind, kind: {"url": "https://test.invalid/x"}}],
+            },
+            {"role": "user", "content": "Explain."},
+        ]
+    }
+    total, rows = dataset.parse_dataset(
+        [_line(0, request_payload=request), _line(1, content=[text])], "gpt-x"
+    )
+    assert total == 2
+    assert [row.id for row in rows] == ["r1"]
+    with pytest.raises(ValueError, match="text-only"):
+        labels.judge_messages(request, "reference", "candidate")
+
+
 def test_parse_dedupes_keeping_the_oldest_and_orders_by_time():
     lines = [_line(5, content="same"), _line(1, content="same"), _line(3)]
     _, rows = dataset.parse_dataset(lines, "gpt-x")

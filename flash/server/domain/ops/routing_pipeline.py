@@ -22,7 +22,7 @@ from typing import Protocol
 from flash.routing import dataset as round_dataset
 from flash.routing import labels
 from flash.routing.metrics import CandidateOutcome, EvalRow, compute_metrics
-from flash.routing.prompt import scorer_messages, scorer_user_prompt
+from flash.routing.prompt import scorer_messages, scorer_user_prompt, supports_text_routing
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +189,13 @@ class RoundExecution:
         path = self.folder / "split.json"
         if path.is_file():
             saved = json.loads(path.read_text())
+            # Never resume a pre-filter split with unsupported examples or reuse its labels.
+            if any(
+                not supports_text_routing(row["request"])
+                for group in ("train", "eval")
+                for row in saved[group]
+            ):
+                raise RoundAborted("saved split contains non-text requests; start a new round")
         else:
             total, rows = round_dataset.parse_dataset(
                 self.io.fetch_dataset(self.spec.dataset_url), self.spec.current["model"]

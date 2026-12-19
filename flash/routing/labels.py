@@ -10,7 +10,7 @@ import json
 import math
 from typing import Any
 
-from flash.routing.prompt import render_request
+from flash.routing.prompt import render_request, supports_text_routing
 
 JUDGE_SYSTEM_PROMPT = (
     "You compare two answers to the same request. Answer A comes from the reference model the "
@@ -27,6 +27,8 @@ _VERDICTS = {"a": False, "b": True, "tie": True}
 
 
 def _judge_request(request: dict[str, Any]) -> str:
+    if not supports_text_routing(request):
+        raise ValueError("the routing judge requires text-only messages")
     # The scorer intentionally sees only tool names. The judge needs the actual constraints.
     constraints = {
         field: request[field]

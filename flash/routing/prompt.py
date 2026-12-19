@@ -19,6 +19,28 @@ SYSTEM_PROMPT = (
 MAX_REQUEST_CHARS = 6000
 
 
+def supports_text_routing(body: dict[str, Any]) -> bool:
+    """Only route requests the scorer and pairwise judge can both see in full."""
+    for message in body.get("messages") or []:
+        if not isinstance(message, dict) or message.get("audio") is not None:
+            return False
+        content = message.get("content")
+        if content is None or isinstance(content, str):  # tool calls can have null content
+            continue
+        if not isinstance(content, list):
+            return False
+        for part in content:
+            if isinstance(part, str):
+                continue
+            if not (
+                isinstance(part, dict)
+                and part.get("type", "text") in ("text", "input_text", "output_text")
+                and isinstance(part.get("text"), str)
+            ):
+                return False
+    return True
+
+
 def _content_text(content: Any) -> str:
     if content is None:
         return ""

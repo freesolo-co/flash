@@ -344,6 +344,23 @@ def test_round_replays_judges_trains_scores_and_reports_metrics():
     assert row["scorer_run_id"] == "scorer-run"
 
 
+@pytest.mark.parametrize("group", ["train", "eval"])
+def test_resume_rejects_legacy_multimodal_split_before_paid_work(group):
+    io, posts = FakeIO(), Posts()
+    routing_rounds.submit(_body(), INTERNAL)
+    folder = routing_rounds.rounds_dir() / "round-1"
+    folder.mkdir(parents=True, exist_ok=True)
+    split = {"train": [], "eval": []}
+    split[group].append({"request": {"messages": [{"content": [{"type": "image_url"}]}]}})
+    (folder / "split.json").write_text(json.dumps(split))
+    _drain(_runner(io, posts))
+    assert not io.chats
+    assert not io.judged
+    assert not io.submitted
+    assert posts.final()[0]["status"] == "failed"
+    assert "non-text" in posts.final()[0]["error"]
+
+
 def test_round_resumes_after_a_restart_without_redoing_recorded_work():
     io, posts = FakeIO(), Posts()
     io.wait_effect = RoundStopped("plane stepping down")
