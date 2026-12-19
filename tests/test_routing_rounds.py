@@ -425,10 +425,13 @@ def test_a_stale_owner_loses_the_round_to_another_runner():
 
 def test_reclaimed_owner_discards_late_results_and_stops_issuing_requests(monkeypatch):
     monkeypatch.setenv(routing_pipeline.CONCURRENCY_ENV, "1")
-    io, posts = FakeIO(), Posts()
+    io, posts = FakeIO(_lines(100)), Posts()
+    io.usage = (1_000_000, 750_000)  # $0.25 each, much more than the reservation
     first = _runner(io, posts)
-    second = _runner(io)
-    routing_rounds.submit(_body(), INTERNAL)
+    second = _runner(io, posts)
+    body = _body()
+    body["router"]["candidates"] = [SMALL]
+    routing_rounds.submit(body, INTERNAL)
     now = time.time()
     row = first._claim(now)
     original = io.chat
@@ -443,6 +446,49 @@ def test_reclaimed_owner_discards_late_results_and_stops_issuing_requests(monkey
     assert not (routing_rounds.rounds_dir() / "round-1" / "replay.jsonl").exists()
     assert not posts.final()
     assert not io.submitted
+
+    # The successor must retry the missing answer, but the lost owner's actual spend
+    # still counts. The 101st call would exceed $25 and must not be dispatched.
+    io.chat = original
+    second.execute(routing_rounds.get_row("round-1"), threading.Event())
+    assert len(io.chats) == 100
+    assert io.chats[0] == io.chats[1]
+    assert "replay cost cap" in posts.final()[0]["error"]
+    assert not io.judged
+    assert not io.submitted
+
+
+def test_restart_keeps_reservation_for_interrupted_request(monkeypatch, tmp_path):
+    body = _body()
+    body["router"]["candidates"] = [SMALL]
+    spec = routing_pipeline.RoundSpec(
+        "round-1", "org-1", body["router"]["project_id"], body["router"], body["dataset_url"]
+    )
+    io = FakeIO(_lines(100))
+
+    def execution():
+        return routing_pipeline.RoundExecution(
+            spec, io, tmp_path, update=lambda **kw: None, stopped=lambda: False
+        )
+
+    train, _ = execution().prepare()
+    # A restarted process may have no usage or result from an already dispatched call.
+    monkeypatch.setattr(routing_pipeline, "REPLAY_BUDGET_USD", 0.00002)  # one reservation
+    original = io.chat
+
+    def interrupt(*args):
+        # The reservation must be durable before dispatch, not just in a finally block.
+        assert json.loads((tmp_path / "replay_budget.json").read_text()) == {"fleet_usd": 0.00002}
+        original(*args)
+        raise RoundStopped("lost before receiving usage")
+
+    io.chat = interrupt
+    with pytest.raises(RoundStopped):
+        execution().replay(train[:1])
+    io.chat = original
+    with pytest.raises(RoundAborted, match="replay cost cap"):
+        execution().replay(train[:1])
+    assert len(io.chats) == 1
 
 
 @pytest.mark.parametrize("status", [404, 409, 503, None])
@@ -550,6 +596,28 @@ def test_budget_counts_final_replay_and_resumed_journal_even_with_price_override
         assert len(io.chats) == 100
         assert not io.judged
         assert not io.submitted
+
+
+def test_budget_migrates_legacy_spend_without_charging_external(tmp_path, monkeypatch):
+    monkeypatch.setenv(routing_pipeline.CONCURRENCY_ENV, "1")
+    body = _body()
+    spec = routing_pipeline.RoundSpec(
+        "round-1", "org-1", body["router"]["project_id"], body["router"], body["dataset_url"]
+    )
+    io = FakeIO(_lines(100))
+    io.usage = (1_000_000, 750_000)  # $0.25 of fleet spend on the one missing local answer
+    journal = routing_pipeline._Journal(tmp_path / "replay.jsonl")
+    journal.add({"key": "r0\t" + SMALL["model"], "model": SMALL["model"], "usd": 24.75})
+    for _ in range(2):
+        execution = routing_pipeline.RoundExecution(
+            spec, io, tmp_path, update=lambda **kw: None, stopped=lambda: False
+        )
+        train, _ = execution.prepare()
+        execution.replay(train[:2])
+        assert len(io.chats) == 3  # two external and only one new local request
+        assert json.loads((tmp_path / "replay_budget.json").read_text()) == {"fleet_usd": 25.0}
+        with pytest.raises(RoundAborted, match="replay cost cap"):
+            execution.replay(train[:3])
 
 
 def test_impossible_replay_plan_fails_without_sending_any_requests(monkeypatch):

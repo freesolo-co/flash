@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from flash._internal.fileio import secure_json_write
 from flash.routing import dataset as round_dataset
 from flash.routing import labels
 from flash.routing.metrics import CandidateOutcome, EvalRow, compute_metrics
@@ -304,12 +305,17 @@ class RoundExecution:
 
     def replay(self, rows: list) -> _Journal:
         journal = _Journal(self.folder / "replay.jsonl")
+        # The round's execution lock serializes owners. A handoff discards late answers,
+        # not their cost. This total includes outstanding reservations and all journaled
+        # responses. Never count less than the journal, including pre-budget rounds.
+        budget_path = self.folder / "replay_budget.json"
         spent = sum(
             record.get("fleet_usd", record.get("usd", 0.0))
             for record in journal.records.values()
             if record.get("model") in self.fleet_rates
         )
-        reserved = 0.0
+        if budget_path.exists():
+            spent = max(spent, json.loads(budget_path.read_text())["fleet_usd"])
         lock = threading.Lock()
         items = [(_key(row.id, model), row, model) for row in rows for model in self.models]
 
@@ -319,8 +325,18 @@ class RoundExecution:
                     f"replay cost cap exceeded (${REPLAY_BUDGET_USD:g} on freesolo models)"
                 )
 
+        def book(delta: float) -> None:
+            nonlocal spent
+            if not delta:
+                return
+            spent += delta
+            try:
+                secure_json_write(budget_path, {"fleet_usd": spent})
+            except OSError as exc:
+                # Accounting failures must not be tolerated as individual replay failures.
+                raise RoundAborted("could not persist replay budget") from exc
+
         def work(item) -> dict:
-            nonlocal spent, reserved
             key, row, model = item
             ref = self.refs[model]
             rates = self.fleet_rates.get(model)
@@ -328,20 +344,19 @@ class RoundExecution:
                 round_dataset.usd(row.prompt_tokens, row.completion_tokens, rates) if rates else 0.0
             )
             with lock:
-                check_budget(spent + reserved + estimate)
-                reserved += estimate
+                self._check()  # ownership can change while waiting for a budget write
+                check_budget(spent + estimate)
+                book(estimate)  # keep this reservation if interrupted before usage arrives
+            response = self.io.chat(self.spec.org_id, ref, {**row.request, "model": model})
+            prompt, completion = round_dataset.usage_tokens(response)
             fleet_cost = 0.0
-            try:
-                response = self.io.chat(self.spec.org_id, ref, {**row.request, "model": model})
-                prompt, completion = round_dataset.usage_tokens(response)
-                if rates:
-                    if not prompt or not completion:
-                        raise RoundAborted("Freesolo replay did not report token usage")
-                    fleet_cost = round_dataset.usd(prompt, completion, rates)
-            finally:
+            if rates:
+                if not prompt or not completion:
+                    raise RoundAborted("Freesolo replay did not report token usage")
+                fleet_cost = round_dataset.usd(prompt, completion, rates)
+                # Reconcile before _fan_out checks ownership and accepts or discards the answer.
                 with lock:
-                    reserved -= estimate
-                    spent += fleet_cost
+                    book(fleet_cost - estimate)
             answer = round_dataset.answer_text(response)
             record = {"key": key, "model": model, "fleet_usd": fleet_cost}
             if not answer.strip() or not prompt or not completion:
