@@ -19,6 +19,7 @@ Select a single catalog model with `--model`. `scripts/bench_spot_models.py` pin
 model=Qwen/Qwen3.5-9B-Base
 python -m scripts.bench_spot_custom --model "$model" --reference "$ref/backend.py" --output reference
 python -m scripts.bench_spot_custom --model "$model" --output current
+python -m scripts.compare_spot_custom reference/report.json current/report.json
 ```
 
 Compare each directory's `report.json` on the same hardware. One optimizer step warms the runtime, followed by six timed sparse-answer updates. Check loss, gradient norm, parameter digest, held-out log probabilities and generated IDs before interpreting throughput. The benchmark saves `final`, performs an extra control update and verifies that reloading `final` restores the trained scores. The control update and checkpoint I/O are outside the measured training window. This exercises the custom optimizer, not the built-in SFT or GRPO recipes.
@@ -32,6 +33,14 @@ python -m scripts.compare_spot_serve off.json on.json --max-slowdown-pct 10
 ```
 
 The reports identify the adapter by configuration and weight digests, not by a local directory name. Serving compares prefix caching off versus on, not different trained adapters. Timings include synchronous vLLM prefill and decode; model load and cache priming are excluded.
+
+## Compare Flash streaming implementations
+
+```sh
+python -m scripts.bench_spot_stream_e2e --reference "$ref/generation.py" --model "$model" --tokens 128 --repeats 4 > stream.json
+```
+
+This runs both versions of `stream_generate` against one local async vLLM engine with prefix caching off. It uses the original pinned model without adapters, HTTP or routing. At concurrency 1 and 8 it discards one warm-up pair, then alternates which implementation runs first. Time to first token starts at batch submission and ends at the first token-bearing ready event. Throughput includes generation and Flash stream consumption. Both arms ignore EOS for fixed output length. A mismatch in prompt IDs, generated IDs, text, usage or completion status invalidates the result. For each concurrency, divide total output tokens by total elapsed seconds per arm; keep this comparison separate from the adapter cache experiment.
 
 ## Built-in worker runs
 
