@@ -9,7 +9,17 @@ import math
 import statistics
 from pathlib import Path
 
-PHASES = ("gen", "old_log_prob", "ref", "adv", "update_actor", "update_weights", "save_checkpoint")
+PHASES = (
+    "gen",
+    "gen_sample",  # Nested in gen, not additional step time.
+    "gen_finalize",
+    "old_log_prob",
+    "ref",
+    "adv",
+    "update_actor",
+    "update_weights",
+    "save_checkpoint",
+)
 
 
 def _number(value, key):

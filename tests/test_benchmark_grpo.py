@@ -97,6 +97,23 @@ def test_phase_deltas_expose_weight_sync_stall_hidden_by_median(tmp_path):
     assert result["phase_mean_delta_s"]["gen"] == 0
 
 
+def test_nested_generation_times_expose_a_shift_without_double_counting(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    for directory, end_time in ((a, 0.25), (b, 0.75)):
+        _, rows = _run(directory)
+        for row in rows:
+            data = row["data"]
+            data["timing_s/gen_sample"] = data["timing_s/gen"] - end_time
+            data["timing_s/gen_finalize"] = end_time
+        _journal(directory, rows)
+    comparison = compare(summarize(a), summarize(b))
+    assert comparison["mean_step_delta_s"] == 0
+    phases = comparison["phase_mean_delta_s"]
+    assert phases["gen"] == 0
+    assert phases["gen_sample"] == -0.5
+    assert phases["gen_finalize"] == 0.5
+
+
 def test_archived_sparse_phase_samples_do_not_imply_a_delta(tmp_path):
     a, b = tmp_path / "a", tmp_path / "b"
     for directory, index in ((a, 1), (b, 2)):

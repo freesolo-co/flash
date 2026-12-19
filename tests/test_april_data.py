@@ -214,6 +214,14 @@ def _stub_trainer_module(monkeypatch):
         def __init__(self, config):
             self.config = config
 
+        def on_sample_begin(self):
+            self.events.append("begin")
+            return "begun"
+
+        def on_sample_end(self):
+            self.events.append("end")
+            return "ended"
+
         def _load_checkpoint(self):
             self.loaded = True
             return "loaded"
@@ -259,6 +267,26 @@ def _stub_trainer_module(monkeypatch):
 class Data(dict):
     def __getattr__(self, name):
         return self[name]
+
+
+@pytest.mark.parametrize("name", ["FlashSyncTrainer", "FlashColocateAsyncTrainer"])
+def test_generation_timers_preserve_hooks_and_accumulate_per_step(monkeypatch, name):
+    module = _stub_trainer_module(monkeypatch)
+    cls = getattr(module, name)
+    trainer = cls.__new__(cls)
+    trainer.events = []
+    ticks = iter([1.0, 3.0, 3.25, 10.0, 11.0, 11.5, 25.0, 27.0, 27.5])
+    monkeypatch.setattr(module, "monotonic", lambda: next(ticks))
+    trainer.timing_raw = {"gen": 3.75}
+    for _ in range(2):
+        assert trainer.on_sample_begin() == "begun"
+        assert trainer.on_sample_end() == "ended"
+    assert trainer.events == ["begin", "end"] * 2
+    assert trainer.timing_raw == {"gen": 3.75, "gen_sample": 3.0, "gen_finalize": 0.75}
+    trainer.timing_raw = {}
+    trainer.on_sample_begin()
+    trainer.on_sample_end()
+    assert trainer.timing_raw == {"gen_sample": 2.0, "gen_finalize": 0.5}
 
 
 def test_colocate_async_trainer_uses_the_april_supply(monkeypatch, queue):

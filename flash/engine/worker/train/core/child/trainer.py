@@ -1,6 +1,7 @@
 """Shared trainer policy using upstream Verl's V1 lifecycle hooks (sync and APRIL)."""
 
 import contextlib
+from time import monotonic
 
 from omegaconf import OmegaConf
 from verl.trainer.ppo.utils import Role
@@ -36,6 +37,21 @@ class FlashTrainerPolicy:
         with training_phase("first_update" if first else "steady_update", step=self.global_steps):
             result = super().step(metrics, timing_raw)
         self._flash_update_seen = True
+        return result
+
+    def on_sample_begin(self):
+        self._flash_sample_start = monotonic()
+        return super().on_sample_begin()
+
+    def on_sample_end(self):
+        # Verl's gen timer includes both sampling and replica teardown. Accumulate
+        # across local triggers, using only the host clock (no device synchronization).
+        boundary = monotonic()
+        result = super().on_sample_end()
+        finished = monotonic()
+        times = self.timing_raw
+        times["gen_sample"] = times.get("gen_sample", 0.0) + (boundary - self._flash_sample_start)
+        times["gen_finalize"] = times.get("gen_finalize", 0.0) + (finished - boundary)
         return result
 
     def _build_replay_buffer(self):
