@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from flash.routing.prompt import scorer_messages
+from flash.routing.prompt import scorer_messages, supports_text_routing
 from flash.serving.src.routing.config import ModelRef, RouterConfig
 
 logger = logging.getLogger(__name__)
@@ -91,6 +91,10 @@ async def decide(
     decision = RoutingDecision(
         target=config.current, reason="below_threshold", mode=config.mode, round_id=config.round_id
     )
+    # Flag unsupported examples even during collection so they don't count toward training.
+    if not supports_text_routing(payload):
+        decision.reason = "unsupported_content"
+        return decision
     if not config.enabled:
         decision.reason = "routing_disabled"
         return decision

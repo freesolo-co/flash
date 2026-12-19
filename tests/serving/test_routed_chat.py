@@ -333,6 +333,31 @@ def test_disabled_router_forwards_to_current_external_model() -> None:
     assert row["response_payload"]["choices"][0]["message"]["content"] == "external answer"
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_images_stay_with_current_model_and_are_not_scored(enabled: bool) -> None:
+    backend = Backend(_config(enabled=enabled))
+    client, log, _, _, pool = _client(backend)
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Describe this."},
+                {"type": "image_url", "image_url": {"url": "https://image.invalid/1"}},
+            ],
+        }
+    ]
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": "router/support", "messages": messages},
+        headers={"Authorization": "Bearer fslo_key"},
+    )
+    assert response.status_code == 200
+    assert response.headers[ROUTED_MODEL_HEADER] == "openai:gpt-5"
+    assert backend.upstream[0][0]["body"]["messages"] == messages
+    assert pool.calls == []
+    assert log.rows[0]["decision"]["reason"] == "unsupported_content"
+
+
 def test_accepted_candidate_is_served_locally_and_scorer_bills_zero() -> None:
     backend = Backend(_config(tau=0.5))
     client, log, store, authorizer, pool = _client(backend, FakePool(p_yes=0.8))

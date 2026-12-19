@@ -307,104 +307,92 @@ RESOLVE_BODY = {
 }
 
 
-class Clock:
-    def __init__(self) -> None:
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-def test_default_resolver_does_not_share_inflight_lookups() -> None:
-    responses = iter([RESOLVE_BODY, {**RESOLVE_BODY, "id": "r2"}])
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        body = next(responses)
-        await asyncio.sleep(0)
-        return httpx.Response(200, json=body)
-
-    async def run() -> None:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            resolver = RouterResolver("https://b.test/", "key", client=client)
-            first, second = await asyncio.gather(
-                resolver.resolve("org-A", "support"), resolver.resolve("org-A", "support")
-            )
-            assert first is not None
-            assert second is not None
-            assert {first.id, second.id} == {"r1", "r2"}
-
-    asyncio.run(run())
-
-
-def _resolver(handler: Any, clock: Clock) -> RouterResolver:
+def _resolver(handler: Any) -> RouterResolver:
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    return RouterResolver("https://b.test/", "key", client=client, ttl_seconds=30, clock=clock)
+    return RouterResolver("https://b.test/", "key", client=client)
 
 
-def test_opt_in_resolver_caches_for_30_seconds_and_coalesces_misses() -> None:
-    calls: list[dict[str, Any]] = []
+def test_resolver_authenticates_each_lookup_and_scopes_it_to_org_and_slug() -> None:
+    routes = {("org-A", "support"): "r1", ("org-B", "support"): "r2", ("org-A", "sales"): "r3"}
 
-    async def handler(request: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(request.content))
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
         assert str(request.url) == "https://b.test/api/routing/internal/resolve"
         assert request.headers["authorization"] == "Bearer key"
-        await asyncio.sleep(0.01)
-        return httpx.Response(200, json=RESOLVE_BODY)
-
-    clock = Clock()
+        body = json.loads(request.content)
+        assert body.keys() == {"org_id", "slug"}
+        router_id = routes[body["org_id"], body["slug"]]
+        return httpx.Response(200, json={**RESOLVE_BODY, "slug": body["slug"], "id": router_id})
 
     async def run() -> None:
-        resolver = _resolver(handler, clock)
-        first, second = await asyncio.gather(
-            resolver.resolve("org-A", "support"), resolver.resolve("org-A", "support")
-        )
-        assert first is second
-        assert first is not None
-        assert first.org_id == "org-A"
-        clock.now = 29.0
-        await resolver.resolve("org-A", "support")
-        assert len(calls) == 1
-        clock.now = 31.0
-        await resolver.resolve("org-A", "support")
-        await resolver.resolve("org-B", "support")
-        assert len(calls) == 3
+        resolver = _resolver(handler)
+        for (org_id, slug), router_id in routes.items():
+            config = await resolver.resolve(org_id, slug)
+            assert config is not None
+            assert (config.org_id, config.slug, config.id) == (org_id, slug, router_id)
         await resolver.aclose()
 
     asyncio.run(run())
-    assert calls[0] == {"org_id": "org-A", "slug": "support"}
 
 
-def test_expired_live_config_is_never_used_on_failed_refresh() -> None:
-    responses: list[httpx.Response] = [
-        httpx.Response(404),
-        httpx.Response(200, json={**RESOLVE_BODY, "enabled": True}),
+def test_resolver_keeps_concurrent_lookups_of_the_same_router_independent() -> None:
+    both_started = asyncio.Barrier(2)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        index = await asyncio.wait_for(both_started.wait(), timeout=2.0)
+        return httpx.Response(200, json={**RESOLVE_BODY, "id": f"r{index}"})
+
+    async def run() -> None:
+        resolver = _resolver(handler)
+        first, second = await asyncio.gather(
+            resolver.resolve("org-A", "support"), resolver.resolve("org-A", "support")
+        )
+        assert first is not None
+        assert second is not None
+        assert {first.id, second.id} == {"r0", "r1"}
+        await resolver.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ReadTimeout("backend timed out"),
         httpx.Response(500),
         httpx.Response(200, json={"id": "r1"}),  # malformed
         httpx.Response(200, json={**RESOLVE_BODY, "slug": "wrong"}),
-        httpx.Response(200, json=RESOLVE_BODY),
-    ]
+    ],
+)
+def test_resolver_fails_closed_after_success(failure: httpx.Response | httpx.ReadTimeout) -> None:
+    responses = iter(
+        [
+            httpx.Response(200, json={**RESOLVE_BODY, "enabled": True}),
+            failure,
+            httpx.Response(404),
+            httpx.Response(200, json=RESOLVE_BODY),
+        ]
+    )
 
     def handler(request: httpx.Request) -> httpx.Response:
-        return responses.pop(0)
-
-    clock = Clock()
+        response = next(responses)
+        if isinstance(response, httpx.ReadTimeout):
+            raise response
+        return response
 
     async def run() -> None:
-        resolver = _resolver(handler, clock)
+        resolver = _resolver(handler)
+        original = await resolver.resolve("org-A", "support")
+        assert original is not None
+        assert original.enabled
+        with pytest.raises(HTTPException) as exc:
+            await resolver.resolve("org-A", "support")
+        assert exc.value.status_code == 503
+        assert exc.value.headers == {"Retry-After": "1"}
         assert await resolver.resolve("org-A", "support") is None
-        clock.now = 100.0
-        found = await resolver.resolve("org-A", "support")
-        assert found is not None
-        assert found.enabled
-        clock.now = 130.0
-        for _ in range(3):
-            with pytest.raises(HTTPException) as exc:
-                await resolver.resolve("org-A", "support")
-            assert exc.value.status_code == 503
-            assert exc.value.headers == {"Retry-After": "1"}
-        refreshed = await resolver.resolve("org-A", "support")
-        assert refreshed is not None
-        assert not refreshed.enabled
+        restored = await resolver.resolve("org-A", "support")
+        assert restored is not None
+        assert not restored.enabled
         await resolver.aclose()
 
     asyncio.run(run())
