@@ -13,7 +13,7 @@ Each reference replay checks the source digest. Run commands from the repository
 
 ## Train an adapter and serve it
 
-Select a single catalog model with `--model`. `scripts/bench_spot_models.py` pins the original BF16 weights, not the hosted FP8 engine. Prestage the pinned tokenizer, processor and weights in the local Hugging Face cache. Use fresh output directories, one GPU per process, the full training image for custom training and the Flash serving image for inference (including its MoE fixes). The 35B MoE uses an H200, up to eight sequences and 4,096 batched tokens. This test uses text only and one rank-8 adapter. It does not exercise a production router or the separate native serving backend.
+Select a single catalog model with `--model`. `scripts/bench_spot_models.py` pins the original BF16 weights, not the hosted FP8 engine. Prestage the complete pinned public snapshot in the local Hugging Face cache. Validate it with `snapshot_download(model, revision=REVISIONS[model], local_files_only=True)` in the target image before starting. Hub releases can reject a partial snapshot even if only metadata files such as `LICENSE` are missing. Use fresh output directories, one GPU per process, the full training image for custom training and the Flash serving image for inference (including its MoE fixes). The 35B MoE uses an H200, up to eight sequences and 4,096 batched tokens. This test uses text only and one rank-8 adapter. It does not exercise a production router or the separate native serving backend.
 
 ```sh
 model=Qwen/Qwen3.5-9B-Base

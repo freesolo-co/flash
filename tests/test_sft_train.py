@@ -315,6 +315,8 @@ def test_sft_warns_while_the_run_is_live_when_it_leaves_cards_idle(
     assert "[sft][warn] training on 1 of 2 allocated cards" in out, out
     assert "still billed" in out
     assert "--nproc-per-node=1" in captured["command"]
+    assert "--nnodes=1" in captured["command"]
+    assert "--local-addr=127.0.0.1" in captured["command"]
 
 
 def test_sft_heartbeat_keeps_per_step_metric_history(worker_context, monkeypatch):

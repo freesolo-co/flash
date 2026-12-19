@@ -722,6 +722,8 @@ def _prepare_sft_child(
         "torch.distributed.run",
         "--standalone",
         "--nnodes=1",
+        # All ranks share this host. An isolated container's hostname need not resolve.
+        "--local-addr=127.0.0.1",
         # the RESOLVED width, not the allocated card count: verl splits the global batch across
         # every rank torchrun starts, so a rank the batch cannot feed is the `batch_size=0` crash.
         f"--nproc-per-node={world_size}",

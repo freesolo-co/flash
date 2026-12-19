@@ -284,6 +284,11 @@ def configure_kernel_cache() -> bool:
             if meta.get(key) != current:
                 return _reject(f"baked cache {key} does not match worker runtime")
         _point_backends_at(DEFAULT_CACHE_DIR)
+        # Existing image directories can be readable but not writable by the worker UID.
+        # Triton creates new autotune entries even with a compatible bake.
+        for key in KERNEL_CACHE_ENV_SUBDIRS:
+            if not os.access(os.environ[key], os.W_OK | os.X_OK):
+                return _reject(f"baked {key} is not writable")
         print(f"[kernel-cache] using baked raw kernel caches for {cached_sm}")
         return True
     except Exception as e:

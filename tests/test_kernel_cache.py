@@ -85,6 +85,27 @@ def test_warmup_saves_real_raw_kernels_without_a_compile_graph(monkeypatch, tmp_
     assert os.environ["TORCHINDUCTOR_CACHE_DIR"] == str(tmp_path / "inductor")
 
 
+def test_read_only_baked_triton_cache_redirects_all_jit_writes(monkeypatch, tmp_path):
+    baked = tmp_path / "baked"
+    (baked / "triton").mkdir(parents=True)
+    (baked / "triton" / "gdn.cubin").write_bytes(b"compiled")
+    kernel_warmup.save_cache_metadata(_FakeTorch, str(baked), requested_arch="8.9", warmed=1)
+    monkeypatch.setitem(sys.modules, "torch", _FakeTorch)
+    monkeypatch.setattr(kernel_warmup, "DEFAULT_CACHE_DIR", str(baked))
+    monkeypatch.setattr(kernel_warmup.tempfile, "gettempdir", lambda: str(tmp_path))
+    access = os.access
+    monkeypatch.setattr(
+        os,
+        "access",
+        lambda p, mode: False if p == str(baked / "triton") else access(p, mode),
+    )
+    for key in kernel_warmup.KERNEL_CACHE_ENV_SUBDIRS:
+        monkeypatch.setenv(key, "original")
+    assert not kernel_warmup.configure_kernel_cache()
+    for key, subdir in kernel_warmup.KERNEL_CACHE_ENV_SUBDIRS.items():
+        assert os.environ[key] == str(tmp_path / "flash-kernelcache-jit" / subdir)
+
+
 def test_warmup_rejects_empty_cache_even_if_smoke_tests_pass(monkeypatch, tmp_path):
     monkeypatch.setattr(kernel_warmup, "_require_gpu", lambda: _FakeTorch)
     monkeypatch.setattr(kernel_warmup, "warm_flash_attn", lambda torch: True)

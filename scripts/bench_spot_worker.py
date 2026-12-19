@@ -110,6 +110,8 @@ def require_isolation():
     os.environ.update(
         HF_HUB_OFFLINE="1",
         HF_HUB_DISABLE_IMPLICIT_TOKEN="1",
+        # The Hub snapshot mount is read-only. Verl builds Arrow data from local Parquet.
+        HF_DATASETS_CACHE=str(tmp / "datasets"),
         TRANSFORMERS_OFFLINE="1",
         FLASH_ARM="spot",
     )
