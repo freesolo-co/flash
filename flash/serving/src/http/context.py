@@ -34,6 +34,7 @@ from flash.serving.src.http.rate_limit import RateLimiter
 from flash.serving.src.http.routing import AdapterRouter, EnginePool
 from flash.serving.src.io.schemas import AdapterRecord
 from flash.serving.src.io.streaming import generate_once, openai_chat_stream, prepare_stream
+from flash.serving.src.routing.services import RoutingServices
 from flash.serving.src.store.lookup import AdapterLookup
 
 APP_STATE_ATTR = "serving_context"
@@ -81,6 +82,14 @@ def bind_cache_namespace(payload: Any, traffic: AuthorizedTraffic) -> Any:
     return bound
 
 
+async def admit_caller(rate_limiter: RateLimiter, org_id: str, api_key_id: str | None) -> None:
+    """Apply the org and key limits once per caller request, including routed requests."""
+    if api_key_id is None:
+        await rate_limiter(org_id)
+    else:
+        await rate_limiter(org_id, api_key_id=api_key_id)
+
+
 class ServingContext:
     def __init__(
         self,
@@ -99,6 +108,7 @@ class ServingContext:
             [str, str, dict[str, str]], Awaitable[str | AuthorizedTraffic | None]
         ]
         | None,
+        routing: RoutingServices | None = None,
     ) -> None:
         self.rate_limiter = rate_limiter
         self.pool = pool
@@ -112,6 +122,8 @@ class ServingContext:
         self.lookup_record = lookup_record
         self.chat_authorizer = chat_authorizer
         self.trusted_internal_keys = (internal_key,) if internal_key else ()
+        # backend clients for ``router/<slug>`` requests; None leaves routers unavailable (503).
+        self.routing = routing
 
     @staticmethod
     def of(request: Request) -> "ServingContext":
@@ -164,11 +176,7 @@ class ServingContext:
     async def admit_inference(
         self, traffic: AuthorizedTraffic, payload: Any, target: AdapterRecord
     ) -> None:
-        if traffic.api_key_id is None:
-            await self.rate_limiter(traffic.principal.orgId)
-            return
-
-        await self.rate_limiter(traffic.principal.orgId, api_key_id=traffic.api_key_id)
+        await admit_caller(self.rate_limiter, traffic.principal.orgId, traffic.api_key_id)
 
     def assert_accounting_healthy(self) -> None:
         try:
