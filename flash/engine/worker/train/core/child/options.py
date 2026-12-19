@@ -17,6 +17,9 @@ class RuntimeOptions:
     lora_language_prefix: str = ""
     multimodal: bool = False
     gdn_model_type: str | None = None
+    chalk_kernels: bool = False
+    # world-size-1 engines skip the FSDP2 wrapper when that is numerically exact (see world1.py).
+    fsdp_world1_unwrapped: bool = False
     wandb: bool = False
     dp_cards: int = 1
     per_turn_credit: bool = False
@@ -29,6 +32,11 @@ class RuntimeOptions:
     rollout_mode: str = "sync"
     rollout_run_id: str = ""
     rollout_template_kwargs: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        for name in ("chalk_kernels", "fsdp_world1_unwrapped"):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"{name} must be a boolean")
 
     @classmethod
     def decode(cls, value):

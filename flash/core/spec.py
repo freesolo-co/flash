@@ -241,8 +241,11 @@ def parse_max_steps(value: Any) -> int | None:
     return value if value > 0 else None
 
 
+CHALK_TRAINING_ENV = "FLASH_CHALK_TRAINING"
 CONTROL_PLANE_OWNED_ENV_KEYS = frozenset(
     {
+        CHALK_TRAINING_ENV,
+        "FLASH_VERL_PYTHON",
         "RUN_ID",
         "HF_REPO",
         "FLASH_ARTIFACT_BLOB_ACCOUNT_URL",
