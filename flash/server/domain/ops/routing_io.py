@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from flash.core.checkpoint_ref import format_checkpoint_ref
 from flash.routing.prompt import SYSTEM_PROMPT
 from flash.server.domain.ops.routing_pipeline import RoundAborted, RoundStopped
 
@@ -399,7 +400,7 @@ class PlaneRoundIO:
             if status.state in ("failed", "cancelled", "dry_run"):
                 raise RoundAborted(f"scorer training run {run_id} {status.state}: {status.error}")
             self._wait(stopped, TRAIN_POLL_S)
-        checkpoint = f"{run_id}/final"
+        checkpoint = format_checkpoint_ref(run_id)
         started = time.monotonic()
         requested = False
         while True:
