@@ -33,6 +33,18 @@ python -m scripts.compare_spot_serve off.json on.json --max-slowdown-pct 10
 
 The reports identify the adapter by configuration and weight digests, not by a local directory name. Serving compares prefix caching off versus on, not different trained adapters. Timings include synchronous vLLM prefill and decode; model load and cache priming are excluded.
 
+## Built-in worker runs
+
+Use a fresh Flash training container on an existing single-GPU Spot worker for **each** invocation. Provide the full pinned snapshot in its local Hugging Face cache, a preinstalled `FLASH_VERL_PYTHON`, only loopback networking, and a new empty `/tmp` mount. Do not mount credentials or a checkpoint handoff. Override the managed bootstrap command. These runs call the SFT and GRPO training entry points directly, without remote submissions or external rewards.
+
+```sh
+python -m scripts.bench_spot_worker --model Qwen/Qwen3.5-9B-Base --algorithm sft --gpu H100
+# In a separate, clean container:
+python -m scripts.bench_spot_worker --model Qwen/Qwen3.5-9B-Base --algorithm grpo --gpu H100
+```
+
+For offline recipe and VRAM checks only, append `--cpu-smoke`. Omit `--gpu` in that mode to inspect the estimate without requiring it to fit a particular card. The benchmark uses eight synthetic examples and four steps by default: one example per SFT update or two prompts with four completions each for synchronous GRPO. This measures a short text workload, not task quality. Copy `/tmp/benchmark` out before discarding the container. Compare matched GRPO directories with `python -m scripts.benchmark_grpo baseline/ candidate/ --warmup 1`. For an implementation A/B, use the same harness and pins with each runtime checkout and identical GPU/stack versions. Do not compare different models as if they were two arms of the same workload.
+
 ## Training components
 
 ```sh
