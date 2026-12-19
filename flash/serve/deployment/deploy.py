@@ -738,16 +738,18 @@ def base_chat(
     tool_choice: str | None = None,
     parallel_tool_calls: bool | None = None,
     logprob_token_ids: list[int] | tuple[int, ...] | None = None,
+    traffic_source: str | None = None,
 ) -> dict:
     """Chat with an untrained catalog base model, attributed to ``org_id``.
 
     Serving opens every catalog base model to trusted internal callers; ``org_id`` names the tenant
     the generation is billed to and ``api_key_id`` the external key it is made for, whose per-key
-    admission limits serving still applies.
+    admission limits serving still applies. ``traffic_source`` marks platform-internal traffic that
+    durable accounting settles at $0.
     """
     if not org_id:
         raise ValueError("base-model chat requires an organization to attribute usage to")
-    headers = transport._internal_key_header(org_id=org_id)
+    headers = transport._internal_key_header(org_id=org_id, traffic_source=traffic_source)
     if api_key_id:
         from flash.serve.contract.protocol import ACTING_API_KEY_HEADER
 

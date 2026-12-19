@@ -11,6 +11,7 @@ import contextlib
 import logging
 import signal
 import threading
+from typing import TYPE_CHECKING
 
 import flash.runner.lifecycle.status as run_status
 import flash.server.platform.deployment_jobs as deployment_jobs
@@ -18,6 +19,9 @@ import flash.server.platform.runtime as server_runtime
 from flash import __version__
 from flash._internal.background import Supervisor
 from flash.server.platform import db, plane_lease
+
+if TYPE_CHECKING:
+    from flash.server.domain.ops.routing_rounds import RoutingRoundRunner
 
 _SERVER_EXTRAS_HINT = "the control plane needs the server extras: pip install 'flash[server]'"
 
@@ -118,6 +122,7 @@ class _LeaderWork:
         # A takeover's recovery thread; shutdown waits for it, since a thread cannot be cancelled.
         self.recovery: asyncio.Future | None = None
         self.score_batches = None
+        self.routing_rounds: RoutingRoundRunner | None = None
 
     def recover(self) -> None:
         from flash.server.routes import serving_completion
@@ -161,6 +166,11 @@ class _LeaderWork:
 
         self.score_batches = ScoreBatchRunner()
         self.score_batches.start()
+        # Routing training rounds persist in the plane store too; only the lease holder runs them.
+        from flash.server.domain.ops.routing_rounds import RoutingRoundRunner
+
+        self.routing_rounds = RoutingRoundRunner(supervisor=self.app.state.training_jobs)
+        self.routing_rounds.start()
         # periodic artifact gc: delete aged (>7d), undeployed run prefixes inside the per-environment
         # Azure artifact namespaces (<artifact namespace>/flashrun-*) so old runs' checkpoints/adapters don't pile up
         # against the org's storage quota. only on a plane with an operator `hf_token` (it deletes
@@ -177,6 +187,8 @@ class _LeaderWork:
         self.startup_report_stop.set()
         if self.score_batches is not None:
             self.score_batches.signal_stop()
+        if self.routing_rounds is not None:
+            self.routing_rounds.signal_stop()
 
     async def cancel(self) -> None:
         if self.score_batches is not None:
@@ -184,6 +196,10 @@ class _LeaderWork:
             # stale-heartbeat window; requests already recorded are not sent again.
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(self.score_batches.release)
+        if self.routing_rounds is not None:
+            # A round handed over mid-phase resumes from its recorded results on the next holder.
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self.routing_rounds.release)
         for task, tolerate_errors in self.tasks:
             task.cancel()
             ignored = (
@@ -275,6 +291,7 @@ def create_app():
             envs,
             judge,
             meta,
+            routing,
             runs,
             score_batches,
             serving,
@@ -355,6 +372,7 @@ def create_app():
     app.include_router(custom.router)
     app.include_router(serving.router)
     app.include_router(score_batches.router)
+    app.include_router(routing.router)
     app.include_router(adapter_download.router)
     app.include_router(judge.router)
     return app
