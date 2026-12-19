@@ -72,11 +72,42 @@ def test_warmup_weighted_throughput_and_sparse_phases(tmp_path):
     assert result["p95_step_s"] == 6
     assert result["mean_reward"] == pytest.approx(0.3)
     assert result["response_tokens_per_step_second"] == 128 * 30 / 8
-    assert result["phases"]["gen"] == {"samples": 2, "median_s": 2}
+    assert result["phases"]["gen"] == {"samples": 2, "median_s": 2, "mean_s": 2}
     assert result["phases"]["update_actor"] is None
-    assert result["phases"]["save_checkpoint"] == {"samples": 1, "median_s": 0.2}
+    assert result["phases"]["save_checkpoint"] == {"samples": 1, "median_s": 0.2, "mean_s": 0.2}
     assert result["skipped_updates"] == 0
     assert "private-environment" not in json.dumps(result)
+
+
+def test_phase_deltas_expose_weight_sync_stall_hidden_by_median(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    for directory, stall in ((a, 0), (b, 3)):
+        _, rows = _run(directory)
+        for row in rows:
+            row["data"]["timing_s/update_weights"] = 0.25
+        rows[-1]["data"]["timing_s/update_weights"] += stall
+        rows[-1]["data"]["timing_s/step"] += stall
+        _journal(directory, rows)
+    base, candidate = summarize(a, warmup=0), summarize(b, warmup=0)
+    for arm in (base, candidate):
+        assert arm["phases"]["update_weights"]["median_s"] == 0.25
+    result = compare(base, candidate)
+    assert result["mean_step_delta_s"] == pytest.approx(1)
+    assert result["phase_mean_delta_s"]["update_weights"] == 1
+    assert result["phase_mean_delta_s"]["gen"] == 0
+
+
+def test_archived_sparse_phase_samples_do_not_imply_a_delta(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    for directory, index in ((a, 1), (b, 2)):
+        _, rows = _run(directory)
+        for row in rows:
+            del row["data"]["flash/update_skipped"]
+        rows[index]["data"]["timing_s/update_weights"] = index / 10
+        _journal(directory, rows)
+    result = compare(summarize(a), summarize(b))
+    assert result["phase_mean_delta_s"]["update_weights"] is None
+    assert result["phase_mean_delta_s"]["ref"] is None
 
 
 def test_regression_exit_status_and_report(tmp_path, capsys):
@@ -88,6 +119,10 @@ def test_regression_exit_status_and_report(tmp_path, capsys):
     assert report["step_time_regression"] is True
     assert report["comparison"]["mean_step_speedup"] == pytest.approx(2 / 3)
     assert main([str(b), str(a), "--max-slowdown-pct", "0"]) == 0
+    comparison = json.loads(capsys.readouterr().out)["comparison"]
+    assert comparison["mean_step_delta_s"] == -2
+    assert comparison["phase_mean_delta_s"]["gen"] == -1
+    assert comparison["phase_mean_delta_s"]["update_weights"] is None
 
 
 def test_scheduler_ab_is_explicit(tmp_path):

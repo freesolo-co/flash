@@ -26,7 +26,18 @@ For each workload, alternate baseline and candidate order across at least three 
 ## Reading a comparison
 
 - Warmup excludes the first step by default. Both journals must cover steps 1 through the final optimizer step without gaps, duplicates or a resume. Keep checkpoint steps. `train_wall_s` covers the full training loop, not just measured steps.
-- `mean_step_speedup` is baseline mean seconds divided by candidate mean seconds. Values above 1 are faster. P95 uses nearest rank. Phase medians include only recorded samples; absent phases are `null`. Overlapping work means phase times need not add up to step time.
+- `mean_step_speedup` is baseline mean seconds divided by candidate mean seconds. Values above 1 are faster. P95 uses nearest rank. Phase summaries include only recorded samples; absent phases are `null`.
+- `mean_step_delta_s` and `phase_mean_delta_s` are candidate minus baseline, so a positive delta means a slowdown. Phase deltas require timings on every measured step in both arms. Compare `gen` with `update_weights` and `update_actor` to spot savings offset by weight transfer or training. Overlapping work means phase times need not add up to step time.
 - `response_tokens_per_step_second` uses the sum of observed mean response lengths times generations per step, divided by summed step seconds. It measures response work per training second, not raw GPU decode speed. Multi-turn lengths can include tool context.
 - Compare skipped updates, response lengths, mean training reward, peak memory and held-out task scores before accepting a speedup. Different skipped-update counts invalidate a pair; `null` means an older journal did not report them. A timing gate alone cannot establish quality parity.
-- On a CUDA worker with the pinned training stack, run `python -m pytest tests/test_verl_child_plugins.py -k packed_gdn` to check sequence ID parity and catch host synchronizations in ID expansion. This check does not time the rest of the model forward.
+
+## Packed GDN microbenchmark
+
+From the checkout on a CUDA worker with the training stack installed:
+
+```sh
+python -m pytest tests/test_verl_child_plugins.py -k packed_gdn
+python -m scripts.benchmark_gdn_packing > gdn-packing.json
+```
+
+The benchmark checks exact sequence IDs, warms both implementations, and alternates their order across repetitions. It reports synchronized wall time and CUDA event intervals for short, long and ragged packs of 16,384 tokens each. Event intervals can include idle time. This isolates ID expansion, not the model forward or total training time. `--cpu-smoke` checks parity without producing timing results.

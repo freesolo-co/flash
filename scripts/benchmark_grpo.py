@@ -110,7 +110,11 @@ def _phase(rows, key):
         return None
     if min(samples) < 0:
         raise ValueError(f"negative duration for {key}")
-    return {"samples": len(samples), "median_s": statistics.median(samples)}
+    return {
+        "samples": len(samples),
+        "median_s": statistics.median(samples),
+        "mean_s": statistics.fmean(samples),
+    }
 
 
 def summarize(directory: Path, *, warmup=1, vary_rollout_mode=False):
@@ -160,9 +164,20 @@ def compare(baseline, candidate):
         mismatched.append("skipped_updates")
     if mismatched:
         raise ValueError("unmatched runs: " + ", ".join(mismatched))
+    # Equal sample counts can cover different steps. Never impute missing timings as zero.
+    phase_deltas = {}
+    for phase in PHASES:
+        a, b = baseline["phases"][phase], candidate["phases"][phase]
+        phase_deltas[phase] = (
+            b["mean_s"] - a["mean_s"]
+            if a and b and a["samples"] == b["samples"] == baseline["measured_steps"]
+            else None
+        )
     key = "response_tokens_per_step_second"
     return {
         "mean_step_speedup": baseline["mean_step_s"] / candidate["mean_step_s"],
+        "mean_step_delta_s": candidate["mean_step_s"] - baseline["mean_step_s"],
+        "phase_mean_delta_s": phase_deltas,
         "response_throughput_ratio": candidate[key] / baseline[key] if baseline[key] else None,
         "reward_delta": candidate["mean_reward"] - baseline["mean_reward"],
     }

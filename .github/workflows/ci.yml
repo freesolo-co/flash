@@ -126,6 +126,15 @@ jobs:
           .venv/bin/pytest -q tests/test_rl_train.py -k kl_ref_adapter
 
       - if: matrix.shard == 0
+        name: Packed training and rollout parity (real CPU torch)
+        env:
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+        run: |
+          .venv/bin/pytest -q tests/test_gpu_cuda_bench.py tests/test_gpu_sft.py tests/test_gpu_turn_credit.py
+          .venv/bin/pytest -q tests/test_verl_child_plugins.py -k 'packed_gdn or actor_reads_corrected_mask'
+
+      - if: matrix.shard == 0
         name: Custom training gradient and session regressions (real CPU torch)
         env:
           HF_HUB_OFFLINE: "1"
