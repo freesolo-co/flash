@@ -422,12 +422,9 @@ def load_image(
                 )
                 loaded.load()
                 ImageOps.exif_transpose(loaded, in_place=True)
-                rgb = loaded.convert("RGB")
-                try:
-                    rgb.load()
-                    return rgb.copy(), pixels
-                finally:
-                    rgb.close()
+                # Pillow converts into an independent image even for RGB inputs. Transfer
+                # ownership to the caller without making another full-resolution copy.
+                return loaded.convert("RGB"), pixels
     except error_type:
         raise
     except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:

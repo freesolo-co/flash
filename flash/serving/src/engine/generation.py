@@ -8,6 +8,7 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from io import StringIO
 from typing import Any, NotRequired, TypedDict
 
 from flash.content.stop_tokens import chat_stop_token_ids
@@ -45,7 +46,8 @@ from flash.serving.src.io.schemas import GenerateRequest
 
 
 class _ChoiceState(TypedDict):
-    text: str
+    # Materialize text only at final: concatenating into a dict copies the prefix on every delta.
+    text: StringIO
     token_ids: list[int]
     finish_reason: str | None
     tool_calls: NotRequired[list[dict[str, Any]]]
@@ -399,7 +401,7 @@ def _consume_stream_output(
         )
         text = str(getattr(output, "text", "") or "")
         visible = tool_parsers[index].feed(text) if index in tool_parsers else text
-        state["text"] += visible
+        state["text"].write(visible)
         if visible or logprobs is not None:
             events.append(
                 {
@@ -472,7 +474,7 @@ def _finish_stream_choice(
                 }
             )
         elif parsed.content:
-            state["text"] += parsed.content
+            state["text"].write(parsed.content)
             events.append(
                 {
                     "type": "delta",
@@ -567,7 +569,6 @@ def _seed_resume(
         raise ResumeUnsupportedError("a stop sequence is in or may span the resumed text")
     completion_ids.extend(resume_ids)
     choice_state[0]["token_ids"].extend(resume_ids)
-    choice_state[0]["text"] = resume_text
     reasoning_counter.consume(0, resume_ids)
     # What the client would have seen by now: the tool parser releases only non-call text.
     visible = tool_parsers[0].feed(generated) if 0 in tool_parsers else generated
@@ -607,6 +608,27 @@ def _hand_back(
         and migrate_check()
         and all(state["finish_reason"] is None for state in choice_state.values())
     )
+
+
+def _final_stream_event(
+    model_id: str,
+    choice_state: dict[int, _ChoiceState],
+    last_output: Any,
+    completion_ids: list[int],
+    usage_kwargs: dict[str, Any],
+) -> dict[str, Any]:
+    if any(state["finish_reason"] is None for state in choice_state.values()):
+        raise RuntimeError("vLLM ended with unterminated output choices")
+    return {
+        "type": "final",
+        "ok": True,
+        "model_id": model_id,
+        "choices": [
+            {"index": index, **state, "text": state["text"].getvalue()}
+            for index, state in sorted(choice_state.items())
+        ],
+        **_usage_fields(last_output, completion_ids, **usage_kwargs),
+    }
 
 
 async def stream_generate(
@@ -652,8 +674,11 @@ async def stream_generate(
     output_stream = None
     completion_ids: list[int] = []
     choice_state: dict[int, _ChoiceState] = {
-        index: {"text": "", "token_ids": [], "finish_reason": None} for index in range(payload.n)
+        index: {"text": StringIO(), "token_ids": [], "finish_reason": None}
+        for index in range(payload.n)
     }
+    if resume_text:
+        choice_state[0]["text"].write(resume_text)
     tool_parsers = _stream_tool_parsers(payload)
     seeded = (choice_state, completion_ids, reasoning_counter, tool_parsers)
     held_back = _seed_resume(owner, payload, resume_ids, resume_text, *seeded)
@@ -701,7 +726,7 @@ async def stream_generate(
             **_usage_fields(first_output, completion_ids, **usage_kwargs),
         }
         if held_back:
-            choice_state[0]["text"] += held_back
+            choice_state[0]["text"].write(held_back)
             usage = _usage_fields(
                 first_output, completion_ids, include_token_ids=False, **usage_kwargs
             )
@@ -735,15 +760,9 @@ async def stream_generate(
         except Exception:
             owner._self_heal_if_dead("stream_generate")
             raise
-        if any(state["finish_reason"] is None for state in choice_state.values()):
-            raise RuntimeError("vLLM ended with unterminated output choices")
-        yield {
-            "type": "final",
-            "ok": True,
-            "model_id": payload.model_id,
-            "choices": [{"index": index, **state} for index, state in sorted(choice_state.items())],
-            **_usage_fields(last_output, completion_ids, **usage_kwargs),
-        }
+        yield _final_stream_event(
+            payload.model_id, choice_state, last_output, completion_ids, usage_kwargs
+        )
     finally:
         try:
             if output_stream is not None:

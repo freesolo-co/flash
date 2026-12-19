@@ -145,6 +145,34 @@ def test_prepare_preserves_content_order_and_materializes_rgb_pil() -> None:
             image.close()
 
 
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "L"])
+def test_prepared_image_owns_converted_pixels_without_a_second_copy(monkeypatch, mode):
+    buffer = io.BytesIO()
+    with Image.new(mode, (5, 3), "white") as source:
+        source.save(buffer, format="PNG")
+    uri = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+    converted = []
+    original = Image.Image.convert
+
+    def track(image, *args, **kwargs):
+        result = original(image, *args, **kwargs)
+        converted.append(result)
+        return result
+
+    monkeypatch.setattr(Image.Image, "convert", track)
+    _, first = prepare_multimodal_request(_messages(uri), image_limit=1)
+    _, second = prepare_multimodal_request(_messages(uri), image_limit=1)
+    try:
+        assert first[0] is converted[0]
+        assert second[0] is converted[1]
+        first[0].putpixel((0, 0), (1, 2, 3))
+        first[0].close()
+        assert second[0].getpixel((0, 0)) == (255, 255, 255)
+    finally:
+        first[0].close()
+        second[0].close()
+
+
 def test_prepare_applies_jpeg_exif_orientation_before_rgb_conversion() -> None:
     source = Image.new("RGB", (3, 2))
     source.putdata(
