@@ -4,6 +4,7 @@ import io
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 
 
 class FlashTokenizedSFTDataset:
@@ -32,8 +33,19 @@ class FlashTokenizedSFTDataset:
     def __len__(self):
         return len(self.dataframe)
 
-    @staticmethod
-    def _list(value):
+    def _tokens(self, key, index):
+        column = self.dataframe[key].array
+        if isinstance(column.dtype, pd.ArrowDtype):
+            # pandas row indexing boxes every token. Slice Arrow's read-only view instead;
+            # torch.tensor below makes the one writable copy after truncation.
+            values = column.__arrow_array__()[index].values
+            if (
+                values is not None
+                and not values.null_count
+                and pa.types.is_signed_integer(values.type)
+            ):
+                return values.to_numpy()
+        value = column[index]
         if hasattr(value, "to_pylist"):
             value = value.to_pylist()
         elif hasattr(value, "tolist"):
@@ -102,9 +114,8 @@ class FlashTokenizedSFTDataset:
     def __getitem__(self, index):
         import torch
 
-        row = self.dataframe.iloc[index]
-        input_ids = self._list(row["input_ids"])
-        loss_mask = self._list(row["loss_mask"])
+        input_ids = self._tokens("input_ids", index)
+        loss_mask = self._tokens("loss_mask", index)
         if len(input_ids) != len(loss_mask):
             raise ValueError("input_ids and loss_mask must have identical lengths")
         if len(input_ids) > self.max_length:
@@ -114,9 +125,9 @@ class FlashTokenizedSFTDataset:
             loss_mask = loss_mask[: self.max_length]
         input_ids_tensor = torch.tensor(input_ids, dtype=torch.long)
         loss_mask_tensor = torch.tensor(loss_mask, dtype=torch.long)
-        attention_mask = torch.ones_like(input_ids_tensor)
         multi_modal_inputs = self._with_image_pixels(
-            self._multimodal_inputs(row["multimodal_inputs"]), row["images"]
+            self._multimodal_inputs(self.dataframe["multimodal_inputs"].array[index]),
+            self.dataframe["images"].array[index],
         )
         if (
             self.processor is not None
@@ -130,7 +141,7 @@ class FlashTokenizedSFTDataset:
                 image_grid_thw=multi_modal_inputs.get("image_grid_thw"),
                 video_grid_thw=multi_modal_inputs.get("video_grid_thw"),
                 second_per_grid_ts=multi_modal_inputs.get("second_per_grid_ts"),
-                attention_mask=attention_mask,
+                attention_mask=torch.ones_like(input_ids_tensor),
             )
             text_position_ids = torch.arange(len(input_ids), dtype=torch.long).unsqueeze(0)
             position_ids = torch.cat((text_position_ids, vision_position_ids), dim=0)

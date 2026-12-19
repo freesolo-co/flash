@@ -441,7 +441,6 @@ class MultiTurnBridge:
                 "image_digests": list(expected_digests),
                 "required_prefix": prompt_ids,
                 "next_turn": 0,
-                "turns": [],
                 "touched_at": time.monotonic(),
             }
         if reaped:
@@ -577,13 +576,6 @@ class MultiTurnBridge:
         session["descriptors"].extend(normalized.descriptors)
         session["image_digests"].extend(new_digests)
         session["required_prefix"] = [*next_prefix, *glue_ids]
-        session["turns"].append(
-            {
-                "messages": copy.deepcopy(session["messages"]),
-                "descriptors": tuple(session["descriptors"]),
-                "image_digests": tuple(session["image_digests"]),
-            }
-        )
         return self._step_response(
             session,
             terminal=False,

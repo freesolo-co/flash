@@ -26,6 +26,16 @@ def rows(non_tensor_batch, batch_size):
 
 def per_turn_advantages(metadata_rows, index, episode_advantages):
     advantages = episode_advantages.clone()
+    # A shared view of the private CPU clone avoids Torch dispatch for every span.
+    # Keep ordered writes (later turns win overlaps) and Torch's autograd path.
+    target = advantages
+    if (
+        advantages.device.type == "cpu"
+        and not advantages.requires_grad
+        and advantages.dtype in (torch.float32, torch.float64)
+    ):
+        target = advantages.numpy()
+    float_max = torch.finfo(torch.float32).max
     groups = {}
     for row_index, uid in enumerate(index):
         groups.setdefault(uid, []).append(row_index)
@@ -33,7 +43,7 @@ def per_turn_advantages(metadata_rows, index, episode_advantages):
         if any(metadata_rows[row_index] is None for row_index in member_indexes):
             continue
         for row_index in member_indexes:
-            advantages[row_index] = 0.0
+            target[row_index] = 0.0
         turn_total = max(len(metadata_rows[row_index][1]) for row_index in member_indexes)
         for turn_index in range(turn_total):
             scoring = [
@@ -50,9 +60,10 @@ def per_turn_advantages(metadata_rows, index, episode_advantages):
             )
             for row_index in scoring:
                 start, end = metadata_rows[row_index][0][turn_index]
-                advantages[row_index, start:end] = (
-                    metadata_rows[row_index][1][turn_index] - baseline
-                )
+                value = metadata_rows[row_index][1][turn_index] - baseline
+                # Torch rejects finite float32 overflow even if a later turn overwrites it.
+                dest = advantages if abs(value) > float_max else target
+                dest[row_index, start:end] = value
     return advantages
 
 
