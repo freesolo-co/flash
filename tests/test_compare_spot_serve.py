@@ -31,7 +31,7 @@ def runtime(monkeypatch):
             )
             self.llm_engine = Namespace(vllm_config=Namespace(cache_config=cache))
 
-        def generate(self, prompts, sampling_params, use_tqdm):
+        def generate(self, prompts, sampling_params, use_tqdm, lora_request=None):
             outputs = []
             for prompt in prompts:
                 row = prompt["prompt_token_ids"]
@@ -40,7 +40,11 @@ def runtime(monkeypatch):
                 out = Namespace(finish_reason="length", token_ids=row[: sampling_params.max_tokens])
                 outputs.append(
                     Namespace(
-                        finished=True, prompt_token_ids=row, outputs=[out], num_cached_tokens=hits
+                        finished=True,
+                        prompt_token_ids=row,
+                        outputs=[out],
+                        num_cached_tokens=hits,
+                        lora_request=lora_request,
                     )
                 )
                 self.seen.add(prefix)
@@ -70,6 +74,31 @@ def runs(runtime):
         )
         for arm in ("baseline", "candidate")
     ]
+
+
+def test_serving_requires_same_trained_adapter(runtime, tmp_path, monkeypatch):
+    def request(name, index, path):
+        assert path == str(tmp_path.resolve() / "adapter")
+        return Namespace(lora_int_id=index)
+
+    monkeypatch.setitem(sys.modules, "vllm.lora.request", Namespace(LoRARequest=request))
+    identity = {"config_sha256": "a" * 64, "weights_sha256": "b" * 64}
+    monkeypatch.setattr(bench, "checkpoint_identity", lambda *_: dict(identity))
+    args = Namespace(
+        model=next(iter(bench.REVISIONS)),
+        arm="baseline",
+        checkpoint=tmp_path,
+        cpu_smoke=False,
+        seed=42,
+        batches=[1],
+        repeats=2,
+    )
+    baseline = bench.run(args)
+    args.arm = "candidate"
+    assert gate.compare(baseline, bench.run(args))["adapter"] == identity
+    identity["weights_sha256"] = "c" * 64
+    with pytest.raises(ValueError, match="workload arguments differ"):
+        gate.compare(baseline, bench.run(args))
 
 
 def test_missing_warm_cache_hit_identifies_failing_request(runtime):

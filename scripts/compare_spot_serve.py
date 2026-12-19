@@ -25,6 +25,12 @@ def _check_run(report, arm):
         or args.repeats < 2
     ):
         raise ValueError("invalid workload parameters")
+    if hasattr(args, "adapter") and (
+        not isinstance(args.adapter, dict)
+        or set(args.adapter) != {"config_sha256", "weights_sha256"}
+        or not all(re.fullmatch("[0-9a-f]{64}", v) for v in args.adapter.values())
+    ):
+        raise ValueError("invalid adapter digests")
     engine = report["engine"]
     if engine["vllm"] != "0.23.0" or any(
         not isinstance(engine[k], str) or not engine[k].strip() for k in ("gpu", "cuda", "torch")
@@ -130,6 +136,7 @@ def compare(base, candidate, limit=None):
         "ok": not any(r["completion_mismatch_samples"] or r["regression"] for r in results),
         "model": args.model,
         "revision": bench.REVISIONS[args.model],
+        "adapter": getattr(args, "adapter", None),
         "gpu": base["engine"]["gpu"],
         "baseline_cache": base["engine"]["cache"],
         "candidate_cache": candidate["engine"]["cache"],

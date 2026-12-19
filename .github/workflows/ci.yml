@@ -131,7 +131,7 @@ jobs:
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
         run: |
-          .venv/bin/pytest -q tests/test_gpu_cuda_bench.py tests/test_gpu_sft.py tests/test_gpu_turn_credit.py
+          .venv/bin/pytest -q tests/test_gpu_cuda_bench.py tests/test_gpu_sft.py tests/test_gpu_turn_credit.py tests/test_bench_spot_models.py
           .venv/bin/pytest -q tests/test_verl_child_plugins.py -k 'packed_gdn or actor_reads_corrected_mask'
 
       - if: matrix.shard == 0

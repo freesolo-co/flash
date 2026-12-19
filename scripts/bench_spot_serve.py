@@ -7,11 +7,11 @@ import math
 import os
 import random
 import time
+from pathlib import Path
 
-REVISIONS = {
-    "Qwen/Qwen3.5-0.8B-Base": "dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68",
-    "Qwen/Qwen3.5-9B-Base": "68c46c4b3498877f3ef123c856ecfde50c39f404",
-}
+from flash.core.catalog import MODELS
+from scripts.bench_spot_models import REVISIONS, checkpoint_identity
+
 # Unique suffix length, generation length, reusable prefix length.
 CASES = {
     "short_decode": (128, 128, 0),
@@ -44,6 +44,9 @@ def workload(seed, name, batch, repeats):
 
 
 def engine_settings(args):
+    moe = MODELS[args.model].is_moe
+    if moe and max(args.batches) > 8:
+        raise ValueError("MoE benchmark requires batches of at most 8")
     return {
         "model": args.model,
         "revision": REVISIONS[args.model],
@@ -52,15 +55,19 @@ def engine_settings(args):
         "generation_config": "vllm",
         "max_model_len": 4608,
         "max_num_seqs": max(args.batches),
-        "max_num_batched_tokens": 8192,
+        "max_num_batched_tokens": 4096 if moe else 8192,
         "enable_prefix_caching": args.arm == "candidate",
         "gdn_prefill_backend": "triton",  # Avoid the FlashInfer Hopper prefill hang.
-        "limit_mm_per_prompt": {"image": 0, "video": 0},
+        **(
+            {"enable_lora": True, "max_loras": 1, "max_lora_rank": 8}
+            if getattr(args, "adapter", None)
+            else {}
+        ),
         "gpu_memory_utilization": 0.85,
     }
 
 
-def start(args):
+def start(args, checkpoint=None):
     # The availability probe can initialize CUDA before vLLM starts EngineCore.
     os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
     os.environ.setdefault("VLLM_NO_USAGE_STATS", "1")
@@ -73,6 +80,13 @@ def start(args):
     if torch.cuda.device_count() != 1:
         raise RuntimeError("expose exactly one GPU")
     settings = engine_settings(args)
+    if MODELS[args.model].is_moe and torch.cuda.mem_get_info()[1] < 130 * 1024**3:
+        raise ValueError("MoE serving requires a single card with at least 130 GiB")
+    request_options = {}
+    if checkpoint is not None:
+        from vllm.lora.request import LoRARequest
+
+        request_options["lora_request"] = LoRARequest("benchmark", 1, str(checkpoint / "adapter"))
     llm = vllm.LLM(**settings)
     info = {"settings": settings, "vllm": vllm.__version__, "torch": torch.__version__}
     info.update(gpu=torch.cuda.get_device_name(), cuda=torch.version.cuda)
@@ -95,13 +109,15 @@ def start(args):
         )
         # Offline generate blocks until the engine returns finished CPU-side token IDs.
         before = time.perf_counter()
-        outputs = llm.generate(prompts, sampling_params=params, use_tqdm=False)
+        outputs = llm.generate(prompts, sampling_params=params, use_tqdm=False, **request_options)
         seconds = time.perf_counter() - before
         if not math.isfinite(seconds) or seconds <= 0:
             raise ValueError("invalid wall time")
         completions, cached = [], []
         for index, (row, request) in enumerate(zip(rows, outputs, strict=True)):
             (out,) = request.outputs
+            if checkpoint is not None and getattr(request.lora_request, "lora_int_id", None) != 1:
+                raise ValueError("missing or mismatched adapter on output")
             if not request.finished or request.prompt_token_ids != row:
                 raise ValueError("unfinished or mismatched request")
             if out.finish_reason != "length" or len(out.token_ids) != decode:
@@ -134,9 +150,10 @@ def start(args):
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, exit_on_error=False)
     parser.add_argument("--arm", choices=("baseline", "candidate"))
-    parser.add_argument("--model", choices=REVISIONS, default=next(iter(REVISIONS)))
+    parser.add_argument("--model", choices=REVISIONS, default="Qwen/Qwen3.5-0.8B-Base")
+    parser.add_argument("--checkpoint", type=Path, help="local rank-8 Flash custom checkpoint")
     parser.add_argument("--cpu-smoke", action="store_true")
-    parser.add_argument("--batches", nargs="+", type=int, default=[1, 8, 32])
+    parser.add_argument("--batches", nargs="+", type=int)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--seed", type=int, default=42)
     args, unknown = parser.parse_known_args()
@@ -144,6 +161,8 @@ def parse_args():
         raise ValueError(f"unknown arguments: {unknown}")
     if not args.cpu_smoke and not args.arm:
         raise ValueError("specify --arm baseline or candidate")
+    if args.batches is None:
+        args.batches = [1, 8] if MODELS[args.model].is_moe else [1, 8, 32]
     if (
         len(set(args.batches)) != len(args.batches)
         or not 1 <= min(args.batches) <= max(args.batches) <= 256
@@ -155,9 +174,16 @@ def parse_args():
 
 
 def run(args):
+    args = argparse.Namespace(**vars(args))
+    checkpoint = vars(args).pop("checkpoint", None)
+    if checkpoint is not None:
+        checkpoint = checkpoint.resolve(strict=True)
+        args.adapter = checkpoint_identity(checkpoint, args.model)
     report = {"args": vars(args), "cases": []}
-    if not args.cpu_smoke:
-        report["engine"], generate = start(args)
+    if args.cpu_smoke:
+        report["settings"] = engine_settings(args)
+    else:
+        report["engine"], generate = start(args, checkpoint)
     for name, (_, _, shared) in CASES.items():
         for batch in args.batches:
             samples = []

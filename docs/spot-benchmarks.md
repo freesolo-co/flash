@@ -9,9 +9,31 @@ git show 95bef359:flash/engine/worker/train/sft/child/dataset.py > "$ref/dataset
 git show 95bef359:flash/serving/src/engine/generation.py > "$ref/generation.py"
 ```
 
-Each replay checks the reference file digest. Run the commands from the repository root. For an untimed offline check, append `--cpu-smoke` to each Python command. The vLLM smoke check validates synthetic prompts, not model execution.
+Each reference replay checks the source digest. Run commands from the repository root. The decoder, packing, stream and vLLM benchmarks accept `--cpu-smoke` for offline checks; the comparison command requires real reports. A vLLM smoke check validates synthetic prompts and requested settings, not model execution.
 
-## Training
+## Train an adapter and serve it
+
+Select a single catalog model with `--model`. `scripts/bench_spot_models.py` pins the original BF16 weights, not the hosted FP8 engine. Prestage the pinned tokenizer, processor and weights in the local Hugging Face cache. Use fresh output directories, one GPU per process, the full training image for custom training and the Flash serving image for inference (including its MoE fixes). The 35B MoE uses an H200, up to eight sequences and 4,096 batched tokens. This test uses text only and one rank-8 adapter. It does not exercise a production router or the separate native serving backend.
+
+```sh
+model=Qwen/Qwen3.5-9B-Base
+python -m scripts.bench_spot_custom --model "$model" --reference "$ref/backend.py" --output reference
+python -m scripts.bench_spot_custom --model "$model" --output current
+```
+
+Compare each directory's `report.json` on the same hardware. One optimizer step warms the runtime, followed by six timed sparse-answer updates. Check loss, gradient norm, parameter digest, held-out log probabilities and generated IDs before interpreting throughput. The benchmark saves `final`, performs an extra control update and verifies that reloading `final` restores the trained scores. The control update and checkpoint I/O are outside the measured training window. This exercises the custom optimizer, not the built-in SFT or GRPO recipes.
+
+For inference, use the **same** `current/final/adapter` and `current/final/metadata.json` for both arms. No optimizer state is needed. Use a clean process per arm:
+
+```sh
+python -m scripts.bench_spot_serve --model "$model" --checkpoint current/final --arm baseline > off.json
+python -m scripts.bench_spot_serve --model "$model" --checkpoint current/final --arm candidate > on.json
+python -m scripts.compare_spot_serve off.json on.json --max-slowdown-pct 10
+```
+
+The reports identify the adapter by configuration and weight digests, not by a local directory name. Serving compares prefix caching off versus on, not different trained adapters. Timings include synchronous vLLM prefill and decode; model load and cache priming are excluded.
+
+## Training components
 
 ```sh
 python -m scripts.benchmark_gdn_packing
