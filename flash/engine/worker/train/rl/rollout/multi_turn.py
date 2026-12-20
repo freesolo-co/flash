@@ -865,8 +865,18 @@ def start_reward_server(
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as exc:
+                # APRIL can cancel in-flight rollouts at shutdown. The route has already
+                # run (and may have recorded a reward); never replay it to retry delivery.
+                self.close_connection = True
+                print(
+                    f"[rl-verl] reward client disconnected sending {status} for {self.path} "
+                    f"({type(exc).__name__})",
+                    flush=True,
+                )
 
     class _RewardBridgeHTTPServer(BoundedThreadingHTTPServer):
         request_queue_size = max(_REWARD_BRIDGE_MIN_REQUEST_BACKLOG, int(rollout_batch))
