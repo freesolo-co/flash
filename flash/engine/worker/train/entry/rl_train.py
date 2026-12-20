@@ -32,7 +32,7 @@ from flash.engine.worker.train.entry.backend_common import (
     rollout_fp8_kv,
     verl_device_capability,
 )
-from flash.engine.worker.train.entry.chalk_policy import chalk_training_enabled
+from flash.engine.worker.train.entry.chalk_policy import chalk_training_profile
 from flash.engine.worker.train.entry.rl_train_runner import (
     _announce_training,
     _arm_signal_guard,
@@ -165,10 +165,7 @@ def _configure_rl_child(
         files,
         gdn_reset_arch=gdn_reset_arch,
         loggers=loggers,
-        chalk_training=not inp["stop_sequences"]
-        and inp["structured_outputs"] is None
-        and float(inp["kl_coef"]) == 0.0
-        and chalk_training_enabled(
+        chalk_training=chalk_training_profile(
             algorithm="grpo",
             model_id=inp["model_id"],
             model_revision=inp["model_revision"],
@@ -183,7 +180,11 @@ def _configure_rl_child(
             warmstart_adapter=inp["warmstart_adapter"],
             multi_turn=inp["multi_turn"],
             rollout_mode=inp.get("rollout_mode", "sync"),
-        ),
+        )
+        if not inp["stop_sequences"]
+        and inp["structured_outputs"] is None
+        and float(inp["kl_coef"]) == 0.0
+        else None,
     )
     # reuse the gdn answer resolved above rather than re-probing; see gdn_hybrid. a gdn hybrid keeps
     # fp8 only when the catalog pins its engine resident -- see rollout_fp8_kv for why sleep is the

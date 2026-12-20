@@ -91,6 +91,9 @@ def test_collect_inputs_populates_every_key_and_matches_repo():
         "tilelang",
         "tvm_ffi",
         "kernel_warmup_sha256",
+        "chalk_image_sha256",
+        "chalk_warmup_sha256",
+        "chalk_selection_sha256",
     ):
         assert cache_inputs[key], f"cache input {key} not populated"
     for key in (
@@ -387,6 +390,9 @@ def test_kernel_runtime_changes_invalidate_cache(tmp_path, changed):
         ".github/workflows/worker-image.yml",
         "docker/bake_sandbox_entry.py",
         "flash/engine/worker/runtime/kernel_warmup.py",
+        "flash/engine/worker/runtime/chalk_image.py",
+        "flash/engine/worker/runtime/chalk_warmup.py",
+        "flash/engine/worker/train/core/child/kernels.py",
         "flash/engine/worker/train/core/child/flashinfer_cache.py",
         "flash/engine/worker/train/core/child/chalk_stack.py",
         "flash/engine/worker/perf/__init__.py",

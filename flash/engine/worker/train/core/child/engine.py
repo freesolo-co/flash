@@ -52,6 +52,20 @@ class FlashFSDPEngine(FSDPEngineWithLMHead):
 
         policy = self.engine_config.mixed_precision or {}
         param_dtype = PrecisionType.to_dtype(policy.get("param_dtype", "bf16"))
+        if self.runtime.chalk_layer_model:
+            from flash.engine.worker.train.core.child import chalk_layers
+
+            if (
+                not self.engine_config.forward_only
+                and not self._qat_enabled
+                and self._is_lora
+                and param_dtype == torch.bfloat16
+                and chalk_layers.supported(self.runtime, self.model_config, module, torch)
+                and chalk_stack.available()
+            ):
+                return chalk_layers.install(module)
+            print("[flash-verl] Chalk layer requirements not met; using stock training", flush=True)
+            return False
         if (
             not kernels.supported(self.runtime, self.model_config, module, torch)
             or PrecisionType.to_dtype(policy.get("reduce_dtype", "fp32")) != torch.float32

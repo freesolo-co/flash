@@ -58,6 +58,7 @@ from flash.engine.worker.train.entry.backend_common import (
     verl_device_capability,
     verl_step_number,
 )
+from flash.engine.worker.train.entry.chalk_policy import ChalkProfile, chalk_launch
 from flash.engine.worker.train.entry.sft_train import (
     _build_verl_child_env,
     _NvidiaSmiPeakSampler,
@@ -375,7 +376,7 @@ def _prepare_rl_files(inp, prompts, *, context: WorkerContext):
 
 
 def _write_rl_launch_config(
-    inp, files, *, gdn_reset_arch: str | None, loggers, chalk_training: bool = False
+    inp, files, *, gdn_reset_arch: str | None, loggers, chalk_training: ChalkProfile | None = None
 ) -> None:
     """serialize the final GRPO runtime configuration after capability resolution."""
     targeting = resolve_lora_targeting(
@@ -401,8 +402,7 @@ def _write_rl_launch_config(
             get_model(inp["model_id"]).lora_language_prefix if targeting.exclude_modules else ""
         ),
         "gdn_model_type": gdn_reset_arch,
-        "chalk_kernels": chalk_training,
-        "fsdp_world1_unwrapped": chalk_training,
+        **chalk_launch(chalk_training, inp["model_id"]),
         "wandb": "wandb" in loggers,
     }
     expected = ("runtime-ready",)

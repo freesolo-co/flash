@@ -334,7 +334,9 @@ def test_engine_applies_chalk_after_upstream_build(monkeypatch, enabled):
     assert calls == (["upstream", ("chalk", built)] if enabled else ["upstream"])
 
 
-@pytest.mark.parametrize("scenario", ["ready", "unavailable", "forward", "precision", "partial"])
+@pytest.mark.parametrize(
+    "scenario", ["ready", "unavailable", "forward", "precision", "partial", "layers", "declined"]
+)
 def test_activation_precedes_unwrapping(monkeypatch, scenario):
     torch = pytest.importorskip("torch")
     from tests.test_verl_child_plugins import _import_recipe, _modules
@@ -369,8 +371,14 @@ def test_activation_precedes_unwrapping(monkeypatch, scenario):
         offload_policy=False,
         mixed_precision={"reduce_dtype": "bf16"} if scenario == "precision" else None,
     )
+    layers = scenario in {"layers", "declined"}
     engine.runtime = RuntimeOptions(
-        "sft", 1, "ready", chalk_kernels=True, fsdp_world1_unwrapped=True
+        "sft",
+        1,
+        "ready",
+        chalk_kernels=True,
+        fsdp_world1_unwrapped=not layers,
+        chalk_layer_model="Qwen/Qwen3.5-4B" if layers else "",
     )
     engine._is_lora = True
     engine._is_offload_param = engine._is_offload_optimizer = engine._qat_enabled = False
@@ -388,7 +396,19 @@ def test_activation_precedes_unwrapping(monkeypatch, scenario):
         return {} if scenario == "partial" else dict.fromkeys(REPORTED, True)
 
     monkeypatch.setattr(kernels, "install_chalk", install)
-    if scenario == "partial":
+    if layers:
+        from flash.engine.worker.train.core.child import chalk_layers
+
+        monkeypatch.setattr(chalk_layers, "supported", lambda *_: True)
+        monkeypatch.setattr(
+            chalk_layers, "install", lambda module: calls.append("layers") or scenario == "layers"
+        )
+        assert engine._build_module() is engine.base
+        assert engine._chalk_active == (scenario == "layers")
+        assert engine._build_fsdp_module(engine.base) is engine.base
+        assert engine.world1_grads is None
+        assert calls == ["layers", "wrapped"]
+    elif scenario == "partial":
         with pytest.raises(RuntimeError, match="incomplete Chalk"):
             engine._build_module()
         assert calls == ["apply"]

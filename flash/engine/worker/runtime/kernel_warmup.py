@@ -400,7 +400,15 @@ def main() -> int:
         "--verify-cache", action="store_true", help="reject compilation on cache reload"
     )
     args = ap.parse_args()
-    return warmup(out_dir=args.out, arch=args.arch, verify_cache=args.verify_cache)
+    status = warmup(out_dir=args.out, arch=args.arch, verify_cache=args.verify_cache)
+    # The image matrix binds SM90 to an H100. Other SMs keep the ordinary bake.
+    if status == 0 and args.arch == "9.0":
+        from pathlib import Path
+
+        from flash.engine.worker.runtime.chalk_image import warm_image
+
+        warm_image(Path(args.out), verify_cache=args.verify_cache)
+    return status
 
 
 if __name__ == "__main__":

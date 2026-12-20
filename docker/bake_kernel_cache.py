@@ -171,7 +171,7 @@ def main() -> int:
             # A cache may contain an older log. Keep this run's subprocess log authoritative.
             (staging / "bake-warmup.log").write_bytes(current_log)
             (staging / "warmup.log").write_bytes(current_log)
-            result = _verify(str(staging), args.sm)
+            result = _verify(str(staging), args.sm, args.source_root)
             if result == 0:
                 shutil.copytree(staging, args.out, dirs_exist_ok=True)
             return result
@@ -215,7 +215,7 @@ def _status_present(api, repo: str, retries: int = 1) -> bool:
     return False
 
 
-def _verify(out: str, sm: str) -> int:
+def _verify(out: str, sm: str, source_root=None) -> int:
     """Confirm the artifact actually landed and its metadata matches the requested arch."""
     from flash.engine.worker.runtime.kernel_warmup import CACHE_META_FILENAME, has_raw_kernel_cache
 
@@ -259,6 +259,34 @@ def _verify(out: str, sm: str) -> int:
             or reload.get("passed") is not True
         ):
             raise ValueError("fresh-process cache reuse was not proven")
+        # Manual rebakes can use a pre-Chalk base checkout with a newer transport.
+        # Bind the proof to the uploaded source, not to the transport's checkout.
+        from hashlib import sha256
+        from pathlib import Path
+
+        root = Path(source_root) if source_root is not None else Path(__file__).resolve().parents[1]
+        worker = root / "flash/engine/worker"
+        if sm == "sm90" and (worker / "runtime/chalk_image.py").is_file():
+            from flash.engine.worker.runtime.chalk_warmup import EXPECTED, MODEL, REVISION
+
+            with open(os.path.join(out, "chalk.json")) as file:
+                chalk = json.load(file)
+            identity = chalk.get("identity", {})
+            if (
+                identity.get("model") != MODEL
+                or identity.get("revision") != REVISION
+                or identity.get("sm") != sm
+                or identity.get("warmup_sha256")
+                != sha256((worker / "runtime/chalk_warmup.py").read_bytes()).hexdigest()
+                or identity.get("selection_sha256")
+                != sha256((worker / "train/core/child/kernels.py").read_bytes()).hexdigest()
+                or chalk.get("engaged") != EXPECTED
+                or type(chalk.get("compiles")) is not int
+                or chalk["compiles"] <= 0
+                or type(chalk.get("reload_compiles")) is not int
+                or chalk["reload_compiles"] != 0
+            ):
+                raise ValueError("Chalk image cache replay was not proven")
     except (OSError, ValueError, TypeError, AttributeError) as error:
         log(f"FAIL: cache reload validation failed ({error})")
         return 1

@@ -206,6 +206,11 @@ def collect_inputs(
         "kernel_warmup_sha256": _sha256_file(
             root / "flash" / "engine" / "worker" / "runtime" / "kernel_warmup.py"
         ),
+        "chalk_image_sha256": _sha256_file(root / "flash/engine/worker/runtime/chalk_image.py"),
+        "chalk_warmup_sha256": _sha256_file(root / "flash/engine/worker/runtime/chalk_warmup.py"),
+        "chalk_selection_sha256": _sha256_file(
+            root / "flash/engine/worker/train/core/child/kernels.py"
+        ),
         "chalk_stack_sha256": _sha256_file(
             root / "flash/engine/worker/train/core/child/chalk_stack.py"
         ),

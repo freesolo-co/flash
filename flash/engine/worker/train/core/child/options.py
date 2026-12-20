@@ -18,6 +18,7 @@ class RuntimeOptions:
     multimodal: bool = False
     gdn_model_type: str | None = None
     chalk_kernels: bool = False
+    chalk_layer_model: str = ""
     # world-size-1 engines skip the FSDP2 wrapper when that is numerically exact (see world1.py).
     fsdp_world1_unwrapped: bool = False
     wandb: bool = False
@@ -37,6 +38,11 @@ class RuntimeOptions:
         for name in ("chalk_kernels", "fsdp_world1_unwrapped"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{name} must be a boolean")
+
+        if not isinstance(self.chalk_layer_model, str) or (
+            self.chalk_layer_model and (not self.chalk_kernels or self.fsdp_world1_unwrapped)
+        ):
+            raise ValueError("invalid layer-only Chalk request")
 
     @classmethod
     def decode(cls, value):

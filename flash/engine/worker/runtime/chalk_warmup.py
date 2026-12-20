@@ -1,9 +1,8 @@
-"""Optional offline H100 bake; never part of the ordinary worker image or cache.
+"""Warm the H100 image cache, or build a standalone copy with the pinned interpreter.
 
-Run with the pinned training interpreter: ``python -m flash.engine.worker.runtime.chalk_warmup
---out NEW_DIRECTORY``. Requires the cached 9B Base config, not weights. Only the raw backend
-subdirectories are for reuse. Keep the output at its final absolute path: Triton 3.6 stores
-absolute paths in group manifests. chalk.json records the stack and fresh-process replay proof.
+``python -m flash.engine.worker.runtime.chalk_warmup --out NEW_DIRECTORY`` requires the
+cached 9B Base config, not weights. The image builder prefetches just that config. Triton
+3.6 stores absolute paths in group manifests; keep the cache at its final absolute path.
 """
 
 from __future__ import annotations
