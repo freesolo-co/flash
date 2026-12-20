@@ -15,19 +15,26 @@ import socket
 from dataclasses import replace
 from pathlib import Path
 
-from flash.core.spec import EnvironmentSpec, GpuSpec, JobSpec, TrainSpec
+from flash.core.spec import FIXED_SEED, EnvironmentSpec, GpuSpec, JobSpec, TrainSpec, parse_seed
 from flash.providers.core.base import get_gpu_info
 from flash.providers.core.vram_sizing import required_vram_gb
 from scripts.bench_spot_models import REVISIONS
+
+GRPO_SHAPES = {8: (2, 4), 32: (8, 4), 128: (16, 8)}
 
 
 class SentenceEnv:
     id = "local/benchmark/sentence"
 
+    def __init__(self, prompts=8):
+        self.prompts = prompts
+
     def dataset(self):
+        words = ("moon", "tree", "hill", "lake", "star", "road", "boat", "bird")
+        words += ("rain", "wind", "snow", "leaf", "rock", "fire", "sand", "wave")
         return [
             {"word": word, "answer": f"The {word} was glowing in the morning sky."}
-            for word in ("moon", "tree", "hill", "lake", "star", "road", "boat", "bird")
+            for word in words[: self.prompts]
         ]
 
     def prompt_messages(self, row):
@@ -43,7 +50,10 @@ class SentenceEnv:
         return 0.5 * (row["word"] in text) + 0.5 / (1 + abs(len(text) - 40))
 
 
-def make_spec(model, algorithm, gpu, steps):
+def make_spec(model, algorithm, gpu, steps, *, completions=None, seed=FIXED_SEED):
+    if completions is not None and (algorithm != "grpo" or completions not in GRPO_SHAPES):
+        raise ValueError("choose 8, 32 or 128 completions for GRPO only")
+    prompts, group = GRPO_SHAPES[8 if completions is None else completions]
     if steps < 4:
         raise ValueError("at least four optimizer steps are required")
     options = (
@@ -51,8 +61,8 @@ def make_spec(model, algorithm, gpu, steps):
         {"batch_size": 1}
         if algorithm == "sft"
         else {
-            "prompts_per_step": 2,
-            "group_size": 4,
+            "prompts_per_step": prompts,
+            "group_size": group,
             "max_completion_tokens": 64,
             "mask_truncated_completions": False,
             "rollout_mode": "sync",
@@ -63,6 +73,7 @@ def make_spec(model, algorithm, gpu, steps):
         model_revision=REVISIONS[model],
         model_revision_auto=True,
         algorithm=algorithm,
+        seed=parse_seed(seed),
         environment=EnvironmentSpec(
             id=SentenceEnv.id,
             resolved_sha=hashlib.sha256(inspect.getsource(SentenceEnv).encode()).hexdigest()[:40],
@@ -225,19 +236,37 @@ def main(argv=None):
     parser.add_argument("--algorithm", required=True, choices=("sft", "grpo"))
     parser.add_argument("--gpu", choices=("H100", "H200"))
     parser.add_argument("--steps", type=int, default=4)
+    parser.add_argument("--completions", type=int, choices=GRPO_SHAPES)
+    parser.add_argument("--seed", type=int, default=FIXED_SEED)
     parser.add_argument("--cpu-smoke", action="store_true")
     args = parser.parse_args(argv)
     if not args.cpu_smoke and not args.gpu:
         parser.error("real training requires explicit --gpu")
     if args.steps < 4:
         parser.error("--steps must be at least 4")
-    spec = make_spec(args.model, args.algorithm, args.gpu or "", args.steps)
+    try:
+        spec = make_spec(
+            args.model,
+            args.algorithm,
+            args.gpu or "",
+            args.steps,
+            completions=args.completions,
+            seed=args.seed,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
     # Use Flash's catalog estimate. Passing a SHA to the allocator requires live Hub metadata.
     need = required_vram_gb(spec.model, spec.algorithm, train=spec.train, thinking=spec.thinking)
     if args.gpu and need > get_gpu_info(args.gpu).vram_gb:
         parser.error(f"Flash estimates {need} GB; does not fit one {args.gpu}")
-    env = SentenceEnv()
+    env = SentenceEnv(prompts=max(8, spec.train.prompts_per_step or 0))
     report = {**vars(args), "model_revision": spec.model_revision, "required_vram_gb": need}
+    if args.algorithm == "grpo":
+        report.update(
+            prompts_per_step=spec.train.prompts_per_step,
+            group_size=spec.train.group_size,
+            completions=spec.train.prompts_per_step * spec.train.group_size,
+        )
     if args.cpu_smoke:
         for row in env.dataset():
             response = env.sft_completion(row)[0]["content"]

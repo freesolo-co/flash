@@ -65,7 +65,8 @@ def test_sft_profile_is_accepted_by_worker(monkeypatch):
     assert profile.supervised_tokens_per_epoch > 0
 
 
-def test_real_grpo_input_resolution_with_local_tokenizer(monkeypatch):
+@pytest.mark.parametrize(("count", "prompts", "group"), [(8, 2, 4), (32, 8, 4), (128, 16, 8)])
+def test_real_grpo_input_resolution_with_local_tokenizer(monkeypatch, count, prompts, group):
     from flash.engine.worker.runtime.state import WorkerConfig, WorkerContext
     from flash.engine.worker.train.rl.launch import inputs
     from tests.test_rl_train import _CapabilityTokenizer
@@ -73,13 +74,18 @@ def test_real_grpo_input_resolution_with_local_tokenizer(monkeypatch):
     monkeypatch.setattr(inputs, "seed_training_rngs", lambda seed: None)
     monkeypatch.setattr(inputs, "model_max_position_embeddings", lambda *_: 32768)
     monkeypatch.setattr(inputs._worker_hf, "load_tokenizer", lambda *a, **k: _CapabilityTokenizer())
-    spec = bench.make_spec(MODEL, "grpo", "H100", 4)
-    context = WorkerContext(WorkerConfig(spec=spec), active_env=bench.SentenceEnv())
+    spec = bench.make_spec(MODEL, "grpo", "H100", 4, completions=count, seed=43)
+    env = bench.SentenceEnv(prompts=max(8, spec.train.prompts_per_step))
+    assert len({row["word"] for row in env.dataset()}) >= prompts
+    assert spec.seed == 43
+    context = WorkerContext(WorkerConfig(spec=spec, seed=spec.seed), active_env=env)
     resolved = inputs._resolve_grpo_inputs(context=context)
     assert resolved["steps"] == 4
     assert resolved["dp_cards"] == 1
     assert resolved["relative_judge"] is None
-    assert len(resolved["prompts"]) == 8
+    assert resolved["prompts_per_step"] == prompts
+    assert resolved["group_size"] == group
+    assert len(resolved["prompts"]) == max(8, prompts)
     assert resolved["max_completion"] == 64
 
 
