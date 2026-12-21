@@ -128,14 +128,58 @@ def test_real_transformers_layer_scope_and_cpu_fallback(monkeypatch, moe, reject
     ops.rmsnorm.load_rmsnorm.return_value.assert_not_called()
 
 
+@pytest.mark.parametrize("moe", [False, True])
+def test_late_activation_hook_preserves_order_values_and_gradients(monkeypatch, moe):
+    torch = pytest.importorskip("torch")
+    module = _decoder(moe)
+    mlp = chalk_layers._targets(module)[0][0].bfloat16()
+    ops = ModuleType("chalk.ops")
+    ops.rmsnorm, ops.swiglu = Mock(), Mock()
+    ops.swiglu.is_plain_silu.side_effect = lambda act: not act._forward_hooks
+    fused = ops.swiglu.load_swiglu.return_value
+    fused.side_effect = lambda gate, up: torch.nn.functional.silu(gate) * up
+    monkeypatch.setitem(sys.modules, "chalk.ops", ops)
+    x = torch.randn(4, 16, dtype=torch.bfloat16, requires_grad=True)
+    order = []
+
+    def hooked(layer, args, out):
+        order.append("activation")
+        return out.square()
+
+    def run():
+        order.clear()
+        with mlp.act_fn.register_forward_hook(hooked):
+            y = mlp(x)
+        assert order == ["activation", "up"]
+        return y.detach(), torch.autograd.grad(y.sum(), x)[0]
+
+    with mlp.up_proj.register_forward_hook(lambda *_: order.append("up")):
+        before = run()
+        assert chalk_layers.install(module)
+        # Trigger the device branch on CPU tensors without loading a CUDA kernel.
+        monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda _: True))
+        for a, b in zip(before, run(), strict=True):
+            assert torch.equal(a, b)
+        fused.assert_not_called()
+        mlp(x)
+        fused.assert_called_once()
+
+
 def test_fused_calls_use_current_projections_after_lora(monkeypatch):
     torch = pytest.importorskip("torch")
     tensor = SimpleNamespace(is_cuda=True, device="cuda", dtype=torch.bfloat16)
-    mlp = SimpleNamespace(down_proj=Mock(), gate_proj=Mock(), up_proj=Mock(return_value=tensor))
+    mlp = SimpleNamespace(
+        down_proj=Mock(),
+        gate_proj=Mock(),
+        up_proj=Mock(return_value=tensor),
+        act_fn=torch.nn.SiLU(),
+    )
     norm = SimpleNamespace(weight=tensor, eps=1e-6)
     activation, normalize = Mock(), Mock()
     monkeypatch.setattr(
-        chalk_layers, "_prepare", lambda model: ([mlp], [norm], activation, normalize)
+        chalk_layers,
+        "_prepare",
+        lambda model: ([mlp], [norm], activation, normalize, lambda _: True),
     )
     assert chalk_layers.install(object())
     mlp.gate_proj = Mock(return_value=tensor)

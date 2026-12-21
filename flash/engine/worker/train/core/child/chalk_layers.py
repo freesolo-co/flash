@@ -80,7 +80,7 @@ def _prepare(module):
     swiglu._self_test(activation, inters=sorted({layer.intermediate_size for layer in mlps}))
     if norms:
         rmsnorm._self_test(normalize, hiddens=sorted({layer.weight.numel() for layer in norms}))
-    return mlps, norms, activation, normalize
+    return mlps, norms, activation, normalize, swiglu.is_plain_silu
 
 
 def install(module) -> bool:
@@ -88,7 +88,7 @@ def install(module) -> bool:
 
     try:
         with torch.enable_grad():
-            mlps, norms, activation, normalize = _prepare(module)
+            mlps, norms, activation, normalize, is_plain_silu = _prepare(module)
     except (ImportError, AttributeError, ValueError, TypeError, RuntimeError) as exc:
         print(
             f"[flash-verl] Chalk layer preflight declined ({type(exc).__name__}); using stock training",
@@ -97,8 +97,12 @@ def install(module) -> bool:
         return False
 
     def mlp_forward(self, x):
-        gate, up = self.gate_proj(x), self.up_proj(x)
-        if gate.is_cuda and up.device == gate.device and gate.dtype == up.dtype == torch.bfloat16:
+        gate = self.gate_proj(x)
+        # Preserve HF's call order when a hook or replacement changes the live activation.
+        if not (gate.is_cuda and gate.dtype == torch.bfloat16 and is_plain_silu(self.act_fn)):
+            return self.down_proj(self.act_fn(gate) * self.up_proj(x))
+        up = self.up_proj(x)
+        if up.device == gate.device and up.dtype == gate.dtype:
             return self.down_proj(activation(gate, up))
         return self.down_proj(self.act_fn(gate) * up)
 
