@@ -7,9 +7,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 # The release builder can change ZIP timestamps and dist-info. Pin every package member
-# (including paths) from 8b9a2fb1be9a780b394c6aaaac158148047e1087, not those timestamps.
+# (including paths) from 6b23ed337809f2297aba375aab2bdd968dfce58e, not those timestamps.
 WHEELS = {
-    "freesolo-chalk": "3c13f41bb6a704de34a5c098bfaf148a35b400d3ef56372fece0ee3f39ef5bd3",
+    "freesolo-chalk": "279cfd1d008eb60bcf338073d45efeb57ef4bcd83cd709fd3e7ac03a819fe9dd",
     "flash-attn-3": "ad5a4df356a786e817dd2ba2e63bb6406dc13d1695fae0b6ba090b8968832ad9",
 }
 _CHALK_WHEEL = "freesolo_chalk-0.6.0-py3-none-any.whl"
