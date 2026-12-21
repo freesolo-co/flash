@@ -79,6 +79,24 @@ def test_nontraining_or_hooked_experts_use_stock(case, mode):
     assert len(calls) == 4
 
 
+@pytest.mark.parametrize("factor", ["lora_A", "lora_B"])
+def test_parametrized_factor_does_not_consume_an_extra_rng_draw(case, factor):
+    block, x, cotangent = case
+    layer = getattr(block.experts, factor)["default"]
+    torch.nn.utils.parametrize.register_parametrization(layer, "weight", torch.nn.Dropout(0.5))
+    rng = torch.get_rng_state()
+    stock = bench.train_block(block, x, cotangent)
+    stock_grad = x.grad.clone()
+    after = torch.get_rng_state()
+    torch.set_rng_state(rng)
+    with bench.single_fold(block), bench.count_folds() as calls:
+        candidate = bench.train_block(block, x, cotangent)
+    assert torch.equal(candidate, stock)
+    assert torch.equal(x.grad, stock_grad)
+    assert torch.equal(torch.get_rng_state(), after)
+    assert len(calls) == 6  # Only the other, unparametrized projection is optimized.
+
+
 def test_exception_unwinds_parametrizations_and_scope(case, monkeypatch):
     block, x, _ = case
     keys = set(block.state_dict())

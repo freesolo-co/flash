@@ -272,7 +272,7 @@ def test_tracking_closes_the_owned_run_with_the_actual_outcome(monkeypatch, caps
     }
 
 
-def _sft_recipe(monkeypatch, *, resume_step=0):
+def _sft_recipe(monkeypatch, *, resume_step=0, loader_state=None):
     class BaseTrainer:
         def __init__(self, config):
             self.config = config
@@ -285,6 +285,8 @@ def _sft_recipe(monkeypatch, *, resume_step=0):
             self.steps_per_epoch = len(self.train_dataloader)
             self.total_training_steps = 9
             self.resume_global_step = resume_step
+            if loader_state is not None:
+                self.train_dataloader.load_state_dict(loader_state)
             self.ckpt_handler = SimpleNamespace(train_dataloader=self.train_dataloader)
 
     class Checkpoint:
@@ -312,14 +314,22 @@ def _sft_recipe(monkeypatch, *, resume_step=0):
 @pytest.mark.parametrize("resume_step", [0, 1, 3, 6, 9])
 def test_sft_exact_order_partial_batch_and_epoch_boundary_resume(monkeypatch, resume_step):
     pytest.importorskip("torchdata")
-    recipe = _sft_recipe(monkeypatch, resume_step=resume_step)
-    trainer = recipe.FlashSFTTrainer(
-        SimpleNamespace(
-            model=SimpleNamespace(runtime_options=RuntimeOptions("sft", 9, "ready").encode()),
-            data=SimpleNamespace(train_batch_size=4, pad_mode="right", num_workers=0),
-        )
+    config = SimpleNamespace(
+        model=SimpleNamespace(runtime_options=RuntimeOptions("sft", 9, "ready").encode()),
+        data=SimpleNamespace(train_batch_size=4, pad_mode="right", num_workers=0),
     )
-    assert list(trainer.train_dataloader) == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9]]
+    state = None
+    if resume_step:
+        loader = _sft_recipe(monkeypatch).FlashSFTTrainer(config).train_dataloader
+        batches = iter(loader)
+        for _ in range(resume_step % len(loader) or len(loader)):
+            next(batches)
+        state = loader.state_dict()
+    recipe = _sft_recipe(monkeypatch, resume_step=resume_step, loader_state=state)
+    trainer = recipe.FlashSFTTrainer(config)
+    expected = [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9]]
+    if resume_step < trainer.total_training_steps:
+        assert list(trainer.train_dataloader) == expected[resume_step % 3 :]
     assert trainer.train_sampler.seed == 42
     assert (trainer.train_dataloader is not trainer.original_loader) == (resume_step in (3, 6))
     assert trainer.ckpt_handler.train_dataloader is trainer.train_dataloader

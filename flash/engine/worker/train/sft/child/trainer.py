@@ -80,17 +80,46 @@ class FlashCheckpointHandler(CheckpointHandler):
                 time.sleep(0.1)
 
 
+def _check_resume_cursor(loader, expected):
+    # verl only warns on missing data_<rank>.pt. Inspect torchdata's pending restore
+    # without creating an iterator, starting workers, or advancing the sampler.
+    state = loader.next_iter_state
+    if not isinstance(state, dict) or state.get("_iterator_finished") is not False:
+        raise RuntimeError("Missing or exhausted SFT dataloader cursor on mid-epoch resume")
+    if loader.num_workers:
+        snapshot = state.get("_snapshot")
+        if not isinstance(snapshot, dict):
+            raise RuntimeError("Missing SFT dataloader cursor snapshot")
+        step = snapshot.get("_snapshot_step")
+        extra = state.get("_steps_since_snapshot")
+        sampler = snapshot.get("_main_snapshot", {})
+    else:
+        step, extra, sampler = state.get("_num_yielded"), 0, state
+    if (
+        type(step) is not int
+        or type(extra) is not int
+        or min(step, extra) < 0
+        or step + extra != expected
+        or not isinstance(sampler, dict)
+        or sampler.get("_sampler_iter_yielded") != step
+        or not isinstance(sampler.get("_sampler_iter_state"), dict)
+        or sampler["_sampler_iter_state"].get("samples_yielded") != step * loader.batch_size
+    ):
+        raise RuntimeError(f"SFT dataloader cursor does not match {expected} completed batches")
+
+
 class FlashSFTTrainer(SFTTrainer):
     def __init__(self, config):
         self.runtime = RuntimeOptions.decode(dict(config.model.runtime_options))
         super().__init__(config)
-        # an exhausted stateful iterator must start the next epoch on boundary resume.
-        if (
-            0 < self.resume_global_step < self.total_training_steps
-            and self.resume_global_step % self.steps_per_epoch == 0
-        ):
-            self._build_dataloader()
-            self.ckpt_handler.train_dataloader = self.train_dataloader
+        if 0 < self.resume_global_step < self.total_training_steps:
+            offset = self.resume_global_step % self.steps_per_epoch
+            if offset:
+                _check_resume_cursor(self.train_dataloader, offset)
+            else:
+                # An exhausted stateful iterator must start the next epoch on boundary resume.
+                self._build_dataloader()
+                self.ckpt_handler.train_dataloader = self.train_dataloader
 
     def _build_ckpt_handler(self):
         trainer = self.config.trainer

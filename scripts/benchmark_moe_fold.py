@@ -75,8 +75,12 @@ def _eligible(wrapper, base, active):
             or "forward" in vars(module)
         ):
             return False
+    a, b = wrapper.lora_A[active[0]], wrapper.lora_B[active[0]]
+    # Reading a parametrized weight can itself consume RNG before PEFT reads it.
+    if parametrize.is_parametrized(a, "weight") or parametrize.is_parametrized(b, "weight"):
+        return False
     weight = wrapper.get_param()
-    factors = (wrapper.lora_A[active[0]].weight, wrapper.lora_B[active[0]].weight)
+    factors = (a.weight, b.weight)
     return (
         not weight.requires_grad
         and weight.ndim == 3
