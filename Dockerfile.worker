@@ -329,7 +329,7 @@ RUN --mount=type=cache,id=flash-worker-uv-cu128,target=/root/.cache/uv,sharing=l
         "flashinfer-python==0.6.14" "${VERL_FLASHINFER_CUBIN}" \
         "nvidia-cutlass-dsl==4.8.1" "cuda-tile==1.4.0" \
         "numpy==2.2.6" \
-        "transformers==5.12.1" \
+        "transformers==5.12.1" "peft==0.21.2" \
         "datasets==5.0.1" \
         "TransferQueue==0.1.11" \
         "qwen-vl-utils==0.0.14" \
@@ -420,6 +420,11 @@ COPY flash/engine/worker/verl/capabilities.py docker/extract_cudart_fix.py /tmp/
 RUN python /tmp/cudartfix/extract_cudart_fix.py /tmp/cudartfix/capabilities.py /tmp/cudartfix/fix.py \
     && /opt/verl-venv/bin/python /tmp/cudartfix/fix.py \
     && rm -rf /tmp/cudartfix
+
+# Install the verified release and Hopper FA3 into the training interpreter only.
+# The installer checks the package payload before pip sees it and imports both APIs.
+RUN --mount=type=bind,source=flash/engine/worker/train/core/child/chalk_stack.py,target=/tmp/chalk_stack.py,ro \
+    /opt/verl-venv/bin/python -IB /tmp/chalk_stack.py
 
 # Sanity: the verl venv must be able to LAUNCH, not merely install. This is the assert that would
 # have caught the shipped-but-unrunnable venv. Import the three entrypoints flash actually invokes

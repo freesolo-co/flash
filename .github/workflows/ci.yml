@@ -126,6 +126,14 @@ jobs:
           .venv/bin/pytest -q tests/test_rl_train.py -k kl_ref_adapter
 
       - if: matrix.shard == 0
+        name: World-size-1 engine without FSDP2 (real torch and PEFT)
+        env:
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+        # the bitwise FSDP2-equivalence scenarios also need the pinned verl and skip here.
+        run: .venv/bin/pytest -q tests/test_world1_engine.py
+
+      - if: matrix.shard == 0
         name: Custom training gradient and session regressions (real CPU torch)
         env:
           HF_HUB_OFFLINE: "1"

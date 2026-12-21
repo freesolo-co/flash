@@ -374,7 +374,9 @@ def _prepare_rl_files(inp, prompts, *, context: WorkerContext):
     }
 
 
-def _write_rl_launch_config(inp, files, *, gdn_reset_arch: str | None, loggers) -> None:
+def _write_rl_launch_config(
+    inp, files, *, gdn_reset_arch: str | None, loggers, chalk_training: bool = False
+) -> None:
     """serialize the final GRPO runtime configuration after capability resolution."""
     targeting = resolve_lora_targeting(
         inp["model_id"], algorithm="grpo", multimodal=bool(inp["multimodal"])
@@ -399,6 +401,8 @@ def _write_rl_launch_config(inp, files, *, gdn_reset_arch: str | None, loggers) 
             get_model(inp["model_id"]).lora_language_prefix if targeting.exclude_modules else ""
         ),
         "gdn_model_type": gdn_reset_arch,
+        "chalk_kernels": chalk_training,
+        "fsdp_world1_unwrapped": chalk_training,
         "wandb": "wandb" in loggers,
     }
     expected = ("runtime-ready",)

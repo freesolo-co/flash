@@ -32,6 +32,7 @@ from flash.engine.worker.train.entry.backend_common import (
     rollout_fp8_kv,
     verl_device_capability,
 )
+from flash.engine.worker.train.entry.chalk_policy import chalk_training_enabled
 from flash.engine.worker.train.entry.rl_train_runner import (
     _announce_training,
     _arm_signal_guard,
@@ -158,19 +159,36 @@ def _configure_rl_child(
     expected_steps, loggers, project_name, experiment_name, cc_ok = _resolve_training_settings(
         inp, caps, context=context
     )
+    verl_cc = verl_device_capability(caps)
     _write_rl_launch_config(
         inp,
         files,
         gdn_reset_arch=gdn_reset_arch,
         loggers=loggers,
+        chalk_training=not inp["stop_sequences"]
+        and inp["structured_outputs"] is None
+        and float(inp["kl_coef"]) == 0.0
+        and chalk_training_enabled(
+            algorithm="grpo",
+            model_id=inp["model_id"],
+            model_revision=inp["model_revision"],
+            gdn_reset_arch=gdn_reset_arch,
+            device_capability=verl_cc,
+            world_size=inp["dp_cards"],
+            multimodal=inp["multimodal"],
+            lora_rank=inp["lora_rank"],
+            lora_alpha=inp["lora_alpha"],
+            reentrant_checkpointing=inp["reentrant_checkpointing"],
+            thinking=context.config.thinking,
+            warmstart_adapter=inp["warmstart_adapter"],
+            multi_turn=inp["multi_turn"],
+            rollout_mode=inp.get("rollout_mode", "sync"),
+        ),
     )
     # reuse the gdn answer resolved above rather than re-probing; see gdn_hybrid. a gdn hybrid keeps
     # fp8 only when the catalog pins its engine resident -- see rollout_fp8_kv for why sleep is the
     # thing that actually crashes, not gdn.
     fp8_kv = rollout_fp8_kv(cc_ok, gdn_hybrid, inp["model_id"])
-    # one capability probe, both rollout decisions below. asked of the verl interpreter, whose
-    # torch/vllm stack is the one that has to run the rollout.
-    verl_cc = verl_device_capability(caps)
     # blackwell needs both rollout attention backends pinned; vllm 0.19.1's own defaults pick
     # flash-attn, which is PTX-unreliable on sm120 (silent empty rollouts) and routes the ViT
     # into an unimportable CUTE kernel on sm100/sm120. no-op off blackwell.
