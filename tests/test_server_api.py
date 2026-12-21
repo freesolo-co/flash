@@ -5945,10 +5945,10 @@ def test_recover_runs_fails_descriptorless_no_handle_run(monkeypatch, tmp_path):
 
     server_runtime.recover_runs()
 
-    # A run that may have reached a provider is confirmed clear in its own reconciliation task.
+    # Recovery publishes failure before reaping sandboxes. Wait for both effects of the task.
     deadline = time.monotonic() + 10
-    while runner_status.get_status("nohandle-1").state != "failed":
-        assert time.monotonic() < deadline, "recovery task never settled the run"
+    while not gced or runner_status.get_status("nohandle-1").state != "failed":
+        assert time.monotonic() < deadline, "recovery did not fail the run and reap its sandboxes"
         time.sleep(0.01)
     assert gced == ["nohandle-1"]
     assert reaped == ["nohandle-1"]
