@@ -33,6 +33,10 @@ def test_child_checks_geometry_and_real_device(model_id):
     torch = SimpleNamespace(
         bfloat16="bf16", cuda=cuda, distributed=SimpleNamespace(get_world_size=lambda: 1)
     )
+    if info.is_moe:
+        # A launch serialized before the failed 35B qualification must also stay stock.
+        assert not chalk_layers.supported(rt, model, module, torch)
+        return
     assert chalk_layers.supported(rt, model, module, torch)
     for obj, field, bad in [
         (text, "hidden_size", 7),

@@ -14,17 +14,18 @@ from flash.engine.worker.train.entry.chalk_policy import chalk_training_profile
 
 _SFT = "Qwen/Qwen3.5-9B-Base"
 _GRPO = "Qwen/Qwen3.5-0.8B-Base"
+_MOE = "Qwen/Qwen3.6-35B-A3B"
 _MODELS = (
     _SFT,
     _GRPO,
     "Qwen/Qwen3.5-0.8B",
     "Qwen/Qwen3.5-4B",
     "Qwen/Qwen3.5-9B",
-    "Qwen/Qwen3.6-35B-A3B",
+    _MOE,
 )
 _HUB_REVISIONS = {
     "Qwen/Qwen3.5-9B": "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
-    "Qwen/Qwen3.6-35B-A3B": "345d467b117d1fd5eda9b879a5988de9ae5f47a7",
+    _MOE: "345d467b117d1fd5eda9b879a5988de9ae5f47a7",
 }
 
 
@@ -191,6 +192,7 @@ def test_sft_uses_realized_width_in_child_launch(
     assert child.world_size == batch
     assert "FLASH_CHALK_TRAINING" not in child.child_env
     runtime, _ = load_launch("sft", child.command[child.command.index("--flash-config") :])
+    enabled = enabled and model_id != _MOE
     assert runtime.chalk_kernels is enabled
     full = enabled and model_id in (_SFT, _GRPO)
     assert runtime.fsdp_world1_unwrapped is full
@@ -208,7 +210,7 @@ def test_sft_uses_realized_width_in_child_launch(
                     "model_revision": get_model(model_id).managed_revision
                     or _HUB_REVISIONS[model_id],
                 },
-                True,
+                model_id != _MOE,
             )
             for model_id in _MODELS
             if model_id != _GRPO
@@ -300,7 +302,8 @@ def test_catalog_training_profiles(monkeypatch, algorithm, model_id):
         "gdn_reset_arch": "qwen3_5_moe" if model.is_moe else "qwen3_5",
     }
     full = model_id == _GRPO or (algorithm == "sft" and model_id == _SFT)
-    assert _profile(**request) == ("full" if full else "layers")
+    expected = None if model_id == _MOE else ("full" if full else "layers")
+    assert _profile(**request) == expected
     for change in (
         {"model_revision": ""},
         {"model_revision": "a" * 40},
@@ -317,7 +320,7 @@ def test_catalog_training_profiles(monkeypatch, algorithm, model_id):
         {"lora_alpha": 32},
         {"reentrant_checkpointing": False},
     ):
-        assert _profile(**(request | change)) == "layers"
+        assert _profile(**(request | change)) == (None if model_id == _MOE else "layers")
 
 
 @pytest.mark.parametrize("fields", [{}, {"chalk_kernels": True, "fsdp_world1_unwrapped": True}])

@@ -15,7 +15,7 @@ LAYER_REVISIONS = {
     "Qwen/Qwen3.5-4B": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
     "Qwen/Qwen3.5-9B": "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
     "Qwen/Qwen3.5-9B-Base": "68c46c4b3498877f3ef123c856ecfde50c39f404",
-    "Qwen/Qwen3.6-35B-A3B": "345d467b117d1fd5eda9b879a5988de9ae5f47a7",
+    # Keep 35B MoE on stock: shared-expert fusion missed replay and throughput gates.
 }
 
 _BENCHMARKED = frozenset(
