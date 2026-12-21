@@ -122,6 +122,8 @@ class FlashSFTTrainer(SFTTrainer):
         self.val_dataset = None
 
     def _build_dataloader(self):
+        import torch
+
         dp_size = self.engine.get_data_parallel_size()
         self.global_batch_size = self.config.data.train_batch_size
         if self.global_batch_size % dp_size:
@@ -141,6 +143,9 @@ class FlashSFTTrainer(SFTTrainer):
             dataset=self.train_dataset,
             batch_size=self.train_batch_size_per_dp,
             sampler=self.train_sampler,
+            # Recreating the iterator draws a worker seed even with zero workers. Keep that
+            # extra draw on resume out of the training RNG restored by the checkpoint.
+            generator=torch.Generator().manual_seed(self.runtime.seed),
             collate_fn=self.collate_fn,
             num_workers=num_workers,
             pin_memory=False,

@@ -170,6 +170,12 @@ def test_notice_is_published_once_and_whole_and_sigterm_only_records_it(notice, 
 def test_data_workers_ignore_sigterm_only_on_spot(notice, monkeypatch):
     _loop, recipe = _sft_modules(monkeypatch)
     captured = {}
+    monkeypatch.setattr(
+        sys.modules["torch"],
+        "Generator",
+        lambda: SimpleNamespace(manual_seed=lambda seed: seed),
+        raising=False,
+    )
     monkeypatch.setattr(recipe, "StatefulDataLoader", lambda **kwargs: captured.update(kwargs))
     monkeypatch.setattr(recipe, "DistributedSampler", lambda *a, **k: None)
     monkeypatch.setattr(recipe, "SFTTensorCollator", lambda mode: None)
@@ -182,6 +188,7 @@ def test_data_workers_ignore_sigterm_only_on_spot(notice, monkeypatch):
         runtime=SimpleNamespace(seed=1),
     )
     recipe.FlashSFTTrainer._build_dataloader(owner)
+    assert captured["generator"] == owner.runtime.seed
     assert captured["worker_init_fn"] is preemption.ignore_sigterm_in_data_worker
     monkeypatch.delenv(preemption.NOTICE_ENV)
     recipe.FlashSFTTrainer._build_dataloader(owner)
