@@ -36,7 +36,7 @@ gpu = [
     "azure-storage-blob>=12.24,<13",
     "azure-identity>=1.19,<2",
     "torch==2.10.0",
-    "transformers>=5.8,<5.13",
+    "transformers>=5.8,<5.26",
     "tokenizers>=0.22",
     "httpx>=0.27",
     # Shared Hub error classification also recognizes requests transport errors.
@@ -81,7 +81,7 @@ server = [
     "huggingface-hub>=1.2.0",
     "datasets>=2.19",
     "freesolo>=0.4.2",
-    "transformers>=5.8,<5.13",
+    "transformers>=5.8,<5.26",
     # Tokenizer chat templates are rendered during control-plane workload profiling.
     "jinja2>=3.1.0",
     # Shared multimodal workload profiling decodes and validates images.
@@ -148,7 +148,7 @@ serve-runtime = [
     # same range as every other extra: the serving image resolves from these bounds rather than the
     # lockfile, so an unbounded declaration silently rides a transformers line nothing validated.
     "tokenizers>=0.22",
-    "transformers>=5.8,<5.13",
+    "transformers>=5.8,<5.26",
     "vllm==0.23.0",
 ]
 # CI compatibility: some workflows use `uv sync --extra dev` rather than `--group dev`.
@@ -182,7 +182,7 @@ dev = [
     "huggingface-hub>=1.2.0",
     "datasets>=2.19",
     "freesolo>=0.4.2",
-    "transformers>=5.8,<5.13",
+    "transformers>=5.8,<5.26",
     "tokenizers>=0.22",
     "httpx>=0.27",
     # flash/content/multimodal.py imports PIL directly to validate and decode every image source, so the
