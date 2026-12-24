@@ -8,14 +8,25 @@ import pytest
 
 # slow-file weights come from offline junit timings; unmeasured files still participate.
 FILE_SECONDS = {
-    "tests/test_client.py": 23,
-    "tests/test_instance_bootstrap_coverage.py": 6,
-    "tests/test_repo_cleanup.py": 24,
-    "tests/test_runmgmt.py": 16,
-    "tests/test_server_api.py": 39,
+    "tests/serving/test_lambda_transport_pool.py": 6,
+    "tests/serving/test_lambda_worker.py": 7,
+    "tests/serving/test_modal_sources.py": 13,
+    "tests/serving/test_stream_channel.py": 8,
+    "tests/test_authenticated_redirects.py": 12,
+    "tests/test_backend_common.py": 29,
+    "tests/test_client.py": 31,
+    "tests/test_deployment_registration_cleanup.py": 9,
+    "tests/test_fused_expert_warmstart.py": 26,
+    "tests/test_grpo_checkpoint_durability.py": 17,
+    "tests/test_grpo_zero_signal_repro.py": 46,
+    "tests/test_nebius_weight_cache.py": 15,
+    "tests/test_plane_lease.py": 8,
+    "tests/test_rl_train.py": 24,
+    "tests/test_server_api.py": 55,
     "tests/test_server_envs_coverage.py": 15,
-    "tests/test_weight_cache.py": 7,
-    "tests/test_worker_init_heartbeat.py": 4,
+    "tests/test_tool_call_exact_parsing.py": 12,
+    "tests/test_training_startup_and_cancel_logs.py": 30,
+    "tests/test_verifiers.py": 6,
 }
 
 
