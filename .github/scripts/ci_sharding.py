@@ -15,6 +15,7 @@ FILE_SECONDS = {
     "tests/test_authenticated_redirects.py": 12,
     "tests/test_backend_common.py": 29,
     "tests/test_client.py": 31,
+    "tests/test_custom_gpu_selection.py": 40,
     "tests/test_deployment_registration_cleanup.py": 9,
     "tests/test_fused_expert_warmstart.py": 26,
     "tests/test_grpo_checkpoint_durability.py": 17,
