@@ -99,18 +99,18 @@ def test_real_pytest_discovery_keeps_files_whole_and_all_test_ids(tmp_path, mark
 def test_required_gate_rejects_any_unsuccessful_group(bad_result):
     source = (ROOT / ".github/workflows/ci.yml").read_text()
     gate = source.split("  test-result:\n", 1)[1]
-    assert "    needs: [lint, test]\n" in gate
+    assert "    needs: [lint, test, serial]\n" in gate
     assert "    if: always()\n" in gate
-    for name in ("lint", "test"):
+    for name in ("lint", "test", "serial"):
         assert "${{ needs." + name + ".result }}" in gate
     script = textwrap.dedent(gate.split("        run: |\n", 1)[1])
-    for key in ("LINT", "TEST"):
-        env = {"LINT": "success", "TEST": "success", key: bad_result}
+    for key in ("LINT", "TEST", "SERIAL"):
+        env = {"LINT": "success", "TEST": "success", "SERIAL": "success", key: bad_result}
         result = subprocess.run(["bash", "-eu", "-c", script], env=env, capture_output=True)
         assert result.returncode != 0
     result = subprocess.run(
         ["bash", "-eu", "-c", script],
-        env={"LINT": "success", "TEST": "success"},
+        env={"LINT": "success", "TEST": "success", "SERIAL": "success"},
         capture_output=True,
     )
     assert result.returncode == 0
@@ -118,10 +118,10 @@ def test_required_gate_rejects_any_unsuccessful_group(bad_result):
 
 def test_ci_covers_both_python_versions_and_every_shard_without_intra_runner_parallelism():
     source = (ROOT / ".github/workflows/ci.yml").read_text()
-    assert 'python-version: ["3.11", "3.12"]' in source
-    assert "shard: [0, 1]" in source
+    assert source.count('python-version: ["3.11", "3.12"]') == 2
+    assert "shard: [0, 1, 2, 3]" in source
     assert "--ci-shard ${{ matrix.shard }}" in source
-    assert "--ci-shard-count 2" in source
+    assert "--ci-shard-count 4" in source
     assert " -n " not in source
     assert source.count("branches: [main, dev]") == 2
     assert "cancel-in-progress: true" in source
