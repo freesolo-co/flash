@@ -72,7 +72,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12"]
-        shard: [0, 1]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -95,12 +95,33 @@ jobs:
           PYTHONPATH: .github/scripts
         run: >-
           uv run pytest -q -p ci_sharding --ci-shard ${{ matrix.shard }}
-          --ci-shard-count 2 -m "not wallclock" --durations=20
+          --ci-shard-count 4 -m "not wallclock" --durations=20
 
-      # Run timing-sensitive tests separately and exactly once per Python version.
-      # Shard zero also retains the real CPU tensor regressions after dependency installation.
-      - if: matrix.shard == 0
-        name: Tests (CPU, offline, wall-clock sensitive)
+  # Run timing-sensitive tests separately and exactly once per Python version, away from the
+  # shards so none of them waits on it. The real CPU tensor regressions follow, because their
+  # torch install changes the environment the shards must run without.
+  serial:
+    name: wall-clock and torch tests (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # pin the installed binary as well as the action implementation.
+          version: "0.12.5"
+          python-version: ${{ matrix.python-version }}
+
+      - name: Sync (server extra + dev)
+        run: uv sync --extra server --extra serving --dev --locked
+
+      - name: Tests (CPU, offline, wall-clock sensitive)
         env:
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
@@ -109,14 +130,12 @@ jobs:
 
       # The ordinary offline environment omits torch/PEFT, so its adapter tests skip.
       # Exercise real meta tensors and frozen references with the worker's versions.
-      - if: matrix.shard == 0
-        name: Install CPU adapter-test dependencies
+      - name: Install CPU adapter-test dependencies
         run: |
           uv pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
           uv pip install peft==0.20.0 transformers==5.12.1
 
-      - if: matrix.shard == 0
-        name: Warm-start KL reference regression (real torch and PEFT)
+      - name: Warm-start KL reference regression (real torch and PEFT)
         env:
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
@@ -125,8 +144,7 @@ jobs:
           .venv/bin/python -c "import torch, peft"
           .venv/bin/pytest -q tests/test_rl_train.py -k kl_ref_adapter
 
-      - if: matrix.shard == 0
-        name: Custom training gradient and session regressions (real CPU torch)
+      - name: Custom training gradient and session regressions (real CPU torch)
         env:
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
@@ -198,15 +216,16 @@ jobs:
     name: lint + offline tests
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [lint, test]
+    needs: [lint, test, serial]
     if: always()
     steps:
       - name: Require every test group to have succeeded
         env:
           LINT: ${{ needs.lint.result }}
           TEST: ${{ needs.test.result }}
+          SERIAL: ${{ needs.serial.result }}
         run: |
-          for result in "$LINT" "$TEST"; do
+          for result in "$LINT" "$TEST" "$SERIAL"; do
             if [ "$result" != "success" ]; then
               echo "::error::required ci group finished with result '$result'."
               exit 1
