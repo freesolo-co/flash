@@ -121,16 +121,6 @@ jobs:
         id: fp
         run: python3 docker/kernel_fingerprint.py --format github --fa2-spec "$FA2_SPEC" --fa2-sha256 "$FA2_SHA256" >> "$GITHUB_OUTPUT"
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
-            /usr/local/lib/android /opt/hostedtoolcache /usr/share/swift \
-            /usr/local/share/boost /usr/local/lib/node_modules \
-            /usr/local/share/powershell /usr/share/miniconda || true
-          sudo apt-get clean || true
-          sudo docker image prune -af || true
-          df -h /
-
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
