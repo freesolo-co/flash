@@ -412,14 +412,17 @@ def test_base_model_replays_think_when_the_logged_request_did(sent, settings, th
     assert request == {"messages": body["messages"], **settings}
 
 
-def test_thinking_replays_are_judged_on_the_answer_alone(monkeypatch):
+@pytest.mark.parametrize(
+    "answer", ["42", "The closing tag is </think>.", "<think>example</think>", ""]
+)
+def test_thinking_replays_are_judged_on_the_answer_alone(monkeypatch, answer):
     import flash.serve.deployment.deploy as serving_deploy
     from flash.serve.request.thinking import _balance_thinking_payload
 
     def base_chat(model, messages, *, thinking, **kwargs):
         assert thinking is True
         assert kwargs["chat_template_kwargs"] == {"enable_thinking": True}
-        message = {"content": "42", "reasoning_content": "six times seven"}
+        message = {"content": answer, "reasoning_content": "six times seven"}
         response = {"choices": [{"message": message}]}
         _balance_thinking_payload(response, thinking=thinking)
         return response
@@ -427,7 +430,7 @@ def test_thinking_replays_are_judged_on_the_answer_alone(monkeypatch):
     monkeypatch.setattr(serving_deploy, "base_chat", base_chat)
     body = {"messages": [{"role": "user", "content": "6*7?"}], "reasoning_effort": "high"}
     response = _io().chat("org-1", {"provider": "freesolo", "model": "Qwen/Qwen3.5-9B"}, body)
-    assert response["choices"][0]["message"]["content"] == "42"
+    assert response["choices"][0]["message"]["content"] == answer
 
 
 def test_scorer_calls_ask_for_one_token_with_top_20_logprobs(sent):

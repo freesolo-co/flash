@@ -24,7 +24,6 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from flash.content.thinking import strip_think
 from flash.core.checkpoint_ref import format_checkpoint_ref
 from flash.routing.prompt import SYSTEM_PROMPT
 from flash.server.domain.ops.routing_pipeline import RoundAborted, RoundStopped
@@ -114,8 +113,10 @@ def _without_reasoning(response: dict) -> dict:
     """
     for choice in response.get("choices") or []:
         message = choice.get("message") or {}
-        if isinstance(message.get("reasoning_content"), str):
-            message["content"] = strip_think(message.get("content"))
+        reasoning, content = message.get("reasoning_content"), message.get("content")
+        if isinstance(reasoning, str) and isinstance(content, str):
+            # only the folded block: the answer itself can mention the tags.
+            message["content"] = content.removeprefix(f"<think>{reasoning}</think>")
     return response
 
 
