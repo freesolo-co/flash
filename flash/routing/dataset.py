@@ -41,6 +41,9 @@ REPLAY_FIELDS = (
     "seed",
     "frequency_penalty",
     "presence_penalty",
+    # these decide whether a live answer thinks, so a replay without them judges a different answer.
+    "reasoning_effort",
+    "chat_template_kwargs",
 )
 
 

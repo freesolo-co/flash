@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from flash.content.thinking import strip_think
 from flash.core.checkpoint_ref import format_checkpoint_ref
 from flash.routing.prompt import SYSTEM_PROMPT
 from flash.server.domain.ops.routing_pipeline import RoundAborted, RoundStopped
@@ -104,6 +105,18 @@ def internal_key_row() -> dict:
     if key is None:
         raise RoundAborted("the plane's internal key did not authenticate")
     return key
+
+
+def _without_reasoning(response: dict) -> dict:
+    """Drop the reasoning the control plane's chat client folds into ``content``.
+
+    A live caller gets it separately in ``reasoning_content``, so the judge must not see it.
+    """
+    for choice in response.get("choices") or []:
+        message = choice.get("message") or {}
+        if isinstance(message.get("reasoning_content"), str):
+            message["content"] = strip_think(message.get("content"))
+    return response
 
 
 def env_slug(org_id: str, project_id: str, round_id: str) -> str:
@@ -278,17 +291,21 @@ class PlaneRoundIO:
         from flash.schema import parse_checkpoint_ref
 
         if parse_checkpoint_ref(ref["model"]) is not None:
+            # a checkpoint keeps the thinking mode it was trained with, as in live serving.
             row = self._checkpoint_row(org_id, ref["model"], None)
         else:
+            from flash.serve.request.openai import parse_chat_request
+
+            parsed = parse_chat_request(request, require_model=False, allow_managed_selectors=False)
             row = {
                 "run_id": None,
                 "target": ref["model"],
                 "org_id": org_id,
                 "project_id": None,
-                "thinking": None,
+                "thinking": parsed.chat_template_kwargs.get("enable_thinking"),
                 "api_key_id": None,
             }
-        return self._serving(row, request, REPLAY_TIMEOUT_S)
+        return _without_reasoning(self._serving(row, request, REPLAY_TIMEOUT_S))
 
     def judge(self, messages: list[dict]) -> str:
         from flash.server.domain.ops.judge import river_completion

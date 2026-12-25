@@ -396,6 +396,40 @@ def test_freesolo_replays_go_through_serving_as_zero_dollar_traffic(sent, monkey
     assert ckpt_row["project_id"] == PROJECT
 
 
+@pytest.mark.parametrize(
+    ("settings", "thinking"),
+    [
+        ({"reasoning_effort": "high"}, True),
+        ({"reasoning_effort": "none"}, False),
+        ({"chat_template_kwargs": {"enable_thinking": True}}, True),
+    ],
+)
+def test_base_model_replays_think_when_the_logged_request_did(sent, settings, thinking):
+    body = {"model": "x", "messages": [{"role": "user", "content": "hi"}], **settings}
+    _io().chat("org-1", {"provider": "freesolo", "model": "Qwen/Qwen3.5-9B"}, body)
+    [(row, _, request, _)] = sent
+    assert row["thinking"] is thinking
+    assert request == {"messages": body["messages"], **settings}
+
+
+def test_thinking_replays_are_judged_on_the_answer_alone(monkeypatch):
+    import flash.serve.deployment.deploy as serving_deploy
+    from flash.serve.request.thinking import _balance_thinking_payload
+
+    def base_chat(model, messages, *, thinking, **kwargs):
+        assert thinking is True
+        assert kwargs["chat_template_kwargs"] == {"enable_thinking": True}
+        message = {"content": "42", "reasoning_content": "six times seven"}
+        response = {"choices": [{"message": message}]}
+        _balance_thinking_payload(response, thinking=thinking)
+        return response
+
+    monkeypatch.setattr(serving_deploy, "base_chat", base_chat)
+    body = {"messages": [{"role": "user", "content": "6*7?"}], "reasoning_effort": "high"}
+    response = _io().chat("org-1", {"provider": "freesolo", "model": "Qwen/Qwen3.5-9B"}, body)
+    assert response["choices"][0]["message"]["content"] == "42"
+
+
 def test_scorer_calls_ask_for_one_token_with_top_20_logprobs(sent):
     messages = [{"role": "user", "content": "x"}]
     _io().score("org-1", PROJECT, "run-1/final", messages)
