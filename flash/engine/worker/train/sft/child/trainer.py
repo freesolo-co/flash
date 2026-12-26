@@ -136,6 +136,13 @@ class FlashSFTTrainer(SFTTrainer):
         )
 
     def fit(self):
+        if getattr(self.engine, "local_expert_banks", None):
+            from flash.engine.worker.train.core.child.moe_attention import (
+                deterministic_text_attention,
+            )
+
+            with deterministic_text_attention(self.engine.module):
+                return fit_sft(self)
         return fit_sft(self)
 
     def _build_dataset(self):

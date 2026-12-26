@@ -26,6 +26,7 @@ from flash.core.catalog import get_model
 from flash.engine.plan.steps import sft_data_parallel_cards
 from flash.engine.worker.io.heartbeat import append_step_metrics
 from flash.engine.worker.runtime.state import WorkerContext
+from flash.engine.worker.train.core.child.moe_policy import sft_candidate
 from flash.engine.worker.train.entry import sft_train as _sft_train
 from flash.engine.worker.train.entry.chalk_policy import (
     ChalkProfile,
@@ -582,6 +583,7 @@ def _write_sft_launch(
     gdn_reset_arch: str | None,
     multimodal: bool = False,
     chalk_training: ChalkProfile | None = None,
+    local_expert_banks: bool = False,
 ) -> tuple[str, tuple[str, ...], str]:
     """write non-secret options for the packaged SFT entrypoint."""
     readiness_path = readiness_file(runtime_dir)
@@ -602,6 +604,7 @@ def _write_sft_launch(
             "multimodal": bool(multimodal),
             "gdn_model_type": gdn_reset_arch,
             **chalk_launch(chalk_training, options.model_id),
+            **({"local_expert_banks": True} if local_expert_banks else {}),
             "wandb": "wandb" in loggers,
         },
         sort_keys=True,
@@ -687,6 +690,9 @@ def _prepare_sft_child(
         loggers=loggers,
         gdn_reset_arch=gdn_reset_arch,
         multimodal=data.multimodal,
+        local_expert_banks=sft_candidate(
+            options, data, model, config, capabilities.caps, gdn_reset_arch, context.config.thinking
+        ),
         chalk_training=sft_chalk_profile(
             options, data, model, config, capabilities.caps, gdn_reset_arch, context.config.thinking
         ),

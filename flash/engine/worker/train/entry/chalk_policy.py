@@ -15,7 +15,7 @@ LAYER_REVISIONS = {
     "Qwen/Qwen3.5-4B": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
     "Qwen/Qwen3.5-9B": "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
     "Qwen/Qwen3.5-9B-Base": "68c46c4b3498877f3ef123c856ecfde50c39f404",
-    # Keep 35B MoE on stock: shared-expert fusion missed replay and throughput gates.
+    # No 35B shared-expert fusion. Frozen-bank placement is a separate FSDP policy.
 }
 
 _BENCHMARKED = frozenset(

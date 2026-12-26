@@ -156,6 +156,15 @@ class FlashFSDPEngine(FSDPEngineWithLMHead):
 
     def _build_fsdp_module(self, module):
         self.world1_grads = None
+        self.local_expert_banks = None
+        if self.runtime.local_expert_banks:
+            from flash.engine.worker.train.core.child.moe_banks import try_place
+
+            self.local_expert_banks = try_place(self, module)
+            if self.local_expert_banks is not None:
+                print("[flash-verl] FSDP2: 80 frozen expert banks local", flush=True)
+                return module
+            print("[flash-verl] frozen bank requirements not met; using stock FSDP2", flush=True)
         if not self._chalk_active or not self.runtime.fsdp_world1_unwrapped:
             return super()._build_fsdp_module(module)
 
@@ -253,6 +262,9 @@ class FlashFSDPEngine(FSDPEngineWithLMHead):
 
         unwrapped = getattr(self, "world1_grads", None) is not None
         native = local_load_hooks(self.module, self.optimizer) if unwrapped else nullcontext()
+        banks = getattr(self, "local_expert_banks", None)
+        if banks is not None:
+            native = banks.compatible_load(self.module)
         policy = nullcontext()
         # A world-1 checkpoint may resume on a worker without the optional interpreter.
         if (

@@ -19,6 +19,7 @@ class RuntimeOptions:
     gdn_model_type: str | None = None
     chalk_kernels: bool = False
     chalk_layer_model: str = ""
+    local_expert_banks: bool = False
     # world-size-1 engines skip the FSDP2 wrapper when that is numerically exact (see world1.py).
     fsdp_world1_unwrapped: bool = False
     wandb: bool = False
@@ -35,7 +36,7 @@ class RuntimeOptions:
     rollout_template_kwargs: dict = field(default_factory=dict)
 
     def __post_init__(self):
-        for name in ("chalk_kernels", "fsdp_world1_unwrapped"):
+        for name in ("chalk_kernels", "fsdp_world1_unwrapped", "local_expert_banks"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{name} must be a boolean")
 
@@ -43,6 +44,17 @@ class RuntimeOptions:
             self.chalk_layer_model and (not self.chalk_kernels or self.fsdp_world1_unwrapped)
         ):
             raise ValueError("invalid layer-only Chalk request")
+        if self.local_expert_banks and not (
+            self.algorithm == "sft"
+            and type(self.dp_cards) is int
+            and self.dp_cards == 1
+            and self.reentrant_checkpointing is True
+            and self.multimodal is False
+            and not self.kl_ref_adapter
+            and not self.chalk_kernels
+            and not self.fsdp_world1_unwrapped
+        ):
+            raise ValueError("invalid local_expert_banks request")
 
     @classmethod
     def decode(cls, value):

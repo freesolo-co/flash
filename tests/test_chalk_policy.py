@@ -186,10 +186,17 @@ def test_sft_uses_realized_width_in_child_launch(
         gdn_hybrid=True,
         gdn_module=_gdn(model_id),
     )
+    if model_id == _MOE:
+        # Reject a two-card allocation even when the realized width would be one.
+        with pytest.raises(ValueError, match="exactly one GPU"):
+            sft_train_runner._prepare_sft_child(
+                options, data, model, caps, True, _arch(model_id), context=worker_context
+            )
+        options.gpu_count = 1
     child = sft_train_runner._prepare_sft_child(
         options, data, model, caps, True, _arch(model_id), context=worker_context
     )
-    assert child.world_size == batch
+    assert child.world_size == min(batch, options.gpu_count)
     assert "FLASH_CHALK_TRAINING" not in child.child_env
     runtime, _ = load_launch("sft", child.command[child.command.index("--flash-config") :])
     enabled = enabled and model_id != _MOE
