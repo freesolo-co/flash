@@ -757,6 +757,17 @@ def model_required_vram_gb(
 ) -> int:
     """Cheapest-sufficient VRAM (GB) for a specific run (allocator and provisional_gpu sizing)."""
 
+    from flash.core.inkling import INKLING_ID, INKLING_REVISION
+
+    # Native training uses one resident model and processes siblings sequentially;
+    # no vLLM replica, separate reference or parallel group KV allocation.
+    if (
+        (algorithm or "").lower() in ("grpo", "rl", "custom")
+        and model_id == INKLING_ID
+        and model_revision in ("", INKLING_REVISION)
+    ):
+        return 80
+
     # Knob extraction must never crash: sizing runs before train validators; malformed values fall back.
     max_tokens = _positive_int_or_default(_sizing_value(train, "max_completion_tokens"), None)
     _algo = (algorithm or "").lower()

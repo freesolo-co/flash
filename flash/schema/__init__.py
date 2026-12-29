@@ -481,6 +481,18 @@ def _validate_gpu_section(
         if "max_count" in gpu_raw:
             raise ConfigError("gpu.max_count must be an integer from 1 to 8")
         max_count = 0
+    from flash.core.catalog import INKLING_ID, INKLING_MAX_CONTEXT
+
+    if model == INKLING_ID:
+        max_count = 1
+        if algorithm == "sft" and (_train_int(train_raw, "batch_size", minimum=1) or 1) != 1:
+            raise ConfigError("Inkling train.batch_size must be 1")
+        if (_train_int(train_raw, "lora_rank", minimum=MIN_LORA_RANK) or 32) > 64:
+            raise ConfigError("Inkling train.lora_rank cannot exceed 64")
+        if (_train_int(train_raw, "max_context_tokens", minimum=1) or 0) > INKLING_MAX_CONTEXT:
+            raise ConfigError(
+                f"Inkling train.max_context_tokens cannot exceed {INKLING_MAX_CONTEXT}"
+            )
     wait_for_low_price = gpu_raw.get("wait_for_low_price", False)
     if type(wait_for_low_price) is not bool:
         raise ConfigError("gpu.wait_for_low_price must be a boolean")
@@ -676,29 +688,29 @@ def spec_from_dict(
             max_examples=_train_int(train_raw, "max_examples", minimum=0),
             save_at_steps=train_raw.get("save_at_steps"),
         )
+        spec = JobSpec(
+            model=model,
+            model_revision=model_revision,
+            gpu_count_auto=gpu_count_auto,
+            algorithm=algorithm,
+            environment=EnvironmentSpec(
+                id=str(env_raw.get("id") or ""),
+                params=dict(env_raw.get("params") or {}),
+                pip=environment_pip,
+                secrets=environment_secrets,
+            ),
+            train=train_spec,
+            gpu=gpu_spec,
+            run_id=run_id or "local",  # server-assigned at create_run; never user-set
+            seed=_job_seed(raw),
+            thinking=thinking,
+            wandb=wandb_spec,
+            project=project,
+            custom=custom,
+        )
     except (TypeError, ValueError) as exc:
         raise ConfigError(str(exc)) from exc
 
-    spec = JobSpec(
-        model=model,
-        model_revision=model_revision,
-        gpu_count_auto=gpu_count_auto,
-        algorithm=algorithm,
-        environment=EnvironmentSpec(
-            id=str(env_raw.get("id") or ""),
-            params=dict(env_raw.get("params") or {}),
-            pip=environment_pip,
-            secrets=environment_secrets,
-        ),
-        train=train_spec,
-        gpu=gpu_spec,
-        run_id=run_id or "local",  # server-assigned at create_run; never user-set
-        seed=_job_seed(raw),
-        thinking=thinking,
-        wandb=wandb_spec,
-        project=project,
-        custom=custom,
-    )
     _validate_spec(spec, require_custom_environment=require_custom_environment)
     if spec.train.structured_outputs and thinking:
         # thinking + a constraint is supported: the rollout worker sets a reasoning parser on the vLLM

@@ -1883,7 +1883,8 @@ def test_grpo_do_not_launch_into_the_unrunnable_padded_fallback():
     # proves the kernels are installed, never that the conv kernel runs on this
     # card. only the child probe knows. an exact-unpacked run keeps the soft form because
     # examples_per_update is 1.
-    sft_src = _inspect.getsource(sft_train.run_sft_train)
+    assert "_sft_runtime(" in _inspect.getsource(sft_train.run_sft_train)
+    sft_src = _inspect.getsource(sft_train._sft_runtime)
     assert "require_gdn_boundary_resets(" in sft_src, (
         "packed sft no longer routes through the raising gate, so a gdn hybrid whose child cannot "
         "reset boundaries would train across packed example boundaries while appearing patched: "

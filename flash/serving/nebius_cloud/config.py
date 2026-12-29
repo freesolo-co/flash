@@ -22,6 +22,7 @@ import json
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
+from flash.core.inkling import INKLING_ID
 from flash.serving.lambda_cloud.config import placements
 
 MODE_ENV = "FLASH_VM_NEBIUS_SPOT"
@@ -73,6 +74,8 @@ class Settings:
 
 def gpus_for(model):
     """Spot classes for ``model``: its approved Lambda placements that Spot serving rents."""
+    if model == INKLING_ID:
+        return ("H100",)
     try:
         allowed = placements(model)
     except ValueError:

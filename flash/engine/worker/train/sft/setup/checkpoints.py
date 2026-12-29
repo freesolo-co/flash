@@ -15,6 +15,12 @@ import threading
 import time
 
 import flash.engine.worker.io.artifacts as _worker_hf
+from flash.core.catalog import INKLING_ID
+from flash.engine.support.verl_checkpoint import (
+    INKLING_STATE_FILE,
+    INKLING_STATE_FORMAT,
+    inspect_inkling_checkpoint_manifest,
+)
 from flash.engine.worker.io.heartbeat import join_while_draining
 from flash.engine.worker.runtime.state import WorkerContext
 from flash.engine.worker.train.core.child import preemption as _preemption
@@ -33,6 +39,7 @@ from flash.engine.worker.train.entry.backend_common import (
 )
 from flash.engine.worker.verl.checkpoints import (
     MergeDiskExhaustedError,
+    inspect_resume_checkpoint,
     resume_upload_unavailable,
 )
 
@@ -85,12 +92,17 @@ def _export_checkpoint_adapter(
     preprocessor=None,
 ) -> None:
     shutil.rmtree(adapter_dir, ignore_errors=True)
-    export_peft_adapter(
-        actor_dir,
-        adapter_dir,
-        python_bin=python_bin,
-    )
-    _copy_processing_sidecars(actor_dir, adapter_dir)
+    if model_id == INKLING_ID:
+        from flash.engine.worker.verl.checkpoints import copy_inkling_adapter
+
+        copy_inkling_adapter(actor_dir, adapter_dir, expected_format=INKLING_STATE_FORMAT)
+    else:
+        export_peft_adapter(
+            actor_dir,
+            adapter_dir,
+            python_bin=python_bin,
+        )
+        _copy_processing_sidecars(actor_dir, adapter_dir)
     if preprocessor is not None:
         preprocessor.save_pretrained(adapter_dir)
     stamp_adapter_dir_provenance(
@@ -223,6 +235,16 @@ class _VerlCheckpointWatcher:
         """Pin completed files until the recovery uploader releases them."""
         self.persistence.wait_for_capacity()
         with checkpoint_phase(step, "snapshot_pin"):
+            # pin_checkpoint follows directory symlinks and canonicalizes the step name.
+            # Reject malformed native sources before either can be hidden by staging.
+            if self.model_id == INKLING_ID:
+                inspection = inspect_inkling_checkpoint_manifest(
+                    checkpoint_dir, expected_world_size=1
+                )
+                if not inspection.loadable:
+                    if not os.path.exists(checkpoint_dir):
+                        raise FileNotFoundError(checkpoint_dir)
+                    raise RuntimeError(inspection.diagnostic())
             return pin_checkpoint(
                 checkpoint_dir, os.path.join(self.staging_root, f"global_step_{step}")
             )
@@ -287,6 +309,19 @@ class _VerlCheckpointWatcher:
         def persist():
             started = time.monotonic()
             try:
+                # A Spot-only save bypasses adapter export. Validate before upload can
+                # replace and prune a previously recoverable checkpoint.
+                if self.model_id == INKLING_ID:
+                    inspection = inspect_resume_checkpoint(
+                        checkpoint_dir,
+                        world_size=1,
+                        model_id=self.model_id,
+                        model_revision=self.model_revision,
+                    )
+                    if not inspection.loadable:
+                        raise RuntimeError(inspection.diagnostic())
+                elif os.path.lexists(os.path.join(checkpoint_dir, INKLING_STATE_FILE)):
+                    raise RuntimeError("cannot persist an Inkling checkpoint for a verl run")
                 result = _worker_hf.upload_resume_checkpoint(
                     step, checkpoint_dir, final_step=self.final_step, context=self.context
                 )

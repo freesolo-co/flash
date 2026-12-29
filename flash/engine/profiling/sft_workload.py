@@ -6,7 +6,7 @@ import math
 import os
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, TypedDict, cast
@@ -14,6 +14,7 @@ from typing import Any, Protocol, TypedDict, cast
 from flash.content.multimodal import NormalizedImages, completion_has_images
 from flash.content.processor import inherit_tokenizer_chat_template
 from flash.content.thinking import messages_for_chat_template
+from flash.core.catalog import INKLING_ID, INKLING_MAX_CONTEXT
 from flash.engine.plan.recipe import RECIPE
 from flash.engine.plan.steps import resolve_update_horizon, sft_update_steps
 from flash.engine.profiling import sft_tools
@@ -34,9 +35,12 @@ from flash.engine.profiling.sft_reasoning import (
 from flash.engine.profiling.sft_rows import (
     _pretokenize_completion_only,
     _reject_image_completion,
+    _text_sft_row_spec,
     has_real_target,
     select_sft_examples,
+    tokenize_inkling_row,
 )
+from flash.engine.profiling.tokenizer import inkling_revision
 from flash.engine.profiling.workload_profile import (
     SftWorkloadProfile,
     horizon_row_count,
@@ -111,6 +115,12 @@ class _SftTokenization:
     image: _SftImagePipeline | None
 
 
+def _sft_tokenizer_revision(spec) -> str:
+    if spec.model == INKLING_ID:
+        return inkling_revision(spec.model_revision)
+    return spec.model_revision
+
+
 def _resolve_sft_tokenization(
     spec,
     *,
@@ -125,7 +135,7 @@ def _resolve_sft_tokenization(
     from flash.engine.profiling.image_tokens import ImageProfileValidationState, load_image_geometry
 
     if not multimodal:
-        tokenizer = tokenizer_loader(spec.model, spec.model_revision)
+        tokenizer = tokenizer_loader(spec.model, _sft_tokenizer_revision(spec))
         resolved = _SftTokenization(tokenizer, None, None)
     else:
         validate_multimodal_training(spec.model)
@@ -229,6 +239,10 @@ def _architecture_packing_support(
     revision: str,
     packing_support: Callable[[str, str], tuple[str, bool]] | None,
 ) -> tuple[str, bool]:
+    # Neither the loop nor the short convolution has a packed boundary-reset contract.
+    # Bypass both the worker's AutoConfig probe and the control plane's injected probe.
+    if model_id == INKLING_ID:
+        return "inkling-loop", False
     if packing_support is not None:
         architecture_mode, supported = packing_support(model_id, revision)
     else:
@@ -297,22 +311,35 @@ def sft_max_length(spec) -> int:
     authored = spec.train.max_context_tokens
     if authored is not None:
         return int(authored)
+    if spec.model == INKLING_ID:
+        return INKLING_MAX_CONTEXT
     return int(RECIPE.sft.max_seq_len_thinking if spec.thinking else RECIPE.sft.max_seq_len)
 
 
-@dataclass(frozen=True)
+@dataclass
 class _TokenizedSftRows:
-    row_by_index: dict[int, dict[str, Any]]
-    untruncated_by_index: dict[int, int]
-    sampled_texts: list[str]
-    multiturn_targets: int
-    coerced_singleturn_targets: int
-    # multi-turn rows only: present means the row has a multi-turn target, and the value says whether
-    # its mask was role-aware or fell back to the contiguous span. one map rather than a set plus a
-    # parallel dict, so a row can never be counted as multi-turn while its mask status is missing.
-    multiturn_mask_applied: dict[int, bool]
-    reasoning_by_index: dict[int, _RowReasoning]
-    dropped: int
+    """Collect rows in source order, keeping measurements outside the parquet schema."""
+
+    row_by_index: dict[int, dict[str, Any]] = field(default_factory=dict)
+    untruncated_by_index: dict[int, int] = field(default_factory=dict)
+    sampled_texts: list[str] = field(default_factory=list)
+    multiturn_targets: int = 0
+    coerced_singleturn_targets: int = 0
+    # Only multi-turn rows have an entry. False denotes fallback to a contiguous mask.
+    multiturn_mask_applied: dict[int, bool] = field(default_factory=dict)
+    reasoning_by_index: dict[int, _RowReasoning] = field(default_factory=dict)
+    dropped: int = 0
+
+    def add_text_row(self, row_index: int, multiturn: bool, tokenized: dict) -> None:
+        self.untruncated_by_index[row_index] = tokenized["untruncated_length"]
+        if multiturn:
+            self.multiturn_mask_applied[row_index] = tokenized["assistant_mask_applied"]
+        self.row_by_index[row_index] = {
+            "input_ids": tokenized["input_ids"],
+            "loss_mask": tokenized["completion_mask"],
+            "images": [],
+            "multimodal_inputs": b"",
+        }
 
 
 @dataclass(frozen=True)
@@ -356,54 +383,6 @@ def _sft_completion_with_provenance(env, example: dict) -> tuple[list[dict], boo
     if callable(completion_with_provenance):
         return completion_with_provenance(example)
     return env.sft_completion(example), False
-
-
-def _text_sft_row_spec(
-    spec,
-    prompt_messages: list[dict],
-    completion_messages: list[dict],
-    *,
-    tokenizer,
-    render_transcript: Callable[[list[dict]], str],
-    max_length: int,
-    row_index: int,
-    multiturn: bool,
-    tools: list[dict[str, Any]] | None = None,
-) -> tuple[str, _RowReasoning, dict[str, Any]]:
-    normalized_prompt = messages_for_chat_template(prompt_messages)
-    normalized_completion = messages_for_chat_template(completion_messages)
-    normalized_source = [*normalized_prompt, *normalized_completion]
-    template_kwargs = sft_tools.sft_template_kwargs(spec.thinking, tools)
-    render = partial(render_transcript, tools=tools)
-    text = render(normalized_source)
-    prompt_text = tokenizer.apply_chat_template(
-        normalized_prompt,
-        tokenize=False,
-        add_generation_prompt=True,
-        **template_kwargs,
-    )
-    reasoning = _row_reasoning(
-        prompt_messages,
-        completion_messages,
-        render=render,
-        tokenizer=tokenizer,
-        max_length=max_length,
-    )
-    return (
-        text,
-        reasoning,
-        {
-            "text": text,
-            "prompt_text": prompt_text,
-            "target_messages": normalized_completion,
-            "source_messages": normalized_source,
-            "template_kwargs": template_kwargs,
-            # measurement carried alongside the row rather than in it: the parquet row is built from
-            # an explicit key list below, so neither key reaches verl.
-            "row_index": row_index,
-            "multiturn": multiturn,
-        },
-    )
 
 
 def _fit_image_row(
@@ -454,20 +433,8 @@ def _tokenize_prompt_rows(
     text_only_prompt_messages: Callable,
 ) -> _TokenizedSftRows:
     """Compute rendered text and token rows before target filtering."""
-    row_by_index: dict[int, dict[str, Any]] = {}
-    # kept OUT of the row dicts: a row carries exactly the columns the parquet schema declares, and
-    # an extra key would be dropped on the way to verl. this is measurement, not training input.
-    untruncated_by_index: dict[int, int] = {}
+    rows = _TokenizedSftRows()
     text_specs: list[dict[str, Any]] = []
-    sampled_texts: list[str] = []
-    multiturn_targets = 0
-    coerced_singleturn_targets = 0
-    multiturn_mask_applied: dict[int, bool] = {}
-    # kept per row rather than summed here, for the same reason as `untruncated_by_index`: rows that
-    # lose their whole completion to the cap are dropped below, and folding their reasoning into a
-    # running total would report loss from rows the run never trains on against a retained-row
-    # denominator. summed after filtering instead.
-    reasoning_by_index: dict[int, _RowReasoning] = {}
 
     def render_transcript(messages: list[dict], tools: list[dict[str, Any]] | None = None) -> str:
         return tokenizer.apply_chat_template(
@@ -491,13 +458,13 @@ def _tokenize_prompt_rows(
         # read before the image branch rewrites `completion_messages` to its text-only form.
         multiturn = len(completion_messages) > 1
         if multiturn:
-            multiturn_targets += 1
+            rows.multiturn_targets += 1
         elif (
             coerced_scalar_output
             and len(completion_messages) == 1
             and completion_messages[0].get("role") == "assistant"
         ):
-            coerced_singleturn_targets += 1
+            rows.coerced_singleturn_targets += 1
         if has_images:
             if image is None:
                 raise RuntimeError("multimodal sft row has no image pipeline")
@@ -513,10 +480,10 @@ def _tokenize_prompt_rows(
             )
             completion_messages = fitted.completion_messages
             input_ids, loss_mask, multimodal_inputs, fitted_length, mask_applied = fitted.result
-            untruncated_by_index[row_index] = fitted.untruncated_length
+            rows.untruncated_by_index[row_index] = fitted.untruncated_length
             if multiturn:
-                multiturn_mask_applied[row_index] = mask_applied
-            row_by_index[row_index] = {
+                rows.multiturn_mask_applied[row_index] = mask_applied
+            rows.row_by_index[row_index] = {
                 "input_ids": input_ids,
                 "loss_mask": loss_mask,
                 "images": _materialize_verl_images(
@@ -529,18 +496,27 @@ def _tokenize_prompt_rows(
             }
             render = partial(render_transcript, tools=tools)
             text = render([*prompt_view, *completion_messages])
-            sampled_texts.append(text)
             # charge the whole visual expansion before measuring reasoning against the cap. it shifts
             # every completion position by the same amount when the images are in the prompt; an
             # observation-image row was fitted whole, so no reasoning span of it can be cut anyway.
             visual_inflation = max(0, fitted_length - _encoded_length(tokenizer, text))
-            reasoning_by_index[row_index] = _row_reasoning(
+            reasoning = _row_reasoning(
                 prompt_view,
                 completion_messages,
                 render=render,
                 tokenizer=tokenizer,
                 max_length=max_length - visual_inflation,
             )
+        elif spec.model == INKLING_ID:
+            text, reasoning, tokenized = tokenize_inkling_row(
+                tokenizer,
+                prompt_messages,
+                completion_messages,
+                thinking=spec.thinking,
+                tools=tools,
+                max_length=max_length,
+            )
+            rows.add_text_row(row_index, multiturn, tokenized)
         else:
             text, reasoning, text_spec = _text_sft_row_spec(
                 spec,
@@ -553,42 +529,19 @@ def _tokenize_prompt_rows(
                 multiturn=multiturn,
                 tools=tools,
             )
-            sampled_texts.append(text)
-            reasoning_by_index[row_index] = reasoning
             text_specs.append(text_spec)
+        rows.sampled_texts.append(text)
+        rows.reasoning_by_index[row_index] = reasoning
         if spec.thinking:
-            _require_rendered_reasoning(reasoning_by_index[row_index], row_index=row_index)
+            _require_rendered_reasoning(reasoning, row_index=row_index)
 
-    dropped = 0
     if text_specs:
-        kept_specs, tokenized_rows, text_dropped = _pretokenize_completion_only(
-            text_specs,
-            tokenizer,
-            max_length,
+        kept_specs, tokenized_rows, rows.dropped = _pretokenize_completion_only(
+            text_specs, tokenizer, max_length
         )
-        dropped += text_dropped
         for spec_row, tokenized in zip(kept_specs, tokenized_rows, strict=True):
-            row_index = spec_row["row_index"]
-            input_ids = tokenized["input_ids"]
-            untruncated_by_index[row_index] = tokenized["untruncated_length"]
-            if spec_row["multiturn"]:
-                multiturn_mask_applied[row_index] = tokenized["assistant_mask_applied"]
-            row_by_index[row_index] = {
-                "input_ids": input_ids,
-                "loss_mask": tokenized["completion_mask"],
-                "images": [],
-                "multimodal_inputs": b"",
-            }
-    return _TokenizedSftRows(
-        row_by_index=row_by_index,
-        untruncated_by_index=untruncated_by_index,
-        sampled_texts=sampled_texts,
-        multiturn_targets=multiturn_targets,
-        coerced_singleturn_targets=coerced_singleturn_targets,
-        multiturn_mask_applied=multiturn_mask_applied,
-        reasoning_by_index=reasoning_by_index,
-        dropped=dropped,
-    )
+            rows.add_text_row(spec_row["row_index"], spec_row["multiturn"], tokenized)
+    return rows
 
 
 def _filter_retained_rows(tokenized: _TokenizedSftRows, tokenizer) -> _RetainedSftRows:
@@ -651,6 +604,8 @@ def _measure_sft_tokens(
     rows: list[dict[str, Any]],
     untruncated_lengths: list[int],
     max_length: int,
+    *,
+    context_limit: int | None = None,
 ) -> _SftTokenMeasurements:
     """Compute per-epoch token totals and truncation measurements."""
     real_tokens = sum(len(row["input_ids"]) for row in rows)
@@ -664,11 +619,15 @@ def _measure_sft_tokens(
     untruncated_max_length = max(untruncated_lengths)
     truncated_rows = sum(1 for length in untruncated_lengths if length > max_length)
     if truncated_rows:
+        remedy = (
+            f"shorten or split rows that exceed the model limit of {context_limit} tokens."
+            if context_limit is not None and untruncated_max_length > context_limit
+            else f"set max_context_tokens to at least {untruncated_max_length} to keep every row whole."
+        )
         print(
             f"warning: [train] max_context_tokens {max_length} truncated {truncated_rows} of "
             f"{len(rows)} sft rows; the longest row needs {untruncated_max_length} tokens. "
-            "training on the truncated rows as configured; set max_context_tokens to at least "
-            f"{untruncated_max_length} to keep every row whole.",
+            f"training on the truncated rows as configured; {remedy}",
             file=sys.stderr,
         )
     return _SftTokenMeasurements(
@@ -747,7 +706,7 @@ def _build_sft_profile(
     return SftWorkloadProfile(
         input_digest=spec.workload_profile_input_digest,
         producer_version=producer_version,
-        tokenizer_revision=spec.model_revision,
+        tokenizer_revision=_sft_tokenizer_revision(spec),
         environment_id=spec.environment.id,
         environment_revision=spec.environment.resolved_sha,
         source_examples=source_examples,
@@ -885,6 +844,11 @@ def prepare_sft_workload(
     source_count = len(source) if source_examples is None else int(source_examples)
     if source_count < len(selected):
         raise ValueError("source_examples cannot be smaller than the selected sft sample")
+    decode_arguments = (
+        sft_tools.decode_inkling_arguments
+        if spec.model == INKLING_ID
+        else decode_tool_call_arguments
+    )
     prompt_rows = []
     for example in selected:
         # An authored SFT transcript is an explicit data contract, visible to both the
@@ -902,10 +866,8 @@ def prepare_sft_workload(
         else:
             prompt_messages = env.prompt_messages(example)
         completion_messages, coerced_scalar_output = _sft_completion_with_provenance(env, example)
-        prompt_messages = decode_tool_call_arguments(prompt_messages, row_id=example.get("id"))
-        completion_messages = decode_tool_call_arguments(
-            completion_messages, row_id=example.get("id")
-        )
+        prompt_messages = decode_arguments(prompt_messages, row_id=example.get("id"))
+        completion_messages = decode_arguments(completion_messages, row_id=example.get("id"))
         # validated while rows are collected, so a malformed declaration fails with its own
         # message before any tokenizer or processor is resolved.
         sft_tools.sft_row_tools(example)
@@ -950,6 +912,7 @@ def prepare_sft_workload(
         retained.rows,
         retained.untruncated_lengths,
         max_length,
+        context_limit=INKLING_MAX_CONTEXT if spec.model == INKLING_ID else None,
     )
     horizon = _resolve_sft_step_horizon(
         retained.rows,

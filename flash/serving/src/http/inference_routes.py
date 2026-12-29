@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from flash.core.inkling import INKLING_ID
 from flash.serve.request.openai import (
     OpenAIRequestError,
     parse_chat_request,
@@ -210,6 +211,10 @@ async def local_chat_completion(
         model_id, org_id=_authorization_org_id(authorization)
     )
     traffic = require_attributed_traffic(authorization, target)
+    if target.base_model == INKLING_ID and normalized.stream:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "Inkling only supports buffered generation"
+        )
     effective_thinking = target.thinking
     if target.serve_base_model:
         override = normalized.chat_template_kwargs.get("enable_thinking")

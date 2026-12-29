@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from flash.content.image_descriptors import MAX_IMAGES_PER_CONVERSATION
+from flash.core.inkling import INKLING_ID, INKLING_MAX_CONTEXT, INKLING_REVISION
 from flash.serve.request.tool_calls import qualified_tool_parser
 from flash.serving.deepinfer.contract.config import GPU as DEEPSEEK_GPU
 from flash.serving.deepinfer.contract.config import MODEL_ID as DEEPSEEK_MODEL_ID
@@ -246,13 +247,31 @@ SERVING_MODELS: list[dict[str, Any]] = [
 # Native base-only backend is registered independently of the vLLM/LoRA matrix.
 # The router advertises it only when the authenticated backend connection is configured.
 _BY_MODEL: dict[str, dict[str, Any]] = {m["base_model"]: m for m in SERVING_MODELS}
+_BY_MODEL[INKLING_ID] = {
+    "gpu": "H100",
+    "image_input_limit": None,
+    "engine": {
+        "model_revision": INKLING_REVISION,
+        "tokenizer_revision": INKLING_REVISION,
+        "max_model_len": INKLING_MAX_CONTEXT,
+        "max_num_seqs": 1,
+        "max_loras": 1,
+        "max_cpu_loras": 1,
+        "max_lora_rank": 64,
+    },
+}
 _BY_MODEL[DEEPSEEK_MODEL_ID] = {"gpu": DEEPSEEK_GPU, "image_input_limit": None}
 
 
 def hosted_base_models() -> list[str]:
     from flash.serving.deepinfer.app.client import configured
+    from flash.serving.src.engine.inkling_config import enabled
 
-    return base_models() + ([DEEPSEEK_MODEL_ID] if configured() else [])
+    return (
+        base_models()
+        + ([DEEPSEEK_MODEL_ID] if configured() else [])
+        + ([INKLING_ID] if enabled() else [])
+    )
 
 
 def base_models() -> list[str]:
@@ -264,7 +283,10 @@ def is_supported_base_model(base_model: str) -> bool:
 
 
 def supports_lora(base_model: str) -> bool:
-    """Only models in the vLLM engine matrix can register LoRA checkpoints."""
+    if base_model == INKLING_ID:
+        from flash.serving.src.engine.inkling_config import enabled
+
+        return enabled()
     return base_model in base_models()
 
 
@@ -295,7 +317,7 @@ def gpu_for(base_model: str) -> str:
 def serve_model_for(base_model: str) -> str:
     """return the pre-quantized checkpoint an active hosted engine loads."""
     _config_for(base_model)
-    if base_model in SMALL_QWEN_MODELS:
+    if base_model in SMALL_QWEN_MODELS or base_model == INKLING_ID:
         return base_model
     if base_model == DEEPSEEK_MODEL_ID:
         return DEEPSEEK_MODEL_ID

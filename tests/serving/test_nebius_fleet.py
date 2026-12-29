@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from flash.core.inkling import INKLING_ID
 from flash.providers.nebius.client import NebiusApiError
 from flash.serving.lambda_cloud.bootstrap import identity, user_data
 from flash.serving.lambda_cloud.config import NoCapacityError
@@ -915,6 +916,37 @@ class _FleetRecorder:
 
     async def inspect(self, owner):
         return {"status": "active", "ip": "203.0.113.9"}
+
+
+def test_inkling_spot_pool_readiness_and_capacity(tmp_path):
+    cli = FakeCli({("us-central1", H100): "1.0"})
+    fleet = make_fleet(tmp_path, cli, settings(US))
+    run(fleet.launch(OWNER, INKLING_ID, render, REV, checked=True))
+    pool = LambdaPool(INKLING_ID, SimpleNamespace(fleet=fleet))
+    worker = Replica(OWNER, INKLING_ID, REV, None)
+    worker.provider = "nebius"
+    health = {"ok": True, "base_model": INKLING_ID, "deployment_sha": REV, "configured_gpu": "H100"}
+    worker.transport = _HealthTransport(health)
+    run(pool._wait_ready(worker))
+    assert worker.routable()
+    assert run(fleet.ready_count(INKLING_ID, revision=REV)) == 1
+    assert run(fleet.ready_count(INKLING_ID, revision="b" * 40)) == 0
+    for field, invalid in (
+        ("configured_gpu", "H200"),
+        ("deployment_sha", "b" * 40),
+        ("base_model", BASE),
+    ):
+        expected = health[field]
+        health[field] = invalid
+        run(pool._heartbeat(worker))
+        assert run(fleet.ready_count(INKLING_ID)) == 0
+        assert not worker.routable()
+        with pytest.raises(RuntimeError, match="identity mismatch"):
+            run(pool._wait_ready(worker))
+        health[field] = expected
+        run(pool._heartbeat(worker))
+        assert worker.routable()
+        assert run(fleet.ready_count(INKLING_ID)) == 1
 
 
 def test_a_draining_worker_leaves_routing_and_is_replaced(monkeypatch):

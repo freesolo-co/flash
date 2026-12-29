@@ -12,6 +12,7 @@ import logging
 import time
 from decimal import Decimal
 
+from flash.core.inkling import INKLING_ID
 from flash.serving.app.inference_provider import capacity_for, modal_gpus_for
 from flash.serving.lambda_cloud.config import NoCapacityError
 
@@ -42,13 +43,13 @@ class CombinedLedger:
         for provider, fleet in self.fleets.items():
             record = await fleet.ledger.get(owner)
             if record is not None:
-                return {"provider": provider, **record}
+                return {**record, "provider": provider}
         return None
 
     async def items(self):
         for provider, fleet in self.fleets.items():
             async for owner, record in fleet.ledger.items():
-                yield owner, {"provider": provider, **record}
+                yield owner, {**record, "provider": provider}
 
 
 class FleetChooser:
@@ -95,6 +96,8 @@ class FleetChooser:
         )
 
     def providers_for(self, model):
+        if model == INKLING_ID:
+            return ("nebius",) if self.spot_serves(model) else ()
         return PROVIDERS if self.spot_serves(model) else ("lambda",)
 
     async def quotes(self, model):
@@ -131,6 +134,8 @@ class FleetChooser:
         launch now (then no VM is launched) and, with ``running``, than every worker it already
         runs (then those drain to Modal). Raises when a price lookup failed, so the caller
         keeps its VM decision."""
+        if model == INKLING_ID:
+            return False  # No Modal engine for native Inkling, even during Spot shortages.
         prices = list((await self.quotes(model)).values())
         if running:
             for fleet in self.fleets.values():
@@ -163,7 +168,8 @@ class FleetChooser:
             allocated, occupied = allocated + a, occupied + o
         if self._shared_capacity is not None:
             await self._shared_capacity.before_launch(model, revision, allocated)
-        if occupied >= capacity_for(model, "lambda")[1] + (1 if surge else 0):
+        maximum = 1 if model == INKLING_ID else capacity_for(model, "lambda")[1] + int(surge)
+        if occupied >= maximum:
             raise NoCapacityError("model/release replica limit reached; pending cleanup")
 
     async def launch(self, owner, model, user_data, revision, *, rebalance=False):
@@ -174,6 +180,8 @@ class FleetChooser:
         worker over the limit while it replaces a Lambda worker.
         """
         provider, fleet = await self._fleet_of(owner)
+        if model == INKLING_ID and (provider == "lambda" or not self.spot_serves(model)):
+            raise NoCapacityError("Inkling requires Nebius Spot capacity")
         if provider is not None:  # an earlier (possibly ambiguous) launch: never a second VM
             async with self.locks[provider]:
                 self.fence("launch")
@@ -187,7 +195,8 @@ class FleetChooser:
         failure, refused = None, set()
         for name in order[:1] if rebalance else order:
             # Never dearer than the next option still open: an untried provider or Modal's GPU.
-            below = await self._next_price(model, {name, *refused})
+            # Native Inkling has no alternative provider. Nebius enforces its configured cap.
+            below = None if model == INKLING_ID else await self._next_price(model, {name, *refused})
             quote = (await self.quotes(model)).get(name)
             if name == "lambda" and isinstance(quote, Decimal) and quote >= below:
                 failure = NoCapacityError(f"Lambda ${quote}/h is not below ${below}/h")

@@ -22,7 +22,7 @@ import flash.engine.worker.perf as _worker_perf
 import flash.engine.worker.runtime.rng as _worker_rng
 from flash.adapters.fused_experts import lora_target_parameters
 from flash.adapters.targets import resolve_lora_targeting
-from flash.core.catalog import get_model
+from flash.core.catalog import INKLING_ID, INKLING_REVISION, get_model
 from flash.engine.plan.steps import sft_data_parallel_cards
 from flash.engine.worker.io.heartbeat import append_step_metrics
 from flash.engine.worker.runtime.state import WorkerContext
@@ -175,6 +175,10 @@ class _SftOutputs:
 
 def _resolve_sft_options(spec, *, context: WorkerContext) -> _SftOptions:
     spec = spec or context.config.spec
+    model_id = spec.model if spec else RECIPE.hf_model_id
+    model_revision = getattr(spec, "model_revision", "") if spec else ""
+    if model_id == INKLING_ID and model_revision != INKLING_REVISION:
+        raise ValueError("Inkling SFT requires its managed revision before worker preparation")
     env = context.require_active_env()
     # the child trainer is seeded by its explicit initializer, but the environment's dataset/completion calls
     # run HERE in the parent. without this the documented top-level seed no longer reproduces sft
@@ -186,8 +190,6 @@ def _resolve_sft_options(spec, *, context: WorkerContext) -> _SftOptions:
         spec.gpu.type if spec else None,
         exact_type=spec.gpu.type if spec else "",
     )
-    model_id = spec.model if spec else RECIPE.hf_model_id
-    model_revision = getattr(spec, "model_revision", "") if spec else ""
     train_spec = spec.train if spec else None
 
     def train_opt(name, default):
@@ -309,7 +311,13 @@ def _prepare_sft_data(options: _SftOptions, *, context: WorkerContext) -> _SftDa
             "from raw output; reasoning blocks or multi-turn structure may have been lost. encode "
             "full target trajectories as message lists in output"
         )
-    if context.config.thinking and not any("<think>" in text for text in sampled_texts[:256]):
+    # Inkling uses native reasoning spans, not <think> tags. The workload builder
+    # already requires and validates them when thinking is enabled.
+    if (
+        context.config.thinking
+        and options.model_id != INKLING_ID
+        and not any("<think>" in text for text in sampled_texts[:256])
+    ):
         print(
             "WARN: thinking mode is ON but no sampled SFT target contains a <think> trace; "
             "training on non-reasoning targets teaches the model to skip thinking"
@@ -437,8 +445,11 @@ def _prepare_sft_model(
         lora_rank=lora_rank,
         revision=options.model_revision,
     )
+    if options.model_id == INKLING_ID:
+        gradient_checkpointing = True
     reentrant_gradient_checkpointing = bool(
-        gradient_checkpointing
+        options.model_id != INKLING_ID
+        and gradient_checkpointing
         and _sft_train._resolve_sft_reentrant_gradient_checkpointing(options.model_id)
     )
     token_budget_multiplier = sft_token_budget_multiplier(
@@ -671,7 +682,8 @@ def _prepare_sft_child(
         # resolved from the out-of-process capability probe, never by opening cuda in this parent.
         "fused_ce_backend": _sft_train._resolve_sft_fused_ce_backend(capabilities.caps),
     }
-    overrides = build_sft_overrides(config)
+    inkling = options.model_id == INKLING_ID
+    overrides = [] if inkling else build_sft_overrides(config)
     readiness_path, expected_components, launch_config = _write_sft_launch(
         options,
         model,
@@ -731,6 +743,10 @@ def _prepare_sft_child(
         launch_config,
         *overrides,
     ]
+    if inkling:
+        from flash.engine.worker.train.sft.setup.inkling import inkling_command
+
+        command = inkling_command(capabilities.python_bin, launch_config, config, resume_step)
     return _SftChild(
         python_bin=capabilities.python_bin,
         loggers=loggers,
@@ -878,7 +894,7 @@ def _record_sft_step_metrics(
         # VERL-138: do not condition on lr. transformer_impl.py:683-688 computes grad_norm from
         # p.grad before optimizer.step() and scheduler advance, so lr cannot make the gradient zero.
         if grad_norm == 0.0:
-            progress.zero_grad_steps.append(int(values["step"] or 0))
+            progress.zero_grad_steps.append(step)
             if len(progress.zero_grad_steps) >= _MAX_ZERO_GRAD_STEPS:
                 raise RuntimeError(
                     "verl reported train/grad_norm=0.0 on "

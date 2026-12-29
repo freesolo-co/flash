@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from flash.core.inkling import INKLING_ID
+
 from .config import PORT, RUNTIME_IMAGE, SERVER_NAME
 
 GPU_SECRET_NAMES = (
@@ -99,6 +101,8 @@ if [ -e /run/flash-dockerd-restart ]; then systemctl restart docker; rm -f /run/
 def user_data(model, revision, credentials, tls, *, canary_lane=False, cache_mount="lambda"):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("Lambda workers require an exact source commit")
+    if model == INKLING_ID and (cache_mount == "lambda" or canary_lane):
+        raise ValueError("Inkling requires a Nebius Spot worker")
     if cache_mount not in CACHE_MOUNTS:
         raise ValueError(f"cache_mount must be one of {CACHE_MOUNTS}")
     env = {name: credentials[name] for name in GPU_SECRET_NAMES if credentials.get(name)}
@@ -130,6 +134,14 @@ def user_data(model, revision, credentials, tls, *, canary_lane=False, cache_mou
         "cert.pem": tls["cert"],
         "worker.env": "".join(f"{key}={value}\n" for key, value in env.items()),
     }
+    image = RUNTIME_IMAGE
+    command = "python -m flash.serving.lambda_cloud.worker"
+    verify = f"docker run --rm --entrypoint python -v /opt/flash-source:/source:ro -v /opt/flash-source/flash:/app/flash:ro {image} -m flash.serving.lambda_cloud.runtime_image /app/uv.lock /source/uv.lock"
+    if model == INKLING_ID:
+        # Different qualified CUDA ABI; the pinned sm90 worker + native overlay, not vLLM.
+        image = "ghcr.io/freesolo-co/flash-worker@sha256:80d1341d749cf30e59d3200a8cf78a48ed180f2392b88f4edaea2d488ee9981e"
+        command = "/opt/verl-venv/bin/python -m flash.serving.lambda_cloud.inkling_runtime"
+        verify = ""
     setup = f"""#!/bin/bash
 set -euo pipefail
 mkdir -p /opt/flash-source
@@ -140,13 +152,12 @@ curl --fail --silent --show-error --location --connect-timeout 30 --max-time 600
     https://github.com/freesolo-co/flash/archive/{revision}.tar.gz -o /opt/flash/source.tar.gz
 tar -xzf /opt/flash/source.tar.gz --strip-components=1 -C /opt/flash-source
 for attempt in $(seq 1 30); do
-    docker pull {RUNTIME_IMAGE} && break
+    docker pull {image} && break
     sleep 10
 done
-docker image inspect {RUNTIME_IMAGE} >/dev/null
-# Keep the qualified dependency stack; source overlays must use identical runtime locks.
-docker run --rm --entrypoint python -v /opt/flash-source:/source:ro -v /opt/flash-source/flash:/app/flash:ro {RUNTIME_IMAGE} -m flash.serving.lambda_cloud.runtime_image /app/uv.lock /source/uv.lock
-docker run -d --restart unless-stopped --stop-timeout {STOP_TIMEOUT_SECONDS} --name flash-worker --gpus all --ipc host --env-file /opt/flash/worker.env -p {PORT}:{PORT} -v /opt/flash-source/flash:/app/flash:ro -v /opt/flash:/run/flash:ro -v /data/hosting-cache:/vol/hosting-cache {RUNTIME_IMAGE} python -m flash.serving.lambda_cloud.worker
+docker image inspect {image} >/dev/null
+{verify}
+docker run -d --restart unless-stopped --stop-timeout {STOP_TIMEOUT_SECONDS} --name flash-worker --gpus all --ipc host --env-file /opt/flash/worker.env -p {PORT}:{PORT} -v /opt/flash-source/flash:/app/flash:ro -v /opt/flash:/run/flash:ro -v /data/hosting-cache:/vol/hosting-cache {image} {command}
 """
     files["setup.sh"] = setup
     payload = {

@@ -22,7 +22,7 @@ from typing import ClassVar
 import jinja2
 import pytest
 
-from flash.core.catalog import MODELS
+from flash.core.catalog import INKLING_ID, MODELS, TOOL_CALLING_MODELS
 from flash.engine.worker.train.core.child.glue import (
     EnvGlueTokenizer,
     validate_structured_messages,
@@ -49,8 +49,10 @@ def catalog_template(request, monkeypatch):
     return request.param
 
 
-def test_tool_template_fixtures_cover_every_catalog_model():
-    assert TEMPLATE_MANIFEST.keys() == MODELS.keys()
+def test_tool_template_fixtures_cover_every_tool_capable_grpo_model():
+    grpo_models = {mid for mid, info in MODELS.items() if "grpo" in info.algos}
+    assert grpo_models == set(MODELS)
+    assert TEMPLATE_MANIFEST.keys() == TOOL_CALLING_MODELS == grpo_models - {INKLING_ID}
 
 
 IM_END = "<|im_end|>"

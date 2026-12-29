@@ -26,7 +26,7 @@ from flash.providers.nebius.client import NebiusApiError
 from flash.providers.nebius.pricing import SPOT_GPUS
 from flash.serving.app.inference_provider import capacity_for
 from flash.serving.lambda_cloud.bootstrap import CACHE_MOUNT_TAG
-from flash.serving.lambda_cloud.config import LEASE_SECONDS, NoCapacityError, placements
+from flash.serving.lambda_cloud.config import LEASE_SECONDS, NoCapacityError
 
 from .config import gpus_for
 
@@ -551,7 +551,7 @@ class NebiusFleet:
             and health.get("ok") is True
             and health.get("base_model") == record["model"]
             and health.get("deployment_sha") == record["revision"]
-            and health.get("configured_gpu") in placements(record["model"])
+            and health.get("configured_gpu") in gpus_for(record["model"])
         )
         record["ready_at"] = self.clock() if ready else 0
         record["gpu"] = health.get("configured_gpu") if ready else None
@@ -649,7 +649,7 @@ class NebiusFleet:
                 and revision in (None, record["revision"])
                 and not record.get("released")
                 and record.get("ready_at", 0) > max(0, fresh)
-                and record.get("gpu") in placements(model)
+                and record.get("gpu") in gpus_for(model)
             )
         return count
 
