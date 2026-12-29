@@ -23,7 +23,9 @@ from flash.serving.src.engine.model_config import reasoning_parser_for
 from flash.serving.src.store.settings import KV_CACHE_DTYPE
 
 MODEL = "Qwen/Qwen3.5-9B"
-MODELS_WITH_PROFILES = tuple(sorted(mid for mid, info in MODELS.items() if info.serving))
+MODELS_WITH_PROFILES = tuple(
+    sorted(mid for mid, info in MODELS.items() if info.serving and mid != INKLING_ID)
+)
 DIGEST = "sha256:" + "a" * 64
 REVISION = "b" * 40
 

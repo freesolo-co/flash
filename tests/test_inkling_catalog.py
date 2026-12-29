@@ -1,4 +1,4 @@
-"""Offline admission and capability boundaries for Inkling text SFT."""
+"""Offline admission and capability boundaries for managed Inkling workloads."""
 
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -33,36 +33,71 @@ def _config(**overrides):
     }
 
 
-def test_catalog_advertises_only_text_sft():
+def test_catalog_advertises_native_text_workloads():
     assert INKLING_ID == "thinkingmachines/Inkling-2-Mini"
     info = get_model(INKLING_ID)
     row = next(row for row in public_model_rows() if row["id"] == INKLING_ID)
-    assert row["algos"] == info.algos == ("sft",)
+    assert info.algos == ("sft", "grpo")
+    assert row["algos"] == (*info.algos, "custom")
     assert "managed_revision" not in row
-    assert "serving" not in row
+    assert row["serving"]["gpu"] == "H100"
+    assert row["serving"]["max_num_seqs"] == 1
     assert not supports_image_training(INKLING_ID)
     with pytest.raises(ValueError, match="does not support image-bearing training"):
         validate_multimodal_training(INKLING_ID)
 
 
-@pytest.mark.parametrize("algorithm", ["grpo", "custom"])
-def test_unsupported_algorithms_rejected_by_schema_and_worker(algorithm):
+@pytest.mark.parametrize("algorithm", ["sft", "grpo", "custom"])
+def test_admission_and_single_model_plan(algorithm):
+    from flash.engine.plan.vram import model_required_vram_gb
+
     raw = _config(algorithm=algorithm)
     if algorithm == "custom":
         raw["custom"] = {"file": "algorithm.py"}
-    error = f"supports sft, not {algorithm}"
-    with pytest.raises(ConfigError, match=error):
+    spec = spec_from_dict(raw)
+    assert spec.gpu_count_ceiling == 1
+    assert JobSpec.from_dict(spec.to_dict()).train == spec.train
+    assert model_required_vram_gb(INKLING_ID, algorithm, train=spec.train) == 80
+    if algorithm == "grpo":
+        assert (spec.train.prompts_per_step, spec.train.group_size, spec.train.rollout_mode) == (
+            1,
+            4,
+            "sync",
+        )
+        assert (spec.train.max_context_tokens, spec.train.max_completion_tokens) == (2048, 512)
+
+
+@pytest.mark.parametrize(
+    "train",
+    [
+        {"group_size": 1},
+        {"group_size": 9},
+        {"prompts_per_step": 2},
+        {"temperature": 0},
+        {"max_completion_tokens": 2048},
+        {"rollout_mode": "april"},
+        {"kl_penalty_coef": 0.1},
+        {"stop_sequences": ["stop"]},
+        {"structured_outputs": "json"},
+    ],
+)
+def test_unsupported_native_rollout_rejected(train):
+    raw = _config(algorithm="grpo", train=train)
+    with pytest.raises(ConfigError):
         spec_from_dict(raw)
-    with pytest.raises(ValueError, match=error):
+    with pytest.raises(
+        ValueError,
+        match=r"Inkling|group_size|completion|temperature|structured_outputs|rollout_mode",
+    ):
         JobSpec.from_dict(raw)
 
 
-def test_training_only_model_has_no_serving_or_tool_parser():
-    assert get_model(INKLING_ID).serving is None
-    assert serving_context_cap(INKLING_ID) is None
-    assert serving_lora_rank_cap(INKLING_ID) is None
+def test_hosted_capacity_is_distinct_from_operator_activation(monkeypatch):
+    monkeypatch.delenv("FLASH_INKLING_USD_PER_MTOK", raising=False)
+    assert serving_context_cap(INKLING_ID) == 2048
+    assert serving_lora_rank_cap(INKLING_ID) == 64
     assert INKLING_ID not in SERVING_MODEL_REPOS
-    assert not is_supported_base_model(INKLING_ID)
+    assert is_supported_base_model(INKLING_ID)
     assert not supports_lora(INKLING_ID)
     assert qualified_tool_parser(INKLING_ID) is None
     with pytest.raises(ProfileError, match="no customer-owned serving profile"):

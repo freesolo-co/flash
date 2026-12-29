@@ -299,7 +299,12 @@ class TorchBackend:
         destination = self.checkpoint_dir / name
         stage = Path(tempfile.mkdtemp(prefix=".stage-", dir=self.checkpoint_dir))
         try:
-            self.model.save_pretrained(stage / "adapter")
+            from flash.core.catalog import INKLING_ID
+
+            if self.model.config._name_or_path == INKLING_ID:
+                self.model.save_pretrained(stage / "adapter", save_embedding_layers=False)
+            else:
+                self.model.save_pretrained(stage / "adapter")
             self.tokenizer.save_pretrained(stage / "adapter")
             trainable = {
                 n: p.detach().cpu() for n, p in self.model.named_parameters() if p.requires_grad
@@ -437,7 +442,12 @@ def _enable_checkpointing(model):
             return False
         if isinstance(module, torch.nn.modules.batchnorm._BatchNorm):
             return False
-    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    if getattr(config, "model_type", None) == "inkling2_loop":
+        # The native loader already enables non-reentrant checkpointing before PEFT training.
+        if not model.get_base_model().is_activation_checkpointing:
+            raise RuntimeError("Inkling activation checkpointing is disabled")
+    else:
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     return True
 
 
@@ -455,10 +465,32 @@ def load_backend(
     optimizer=DEFAULT_OPTIMIZER,
 ):
     import torch
+
+    from flash.core.catalog import INKLING_ID
+
+    torch.manual_seed(seed)
+    if model_id == INKLING_ID:
+        from flash.custom.inkling import load_native
+
+        model, tokenizer = load_native(
+            revision=revision,
+            gpu_count=gpu_count,
+            rank=lora_rank,
+            alpha=lora_alpha if lora_alpha is not None else 2 * lora_rank,
+            max_tokens=max_tokens,
+            init_adapter=init_adapter,
+        )
+        return TorchBackend(
+            model,
+            tokenizer,
+            checkpoint_dir=checkpoint_dir,
+            max_tokens=max_tokens,
+            optimizer=optimizer,
+        )
+
     from peft import LoraConfig, get_peft_model
     from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
-    torch.manual_seed(seed)
     config = AutoConfig.from_pretrained(model_id, revision=revision, trust_remote_code=False)
     # pin tokenizer and weights to the same immutable revision, even if the author used a branch.
     revision = getattr(config, "_commit_hash", None) or revision

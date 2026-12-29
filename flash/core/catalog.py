@@ -7,11 +7,8 @@ from math import ceil
 from typing import Any
 
 from flash.content.image_descriptors import MAX_IMAGES_PER_CONVERSATION
+from flash.core.inkling import INKLING_ID, INKLING_MAX_CONTEXT, INKLING_REVISION
 from flash.core.tool_calling import TOOL_CALLING_MODELS  # noqa: F401  (re-exported)
-
-INKLING_ID = "thinkingmachines/Inkling-2-Mini"
-INKLING_REVISION = "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c"
-INKLING_MAX_CONTEXT = 2048
 
 ALGORITHMS = ("sft", "grpo")
 # Every `algorithm =` a run config accepts: the built-in recipes plus a `[custom]` script. Built-in
@@ -260,8 +257,19 @@ MODELS: dict[str, ModelInfo] = {
         id=INKLING_ID,
         display_name="Inkling 2 Mini",
         params="26.4B",
-        algos=("sft",),
+        algos=ALGORITHMS,
         managed_revision=INKLING_REVISION,
+        serving=ServingCapacity(
+            gpu="H100",
+            max_loras=1,
+            max_cpu_loras=1,
+            max_lora_rank=64,
+            max_model_len=INKLING_MAX_CONTEXT,
+            serve_model_id=INKLING_ID,
+            max_num_seqs=1,
+            tensor_parallel_size=1,
+            gpu_memory_utilization=0.90,
+        ),
         params_b=26.3864,
         active_params_b=5.4,
         # BF16 resident weights, not the compressed NVFP4/MXFP8 download. Twelve
@@ -287,8 +295,8 @@ MODELS: dict[str, ModelInfo] = {
             (2304, 24, 24),
             (2304, 384, 24),
         ),
-        notes="Text SFT only. One GPU, up to 2048 tokens, one example per update. "
-        "Language linear LoRA; routed experts and vision tower frozen. No hosted serving.",
+        notes="Text LoRA on one GPU, up to 2048 tokens. SFT: one example; GRPO: one prompt, 2-8 single-turn responses. "
+        "Routed experts and vision tower frozen. Native hosted inference.",
     ),
     "Qwen/Qwen3.5-0.8B": ModelInfo(
         id="Qwen/Qwen3.5-0.8B",
@@ -770,7 +778,7 @@ def resolve_model(model_id: str, algorithm: str, model_revision: str = "") -> Mo
 def validate_model_for_algorithm(model_id: str, algorithm: str) -> ModelInfo:
     info = get_model(model_id)
     algo = normalize_algorithm(algorithm)
-    if algo == "custom" and model_id != INKLING_ID:
+    if algo == "custom":
         return info
     if algo not in info.algos:
         allowed = ", ".join(info.algos)
@@ -781,6 +789,5 @@ def validate_model_for_algorithm(model_id: str, algorithm: str) -> ModelInfo:
 def public_model_rows() -> list[dict[str, Any]]:
     rows = [_with_merge_disk_floor(model).to_dict() for model in list_models()]
     for row in rows:
-        if row["id"] != INKLING_ID:
-            row["algos"] = (*row["algos"], "custom")
+        row["algos"] = (*row["algos"], "custom")
     return rows

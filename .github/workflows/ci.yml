@@ -161,7 +161,7 @@ jobs:
         run: |
           uv pip install transformers==5.27.1 peft==0.22.0 pyarrow==25.0.1
           .venv/bin/python -c "import peft; from transformers import Inkling2LoopForConditionalGeneration"
-          .venv/bin/python -m pytest -q tests/test_inkling_model.py tests/test_inkling_checkpoints.py
+          .venv/bin/python -m pytest -q tests/test_inkling*.py tests/serving/test_inkling_hosted.py
 
   typecheck:
     name: mypy (advisory)

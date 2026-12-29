@@ -12,6 +12,8 @@ from flash._internal.fileio import reject_duplicate_keys
 
 INKLING_STATE_FILE = "inkling_state.json"
 INKLING_STATE_FORMAT = "inkling-peft-v1"
+INKLING_GRPO_STATE_FORMAT = "inkling-grpo-v1"
+GRPO_RESUME_MANIFEST = "_flash_resume_manifest.json"
 INKLING_ADAPTER_FILES = ("adapter_config.json", "adapter_model.safetensors")
 VERL_FSDP_CONFIG_FILE = "fsdp_config.json"
 _MAX_NATIVE_FSDP_WORLD_SIZE = 8
@@ -55,7 +57,7 @@ def _positive_int(value: object) -> int | None:
 
 
 def inspect_inkling_checkpoint_manifest(
-    directory: str, *, expected_world_size: int
+    directory: str, *, expected_world_size: int, expected_format: str = INKLING_STATE_FORMAT
 ) -> CheckpointInspection:
     """Check the flat PEFT snapshot without deserializing any trainer state.
 
@@ -69,11 +71,15 @@ def inspect_inkling_checkpoint_manifest(
     if _positive_int(expected_world_size) != 1:
         return CheckpointInspection(False, None, "Inkling requires world size 1")
     try:
-        if root.is_symlink() or {p.name for p in root.iterdir()} != {
-            INKLING_STATE_FILE,
-            "training_state.pt",
-            "huggingface",
-        }:
+        if expected_format not in (INKLING_STATE_FORMAT, INKLING_GRPO_STATE_FORMAT):
+            return CheckpointInspection(False, None, "unknown Inkling checkpoint format")
+        files = [root / "training_state.pt"]
+        names = {p.name for p in root.iterdir()}
+        if expected_format == INKLING_GRPO_STATE_FORMAT and GRPO_RESUME_MANIFEST in names:
+            # The parent adds evidence after the child atomically commits a snapshot.
+            names.remove(GRPO_RESUME_MANIFEST)
+            files.append(root / GRPO_RESUME_MANIFEST)
+        if root.is_symlink() or names != {INKLING_STATE_FILE, "training_state.pt", "huggingface"}:
             return CheckpointInspection(False, None, "invalid Inkling checkpoint layout")
         adapter = root / "huggingface"
         if adapter.is_symlink() or not adapter.is_dir():
@@ -83,7 +89,7 @@ def inspect_inkling_checkpoint_manifest(
         if names - {"README.md"} != set(INKLING_ADAPTER_FILES):
             return CheckpointInspection(False, None, "invalid Inkling adapter layout")
         stamp = root / INKLING_STATE_FILE
-        for path in (stamp, root / "training_state.pt", *(adapter / name for name in names)):
+        for path in (stamp, *files, *(adapter / name for name in names)):
             if path.is_symlink() or not path.is_file() or path.stat().st_size <= 0:
                 return CheckpointInspection(
                     False, None, "invalid Inkling checkpoint file", path.name
@@ -103,7 +109,7 @@ def inspect_inkling_checkpoint_manifest(
     if (
         not isinstance(state, dict)
         or set(state) != {"format", "step", "world_size"}
-        or state["format"] != INKLING_STATE_FORMAT
+        or state["format"] != expected_format
         or _positive_int(state["world_size"]) != 1
         or str(_positive_int(state["step"])) != match[1]
     ):

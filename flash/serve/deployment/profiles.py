@@ -330,9 +330,12 @@ _CATALOG_CHECKED_FIELDS = (
 
 
 def _public_catalog_models() -> frozenset[str]:
-    from flash.core.catalog import MODELS
+    from flash.core.catalog import INKLING_ID, MODELS
 
-    return frozenset(key for key, info in MODELS.items() if info.serving is not None)
+    # Inkling uses the hosted-only native engine, not a customer vLLM deployment.
+    return frozenset(
+        key for key, info in MODELS.items() if info.serving is not None and key != INKLING_ID
+    )
 
 
 def _require_profile_string(value: object, name: str) -> None:

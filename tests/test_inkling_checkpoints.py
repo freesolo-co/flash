@@ -17,11 +17,14 @@ from flash.adapters.targets import resolve_lora_targeting
 from flash.artifacts import api
 from flash.core.catalog import INKLING_ID, INKLING_REVISION
 from flash.engine.support.verl_checkpoint import (
+    INKLING_GRPO_STATE_FORMAT,
     expected_native_fsdp_shard_names,
     inspect_inkling_checkpoint_manifest,
 )
 from flash.engine.worker.io import artifacts, heartbeat
+from flash.engine.worker.train.entry import rl_train_runner as runner
 from flash.engine.worker.train.entry import sft_train
+from flash.engine.worker.train.rl.launch import checkpoints as rl
 from flash.engine.worker.train.sft.setup import checkpoints as sft
 from flash.engine.worker.verl import checkpoints
 
@@ -405,3 +408,160 @@ def test_real_peft_cpu_round_trip(tmp_path, inkling, monkeypatch):
     for loaded in (resumed, child, vanilla):
         actual = peft.get_peft_model_state_dict(loaded, save_embedding_layers=False)
         torch.testing.assert_close(actual, expected)
+
+
+@pytest.fixture
+def grpo_store(inkling, monkeypatch):
+    from tests.test_azure_artifacts import MemoryContainer
+
+    container = MemoryContainer()
+    monkeypatch.setattr(api, "open_container", lambda token=None: contextlib.nullcontext(container))
+    monkeypatch.setattr(artifacts, "artifact_api", api.ArtifactStore)
+    monkeypatch.setattr(heartbeat, "heartbeat", lambda *a, **kw: None)
+    run = f"inkling-{uuid.uuid4().hex}"
+    monkeypatch.setattr(
+        inkling,
+        "config",
+        replace(
+            inkling.config, hf_repo="Freesolo-Co/flashrun-test", phase="grpo", run_id=run, attempt=1
+        ),
+    )
+    yield inkling
+    shutil.rmtree(Path("/tmp/resume/grpo", run), ignore_errors=True)
+
+
+def _rl_snapshot(root, step):
+    path = _save(root, step)
+    (path / "inkling_state.json").write_text(
+        json.dumps({"format": INKLING_GRPO_STATE_FORMAT, "step": step, "world_size": 1})
+    )
+    (root / "latest_checkpointed_iteration.txt").write_text(str(step))
+    return path
+
+
+def _uploader(root, context, *, resume=0, required=(1,)):
+    evidence = runner._StepMetricState(resume_step=resume)
+    evidence.grad_norms.update({1: 0.1, 2: 0.0})
+    return rl._VerlResumeUploader(
+        str(root),
+        resume_step=resume,
+        required_steps=required,
+        metric_evidence=evidence,
+        export_root=str(root / "exports"),
+        model_id=INKLING_ID,
+        model_revision=INKLING_REVISION,
+        exclude_modules=_EXCLUDE,
+        preprocessor=SimpleNamespace(
+            save_pretrained=lambda dest: Path(dest, "tokenizer.json").write_text("{}")
+        ),
+        context=context,
+    )
+
+
+def test_grpo_private_storage_restores_evidence_before_publication(tmp_path, grpo_store):
+    context = grpo_store
+    root = tmp_path / "first"
+    named = _rl_snapshot(root, 1)
+    original = (named / "huggingface/adapter_config.json").read_bytes()
+    _rl_snapshot(root, 2)
+    first = _uploader(root, context)
+    first.start()
+    first.stop()
+    assert first._error is None
+    assert first.lifecycle.facts(2).resume_uploaded
+    assert (root / ".published/step-1").is_file()
+    assert (named / "huggingface/adapter_config.json").read_bytes() == original
+
+    def files():
+        return api.ArtifactStore().list_repo_files(
+            repo_id=context.config.hf_repo, repo_type="dataset"
+        )
+
+    assert any("required-adapters/attempt-1/step-1/adapter/" in f for f in files())
+    assert not any("checkpoints/step-1/" in f for f in files())
+    target = tmp_path / "replacement"
+    assert (
+        rl._restore_verl_resume(str(target), world_size=1, required_steps=(1,), context=context)
+        == 2
+    )
+    restarted = _uploader(target, context, resume=2)
+    restarted.restore_staged_adapters(2)
+    assert restarted.metric_evidence.prior_positive_grad_step == 1
+    assert Path(restarted.staged_adapters[1], "tokenizer.json").exists()
+    restarted.allow_deployable_publication()
+    restarted.start()
+    restarted.stop()
+    restarted.raise_if_incomplete()
+    assert any("checkpoints/step-1/adapter/base_model_provenance.json" in f for f in files())
+    final = tmp_path / "final"
+    runner._export_final_adapter(
+        str(target / "global_step_2"),
+        str(final),
+        {"model_id": INKLING_ID, "model_revision": INKLING_REVISION},
+        "no-merger",
+    )
+    assert (final / "base_model_provenance.json").is_file()
+    assert (final / "adapter_model.safetensors").read_bytes() == (
+        root / "global_step_2/huggingface/adapter_model.safetensors"
+    ).read_bytes()
+
+
+@pytest.mark.parametrize("failure", ["staged", "skipped", "exception", "private"])
+def test_grpo_no_rotation_without_both_receipts(tmp_path, grpo_store, monkeypatch, failure):
+    _rl_snapshot(tmp_path, 1)
+    first = _uploader(tmp_path, grpo_store, required=())
+    first.start()
+    first.stop()
+    assert first.lifecycle.facts(1).resume_uploaded
+    _rl_snapshot(tmp_path, 2)
+
+    def fail(*args, **kwargs):
+        if failure == "exception":
+            raise OSError("offline")
+        return artifacts.PublicationResult(
+            resume_staged=failure == "staged", skipped_reason=failure
+        )
+
+    if failure == "private":
+        monkeypatch.setattr(artifacts, "upload_artifact_folder", lambda *a, **kw: False)
+    else:
+        monkeypatch.setattr(artifacts, "upload_resume_checkpoint", fail)
+    uploader = _uploader(tmp_path, grpo_store, resume=1, required=(2,))
+    uploader.start()
+    uploader.stop()
+    assert uploader._error is None
+    assert not (tmp_path / ".published/step-2").exists()
+    assert not uploader.lifecycle.facts(2).resume_uploaded
+    assert (
+        rl._restore_verl_resume(
+            str(tmp_path / "recovered"), world_size=1, required_steps=(2,), context=grpo_store
+        )
+        == 1
+    )
+
+
+def test_native_grpo_does_not_upload_sft_or_accept_missing_evidence(
+    tmp_path, grpo_store, monkeypatch
+):
+    _save(tmp_path, 1)
+    (tmp_path / "latest_checkpointed_iteration.txt").write_text("1")
+    watcher = _uploader(tmp_path, grpo_store, required=())
+    watcher.start()
+    watcher.stop()
+    with pytest.raises(RuntimeError, match="uploader failed"):
+        watcher.raise_if_incomplete()
+    assert not watcher.lifecycle.facts(1).resume_uploaded
+    bad = _rl_snapshot(tmp_path, 2).rename(tmp_path / "checkpoint-2")
+    assert not inspect_inkling_checkpoint_manifest(str(bad), expected_world_size=1).loadable
+    monkeypatch.setattr(
+        artifacts,
+        "resume_checkpoint",
+        lambda **kw: (
+            str(bad) if not kw["prefer"](str(bad)) else pytest.fail("unverified checkpoint")
+        ),
+    )
+    with pytest.raises(RuntimeError, match="missing a regular"):
+        rl._restore_verl_resume(str(tmp_path / "target"), world_size=1, context=grpo_store)
+    (bad / rl._RESUME_MANIFEST).write_text('{"version":2,"version":2}')
+    with pytest.raises(RuntimeError, match="unreadable"):
+        rl._restore_verl_resume(str(tmp_path / "target"), world_size=1, context=grpo_store)

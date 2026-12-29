@@ -17,8 +17,8 @@ import time
 import flash.engine.worker.io.artifacts as _worker_hf
 from flash.core.catalog import INKLING_ID
 from flash.engine.support.verl_checkpoint import (
-    INKLING_ADAPTER_FILES,
     INKLING_STATE_FILE,
+    INKLING_STATE_FORMAT,
     inspect_inkling_checkpoint_manifest,
 )
 from flash.engine.worker.io.heartbeat import join_while_draining
@@ -93,13 +93,9 @@ def _export_checkpoint_adapter(
 ) -> None:
     shutil.rmtree(adapter_dir, ignore_errors=True)
     if model_id == INKLING_ID:
-        inspection = inspect_inkling_checkpoint_manifest(actor_dir, expected_world_size=1)
-        if not inspection.loadable:
-            raise RuntimeError(inspection.diagnostic())
-        # Copy rather than link: provenance stamping must not rewrite the pinned resume config.
-        os.makedirs(adapter_dir)
-        for name in INKLING_ADAPTER_FILES:
-            shutil.copy2(os.path.join(actor_dir, "huggingface", name), adapter_dir)
+        from flash.engine.worker.verl.checkpoints import copy_inkling_adapter
+
+        copy_inkling_adapter(actor_dir, adapter_dir, expected_format=INKLING_STATE_FORMAT)
     else:
         export_peft_adapter(
             actor_dir,

@@ -29,6 +29,25 @@ _OVERLAY = (
 )
 
 
+# Custom and hosted workers run the storage and TLS code inside this interpreter.
+# The parent image's purelib doesn't reliably include its Azure namespace. Numerical
+# SFT/GRPO children don't need these dependencies; their parent owns publication.
+_WORKER = (
+    "pydantic-settings==2.16.4",
+    "python-dotenv==1.2.4",
+    "azure-core==1.41.0",
+    "azure-identity==1.27.1",
+    "azure-storage-blob==12.31.1",
+    "msal==1.40.0",
+    "msal-extensions==1.3.1",
+    "isodate==0.7.2",
+    "pyjwt==2.15.0",
+    "cryptography==51.0.1",
+    "cffi==2.0.0",
+    "pycparser==3.0",
+)
+
+
 def inkling_runtime(python_bin, options, data):
     if (
         options.model_revision != INKLING_REVISION
@@ -39,10 +58,15 @@ def inkling_runtime(python_bin, options, data):
         or data.profile.examples_per_update != 1
     ):
         raise ValueError("Inkling requires pinned, single-GPU, unpacked text SFT")
-    root = Path(options.paths.workdir) / "inkling-venv"
+    return provision_inkling_runtime(python_bin, options.paths.workdir)
+
+
+def provision_inkling_runtime(python_bin, workdir, *, worker=False):
+    root = Path(workdir) / "inkling-venv"
     subprocess.run(["uv", "venv", "--python", python_bin, str(root)], check=True)
     python = str(root / "bin" / "python")
-    subprocess.run(["uv", "pip", "install", "--python", python, "--no-deps", *_OVERLAY], check=True)
+    packages = _OVERLAY + _WORKER if worker else _OVERLAY
+    subprocess.run(["uv", "pip", "install", "--python", python, "--no-deps", *packages], check=True)
 
     # A venv created from a venv inherits its base Python, NOT its packages.
     def site_packages(executable):
@@ -53,6 +77,13 @@ def inkling_runtime(python_bin, options, data):
 
     (Path(site_packages(python)) / "worker.pth").write_text(site_packages(python_bin) + "\n")
     probe = 'import torch, pyarrow, peft, causal_conv1d; from transformers import Inkling2LoopForConditionalGeneration; import importlib.util; print(int(importlib.util.find_spec("wandb") is not None))'
+    if worker:
+        probe = (
+            "from azure.storage.blob import BlobServiceClient; "
+            "from azure.identity import DefaultAzureCredential; "
+            "import cryptography.x509, pydantic_settings, fastapi, uvicorn, httpx, starlette; "
+            + probe
+        )
     wandb = (
         subprocess.check_output(
             [python, "-I", "-c", probe], text=True, env={**os.environ, "HF_HUB_OFFLINE": "1"}

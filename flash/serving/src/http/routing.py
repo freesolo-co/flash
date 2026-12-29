@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from typing import Any, Protocol
 
 from flash.core.checkpoint_ref import parse_checkpoint_ref
+from flash.core.inkling import INKLING_ID
 from flash.serving.app.inference_provider import modal_gpus_for, policy_for
 from flash.serving.lambda_cloud.config import placements
 from flash.serving.src.engine.model_config import (
@@ -129,6 +130,8 @@ def health_body(
         for m in supported_models
     }
     providers = {m: "lambda" if m.startswith("Qwen/") else "modal" for m in supported_models}
+    if INKLING_ID in providers:
+        providers[INKLING_ID] = "nebius"
     primary_providers = set(providers.values())
     body = {
         "ok": True,
@@ -140,7 +143,9 @@ def health_body(
             m: "modal" for m in supported_models if m.startswith("Qwen/")
         },
         "capacity_by_model": {
-            m: {
+            m: {"min": 0, "max": 1, "dev_min": 0, "dev_max": 1}
+            if m == INKLING_ID
+            else {
                 "min": policy_for(m).min_capacity,
                 "max": policy_for(m).max_capacity,
                 "dev_min": 0,

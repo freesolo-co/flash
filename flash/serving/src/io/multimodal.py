@@ -7,7 +7,9 @@ from typing import Any
 
 from fastapi import HTTPException, status
 
+from flash.core.inkling import INKLING_ID
 from flash.serve.request import validation as _shared
+from flash.serving.src.engine.inkling_config import validate_request
 from flash.serving.src.engine.model_config import image_limit_for, supports_image_input
 from flash.serving.src.io.schemas import AdapterRecord
 
@@ -51,6 +53,11 @@ def normalize_chat_messages(
 
 
 async def _prepare_generate_request(payload: Any, target: AdapterRecord) -> None:
+    if target.base_model == INKLING_ID:
+        try:
+            validate_request(payload)
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     messages = getattr(payload, "messages", None)
     if not isinstance(messages, list):
         return

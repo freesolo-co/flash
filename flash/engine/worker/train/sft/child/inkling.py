@@ -37,12 +37,25 @@ def _batch(row, limit, device):
     return torch.tensor([ids], device=device), torch.tensor(positions, device=device)
 
 
+def _checkpoint_stamp(opts, step):
+    return {
+        "format": getattr(opts, "checkpoint_format", INKLING_STATE_FORMAT),
+        "step": step,
+        "world_size": 1,
+    }
+
+
 def _restore(opts, model, optimizer, scheduler, device):
     if not opts.resume_step:
         if opts.lora_adapter_path:
             load_delta(model, opts.lora_adapter_path)
         return
     root = Path(opts.local_dir) / f"global_step_{opts.resume_step}"
+    # The adapter layout is shared; the trainer states are not interchangeable.
+    if json.loads((root / INKLING_STATE_FILE).read_text()) != _checkpoint_stamp(
+        opts, opts.resume_step
+    ):
+        raise ValueError("Inkling recovery checkpoint format or step mismatch")
     state = torch.load(root / "training_state.pt", weights_only=True, map_location="cpu")
     if state["step"] != opts.resume_step or state["total_steps"] != opts.total_steps:
         raise ValueError("Inkling recovery step mismatch")
@@ -72,9 +85,7 @@ def _save(opts, step, model, optimizer, scheduler, device):
             },
             stage / "training_state.pt",
         )
-        (stage / INKLING_STATE_FILE).write_text(
-            json.dumps({"format": INKLING_STATE_FORMAT, "step": step, "world_size": 1})
-        )
+        (stage / INKLING_STATE_FILE).write_text(json.dumps(_checkpoint_stamp(opts, step)))
         stage.rename(root / f"global_step_{step}")
         marker = Path(temp) / "latest_checkpointed_iteration.txt"
         marker.write_text(str(step))

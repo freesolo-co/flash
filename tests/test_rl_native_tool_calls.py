@@ -49,10 +49,10 @@ def catalog_template(request, monkeypatch):
     return request.param
 
 
-def test_tool_template_fixtures_cover_every_grpo_model():
+def test_tool_template_fixtures_cover_every_tool_capable_grpo_model():
     grpo_models = {mid for mid, info in MODELS.items() if "grpo" in info.algos}
-    assert grpo_models == set(MODELS) - {INKLING_ID}
-    assert TEMPLATE_MANIFEST.keys() == TOOL_CALLING_MODELS == grpo_models
+    assert grpo_models == set(MODELS)
+    assert TEMPLATE_MANIFEST.keys() == TOOL_CALLING_MODELS == grpo_models - {INKLING_ID}
 
 
 IM_END = "<|im_end|>"

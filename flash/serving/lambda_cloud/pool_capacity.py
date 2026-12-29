@@ -193,6 +193,13 @@ class SharedCapacity:
         release = await self.serving_release()
         if revision != release["revision"] or not await self.active():
             raise NoCapacityError("Lambda pool is not active for this deployment")
+        from flash.core.inkling import INKLING_ID
+
+        if model == INKLING_ID:
+            # Its demand-driven pool has no Modal counterpart and never surges.
+            if allocated:
+                raise NoCapacityError("Inkling already has an allocated replica")
+            return
         ready, old_allocated, fallback_stats, desired = await self.reconcile_model(model)
         if desired == 0:
             raise NoCapacityError("Model is idle; waiting for new demand before allocating Lambda")

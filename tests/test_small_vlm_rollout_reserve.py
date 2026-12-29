@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from flash.core.catalog import MODELS, loads_vision_tower, supports_image_training
+from flash.core.catalog import INKLING_ID, MODELS, loads_vision_tower, supports_image_training
 from flash.engine.plan import kv_sizing
 from flash.engine.plan.kv_sizing import (
     _VLM_ENGINE_RESERVE_GB,
@@ -89,8 +89,10 @@ def _worker_util(model_id: str, card: str, engine_len: int, lora_rank: int) -> f
 
 
 def test_every_catalog_checkpoint_loads_a_vision_tower():
-    # Only GRPO-capable checkpoints run the rollout budget matrix below.
-    assert set(CATALOG_VLMS) == {mid for mid, info in MODELS.items() if "grpo" in info.algos}
+    # Inkling uses a single native actor, not a separate vLLM rollout engine.
+    assert set(CATALOG_VLMS) | {INKLING_ID} == {
+        mid for mid, info in MODELS.items() if "grpo" in info.algos
+    }
     for model_id in MODELS:
         assert loads_vision_tower(model_id)
         assert vision_engine_reserve_gb(model_id) == _VLM_ENGINE_RESERVE_GB

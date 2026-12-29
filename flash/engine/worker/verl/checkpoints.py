@@ -36,7 +36,9 @@ from flash.adapters.lora_rank import (
 from flash.adapters.targets import resolve_lora_targeting
 from flash.core.catalog import INKLING_ID, INKLING_REVISION
 from flash.engine.support.verl_checkpoint import (
+    INKLING_ADAPTER_FILES,
     INKLING_STATE_FILE,
+    INKLING_STATE_FORMAT,
     VERL_FSDP_CONFIG_FILE,
     CheckpointInspection,
     FsdpManifestFile,
@@ -273,16 +275,31 @@ def _inkling_adapter_config(adapter_dir: str, model_revision: str) -> dict:
     return cfg
 
 
+def copy_inkling_adapter(checkpoint_dir: str, destination: str, *, expected_format: str) -> None:
+    """Copy rather than link: provenance stamping must not mutate the recovery snapshot."""
+    inspection = inspect_inkling_checkpoint_manifest(
+        checkpoint_dir, expected_world_size=1, expected_format=expected_format
+    )
+    if not inspection.loadable:
+        raise RuntimeError(inspection.diagnostic())
+    os.makedirs(destination, exist_ok=True)
+    for name in INKLING_ADAPTER_FILES:
+        shutil.copy2(os.path.join(checkpoint_dir, "huggingface", name), destination)
+
+
 def inspect_resume_checkpoint(
     resume_dir: str,
     *,
     world_size: int,
     model_id: str | None = None,
     model_revision: str = "",
+    inkling_format: str = INKLING_STATE_FORMAT,
 ) -> CheckpointInspection:
     """Validate only the format the selected runtime can restore, never infer it from files."""
     if model_id == INKLING_ID:
-        inspection = inspect_inkling_checkpoint_manifest(resume_dir, expected_world_size=world_size)
+        inspection = inspect_inkling_checkpoint_manifest(
+            resume_dir, expected_world_size=world_size, expected_format=inkling_format
+        )
         if not inspection.loadable:
             return inspection
         adapter = os.path.join(resume_dir, "huggingface")
@@ -327,6 +344,7 @@ def select_verl_resume_checkpoint(
     *,
     world_size: int,
     model_id: str | None = None,
+    inkling_format: str = INKLING_STATE_FORMAT,
     accept: Callable[[str, CheckpointInspection], bool] | None = None,
     context: WorkerContext,
 ) -> tuple[str | None, CheckpointInspection | None]:
@@ -343,6 +361,7 @@ def select_verl_resume_checkpoint(
                 world_size=world_size,
                 model_id=model_id,
                 model_revision=getattr(context.config.spec, "model_revision", ""),
+                inkling_format=inkling_format,
             )
             inspections[path] = inspection
         return inspection.loadable and (accept is None or accept(path, inspection))

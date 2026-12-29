@@ -1967,6 +1967,8 @@ def test_the_resolved_eager_flag_reaches_the_verl_config():
     built = inspect.getsource(rl_train.run_rl_train) + inspect.getsource(
         rl_train._configure_rl_child
     )
+    assert "_prepare_rl_child(" in built
+    built += inspect.getsource(rl_train._prepare_rl_child)
     assert "enforce_eager = resolve_rollout_enforce_eager(verl_cc)" in built
     assert "enforce_eager=enforce_eager," in built
     # and the capability it decides from is the one batched child probe every question shares.

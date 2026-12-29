@@ -548,21 +548,14 @@ def test_custom_rejects_old_deployed_server_before_importing_script_or_submittin
 def test_custom_training_catalog_matches_validation(monkeypatch):
     from dataclasses import replace
 
-    from flash.core.catalog import (
-        INKLING_ID,
-        MODELS,
-        public_model_rows,
-        validate_model_for_algorithm,
-    )
+    from flash.core.catalog import MODELS, public_model_rows, validate_model_for_algorithm
 
     model = replace(MODELS["Qwen/Qwen3.5-9B"], id="test/new-catalog-model")
     monkeypatch.setitem(MODELS, model.id, model)
     models = {row["id"] for row in public_model_rows() if "custom" in row["algos"]}
-    assert models == set(MODELS) - {INKLING_ID}
+    assert models == set(MODELS)
     for model_id in models:
         assert validate_model_for_algorithm(model_id, "custom") == MODELS[model_id]
-    with pytest.raises(ValueError, match="supports sft, not custom"):
-        validate_model_for_algorithm(INKLING_ID, "custom")
 
 
 def test_custom_warm_start_inherits_source_rank_and_excludes_custom_resume():
