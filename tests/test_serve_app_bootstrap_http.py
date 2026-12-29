@@ -13,7 +13,6 @@ from types import MappingProxyType, SimpleNamespace
 import httpx
 import pytest
 
-from flash.core.catalog import MODELS
 from flash.serve.app import __main__ as app_main
 from flash.serve.app import bootstrap as bootstrap_module
 from flash.serve.app import http as http_module
@@ -31,6 +30,7 @@ from flash.serve.app.http import (
 )
 from flash.serve.app.manifest import build_serving_manifest
 from flash.serve.app.openai import ReasoningDeltaSplitter, split_reasoning
+from flash.serve.deployment.profiles import supported_models
 from flash.serve.runtime import (
     GenerationChoice,
     GenerationResult,
@@ -192,10 +192,7 @@ def test_engine_config_loads_served_checkpoint_not_logical_provenance() -> None:
     assert config.tool_parser == "qwen3_coder"
 
 
-@pytest.mark.parametrize(
-    "model_id",
-    list(MODELS),
-)
+@pytest.mark.parametrize("model_id", supported_models())
 def test_profile_fields_reach_the_runtime_engine_config(model_id: str) -> None:
     manifest = build_serving_manifest(*_profile_spec_and_inputs(model_id))
 

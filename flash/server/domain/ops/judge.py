@@ -140,12 +140,21 @@ def _river_client():
         return _client
 
 
-def complete(run_id: str, authorization: str | None, payload: Any, *, client=None, sleep=None):
-    """``{"content": ...}`` for an authorized worker of an active run; JudgeError otherwise."""
-    authorize(run_id, authorization)
-    model, messages = _validated(payload)
-    limits = _admit(run_id)
-    started = time.monotonic()
+def river_completion(
+    model: str,
+    messages: list[dict[str, str]],
+    *,
+    label: str,
+    client=None,
+    sleep=None,
+) -> tuple[str, dict]:
+    """One River chat completion in JSON mode: ``(content, usage)``; JudgeError on failure.
+
+    Shared by the per-run worker proxy below and the plane's own routing rounds
+    (flash.server.domain.ops.routing_pipeline), which judge on the plane without a run token.
+    """
+    if not os.environ.get(RIVER_KEY_ENV, "").strip():
+        raise JudgeError(503, "this Flash plane has no River key")
     try:
         response = post_with_backoff(
             client or _river_client(),
@@ -159,7 +168,7 @@ def complete(run_id: str, authorization: str | None, payload: Any, *, client=Non
             headers={"Authorization": f"Bearer {os.environ[RIVER_KEY_ENV].strip()}"},
             retries=_RIVER_RETRIES,
             cap_s=_BACKOFF_CAP_S,
-            label=f"relative-judge {run_id}",
+            label=label,
             **({"sleep": sleep} if sleep else {}),
         )
         if response.status_code >= 400:
@@ -170,9 +179,22 @@ def complete(run_id: str, authorization: str | None, payload: Any, *, client=Non
         raise
     except Exception as exc:
         raise JudgeError(502, f"River call failed: {type(exc).__name__}") from None
+    usage = body.get("usage") if isinstance(body, dict) else None
+    return content, usage if isinstance(usage, dict) else {}
+
+
+def complete(run_id: str, authorization: str | None, payload: Any, *, client=None, sleep=None):
+    """``{"content": ...}`` for an authorized worker of an active run; JudgeError otherwise."""
+    authorize(run_id, authorization)
+    model, messages = _validated(payload)
+    limits = _admit(run_id)
+    started = time.monotonic()
+    try:
+        content, usage = river_completion(
+            model, messages, label=f"relative-judge {run_id}", client=client, sleep=sleep
+        )
     finally:
         limits.slots.release()
-    usage = body.get("usage") or {}
     record = {
         "run_id": run_id,
         "model": model,

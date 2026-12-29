@@ -262,7 +262,7 @@ def test_geometry_cap_follows_each_models_own_head_count():
     """The cap must divide each row's RECORDED head count, never a derived stand-in.
 
     ``hidden_size // head_dim`` is not the head count: these checkpoints decouple ``head_dim`` from
-    that ratio, and the quotient is wrong for two of the three surviving rows. Every row is checked
+    that ratio, and the quotient is wrong for several catalog rows. Every row is checked
     against ``num_attention_heads`` so a future model with, say, 20 heads is capped at 4 instead of
     rented at 8 and failed in Ulysses init.
     """
@@ -281,6 +281,7 @@ def test_geometry_cap_follows_each_models_own_head_count():
         m for m, i in MODELS.items() if i.hidden_size // i.head_dim != i.num_attention_heads
     }
     assert derived_wrong == {
+        "thinkingmachines/Inkling-2-Mini",
         "Qwen/Qwen3.5-0.8B",
         "Qwen/Qwen3.5-0.8B-Base",
         "Qwen/Qwen3.5-4B",

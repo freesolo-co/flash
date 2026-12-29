@@ -189,7 +189,11 @@ def prefetch_model(model_id: str, revision: str = "", *, context: WorkerContext)
     with liveness_heartbeat(
         "model_prefetching", progress=lambda: _hf_cache_bytes(model_id, shared_hub), context=context
     ):
+        from flash.core.catalog import INKLING_ID, INKLING_REVISION
+
         resolved = _staged_commit(shared_hub) or revision
+        if model_id == INKLING_ID and (revision != INKLING_REVISION or resolved != revision):
+            raise ValueError("Inkling requires the pinned base revision in the worker cache")
 
         def _download() -> None:
             _hf()._require_artifact_deadline_allowance(context=context)

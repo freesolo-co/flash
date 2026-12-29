@@ -7,6 +7,7 @@ from math import ceil
 from typing import Any
 
 from flash.content.image_descriptors import MAX_IMAGES_PER_CONVERSATION
+from flash.core.inkling import INKLING_ID, INKLING_MAX_CONTEXT, INKLING_REVISION
 from flash.core.tool_calling import TOOL_CALLING_MODELS  # noqa: F401  (re-exported)
 
 ALGORITHMS = ("sft", "grpo")
@@ -31,6 +32,7 @@ _IMAGE_TRAINING_MODELS = frozenset(
 # 4B are text-only for training but still pay the vision engine's runtime memory.
 _VISION_TOWER_MODELS = frozenset(
     {
+        INKLING_ID,
         "Qwen/Qwen3.5-0.8B",
         "Qwen/Qwen3.5-0.8B-Base",
         "Qwen/Qwen3.5-4B",
@@ -251,6 +253,51 @@ SERVING_MODEL_REPOS: dict[str, str] = {
 }
 
 MODELS: dict[str, ModelInfo] = {
+    INKLING_ID: ModelInfo(
+        id=INKLING_ID,
+        display_name="Inkling 2 Mini",
+        params="26.4B",
+        algos=ALGORITHMS,
+        managed_revision=INKLING_REVISION,
+        serving=ServingCapacity(
+            gpu="H100",
+            max_loras=1,
+            max_cpu_loras=1,
+            max_lora_rank=64,
+            max_model_len=INKLING_MAX_CONTEXT,
+            serve_model_id=INKLING_ID,
+            max_num_seqs=1,
+            tensor_parallel_size=1,
+            gpu_memory_utilization=0.90,
+        ),
+        params_b=26.3864,
+        active_params_b=5.4,
+        # BF16 resident weights, not the compressed NVFP4/MXFP8 download. Twelve
+        # of the 24 physical layers execute three times, sharing one set of adapters.
+        min_vram_gb=80,
+        sft_min_vram_gb=80,
+        recommended_gpu="H100",
+        thinking="hybrid",
+        vocab_size=201024,
+        hidden_size=2304,
+        num_layers=24,
+        num_attention_layers=24,
+        num_attention_heads=24,
+        num_key_value_heads=8,
+        head_dim=128,
+        lora_language_prefix="model.language_model",
+        lora_target_shapes=(
+            (64, 2304, 96),
+            (2304, 3072, 48),
+            (2304, 1024, 48),
+            (4608, 64, 48),
+            (3072, 2304, 24),
+            (2304, 24, 24),
+            (2304, 384, 24),
+        ),
+        notes="Text LoRA on one GPU, up to 2048 tokens. SFT: one example; GRPO: one prompt, 2-8 single-turn responses. "
+        "Routed experts and vision tower frozen. Native hosted inference.",
+    ),
     "Qwen/Qwen3.5-0.8B": ModelInfo(
         id="Qwen/Qwen3.5-0.8B",
         display_name="Qwen3.5 0.8B",

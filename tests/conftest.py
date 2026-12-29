@@ -315,6 +315,18 @@ def _private_score_batches(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _private_routing_rounds(monkeypatch, tmp_path):
+    """Routing round files live in the test's tmp dir, and lifespans never start the runner thread.
+
+    Tests that exercise the runner drive ``RoutingRoundRunner.tick`` directly.
+    """
+    from flash.server.domain.ops import routing_rounds
+
+    monkeypatch.setattr(routing_rounds, "rounds_dir", lambda: tmp_path / "routing_rounds")
+    monkeypatch.setattr(routing_rounds.RoutingRoundRunner, "start", lambda self: None)
+
+
+@pytest.fixture(autouse=True)
 def _private_pending_submissions(monkeypatch, tmp_path):
     """Each test records pending submission IDs in its own dir, never the developer's ~/.flash."""
     from flash.client import pending_submissions

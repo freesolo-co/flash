@@ -45,8 +45,8 @@ jobs:
     # NOT ubuntu-latest, despite publish-image.yml using it: that workflow builds a
     # `python:3.12-slim` image, while Dockerfile.serve shares the WORKER image's
     # `pytorch/pytorch:2.10.0-cuda12.8-cudnn9-devel` base and then installs vllm on top. A standard
-    # hosted runner only guarantees ~14 GB free, so this needs the same larger runner and the same
-    # disk reclaim as worker-image.yml or it dies with ENOSPC and never publishes a digest.
+    # hosted runner only guarantees ~14 GB free, so this needs the same larger runner (290 GB disk)
+    # as worker-image.yml or it dies with ENOSPC and never publishes a digest.
     runs-on: ubuntu-24.04-8core
     # The serving image installs the vLLM/torch runtime extra on a CUDA devel base, so it is
     # substantially heavier than the control-plane image. 90 minutes covers a cold cache.
@@ -134,20 +134,6 @@ jobs:
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
           echo "Publish serving image: $publish"
 
-      # Same reclaim as worker-image.yml, which builds the same CUDA devel base. The runner ships
-      # several GB of toolchains this build never uses, and the image does not fit without them
-      # removed first.
-      - name: Free disk space
-        if: steps.gate.outputs.publish == 'true'
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
-            /usr/local/lib/android /opt/hostedtoolcache /usr/share/swift \
-            /usr/local/share/boost /usr/local/lib/node_modules \
-            /usr/local/share/powershell /usr/share/miniconda || true
-          sudo apt-get clean || true
-          sudo docker image prune -af || true
-          df -h /
-
       - name: Set up Docker Buildx
         if: steps.gate.outputs.publish == 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -193,8 +179,12 @@ jobs:
           file: ./Dockerfile.serve
           push: true
           tags: ${{ steps.tags.outputs.tags }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=min
+          # inline cache lives in the published image. the actions cache re-uploaded the multi-gb
+          # cuda base layers on every build, which took longer than the build itself.
+          cache-from: |
+            type=registry,ref=${{ env.IMAGE }}:dev
+            type=registry,ref=${{ env.IMAGE }}:main
+          cache-to: type=inline
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
 

@@ -31,6 +31,7 @@ from flash.content.structured_outputs import (
 )
 from flash.content.thinking import messages_for_chat_template
 from flash.content.training_template import training_template_kwargs
+from flash.core.inkling import INKLING_ID, INKLING_REVISION
 from flash.core.policy_loss import DEFAULT_LOSS_HORIZON, resolve_policy_loss
 from flash.core.spec import DEFAULT_CREDIT_ASSIGNMENT, gpu_count_of
 from flash.engine.plan.recipe import RECIPE
@@ -295,6 +296,12 @@ def _resolve_sequence_lengths(
     from flash.engine.plan.vram import grpo_completion_len, grpo_rollout_seq_len
 
     thinking = bool(context.config.thinking)
+    if model_id == INKLING_ID:
+        return {
+            "max_completion": train_spec.max_completion_tokens,
+            "vllm_max_len": train_spec.max_context_tokens,
+            "prompt_budget": train_spec.max_context_tokens - train_spec.max_completion_tokens,
+        }
     max_tokens = gcfg.get("max_tokens")
     max_completion = grpo_completion_len(max_tokens, thinking)
     train_ctx = (
@@ -381,7 +388,11 @@ def _build_grpo_prompts(
                 template_messages,
                 tokenize=False,
                 add_generation_prompt=True,
-                **training_template_kwargs(context.config.thinking, tools),
+                **(
+                    {"reasoning_effort": "high" if context.config.thinking else "none"}
+                    if getattr(getattr(context.config, "spec", None), "model", None) == INKLING_ID
+                    else training_template_kwargs(context.config.thinking, tools)
+                ),
             )
             prompt_ids = list(tok(rendered, add_special_tokens=False).input_ids)
             prompt_len = len(prompt_ids)
@@ -527,7 +538,7 @@ def _assemble_grpo_inputs(
         "rollout_mode": options["rollout_mode"],
         "relative_judge": options.get("relative_judge"),
         "temperature": options["temperature"],
-        "top_p": float(RECIPE.rl.sampling_top_p),
+        "top_p": 1.0 if model_id == INKLING_ID else float(RECIPE.rl.sampling_top_p),
         "think_penalty": options["think_penalty"],
         "kl_coef": options["kl_coef"],
         **pinned,
@@ -602,6 +613,11 @@ def _resolve_grpo_inputs(*, context: WorkerContext):
         multi_turn=multi_turn,
         stop_sequences=options["stop_sequences"],
     )
+    if model_id == INKLING_ID:
+        if multi_turn or tools or multimodal:
+            raise ValueError("Inkling GRPO supports single-turn text only, without tools")
+        if model_revision != INKLING_REVISION:
+            raise ValueError("Inkling GRPO requires its managed revision")
     targeting = resolve_lora_targeting(model_id, algorithm="grpo", multimodal=multimodal)
     if warmstart_adapter:
         options["lora_rank"], options["lora_alpha"] = _resolve_warmstart_config(

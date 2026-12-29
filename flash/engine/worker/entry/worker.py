@@ -147,6 +147,11 @@ def _run_worker_mode(*, context: WorkerContext) -> None:
     # conclusion. NVML answers without a context, so nothing here dirties the reading for the code
     # below.
     _preflight_gpu_occupancy_for_spec(context=context)
+    if context.config.run_mode == "custom":
+        from flash.custom.inkling import ensure_runtime
+
+        # Reexec after the occupancy screen, but before this process initializes CUDA.
+        ensure_runtime(context)
     # run before model imports: sm100 tilelang GDN computes wrong gradients, so use Triton.
     worker_perf._force_fla_triton_gdn_on_sm100()
     worker_perf._ensure_fla_fastpath_on_hopper()

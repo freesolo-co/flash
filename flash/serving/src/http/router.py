@@ -31,6 +31,7 @@ from flash.serving.src.http.inference_routes import inference_router
 from flash.serving.src.http.rate_limit import RateLimiter, allow_offline_inference
 from flash.serving.src.http.routing import AdapterRouter, EnginePool, health_body
 from flash.serving.src.io.schemas import AdapterRecord
+from flash.serving.src.routing.services import RoutingServices
 from flash.serving.src.store.lookup import AdapterLookup
 
 THINKING_STRUCTURED_OUTPUTS_DEFERRED_CAPABILITY = "thinking_structured_outputs_deferred_v1"
@@ -66,6 +67,7 @@ def build_serving_app(
     rate_limiter: RateLimiter,
     chat_authorizer: Callable[[str, str, dict[str, str]], Awaitable[str | AuthorizedTraffic | None]]
     | None = None,
+    routing: RoutingServices | None = None,
 ):
     """Front-door FastAPI app. ``reload_records`` re-reads persisted ready adapters so a router
     that missed a (un)registration on another container still resolves it: reload once on a miss
@@ -88,6 +90,9 @@ def build_serving_app(
     Base-model authorizers may also return just the billing org id.
     Trusted server-to-server callers presenting the shared internal key bypass it. If no
     ``chat_authorizer`` is wired, a non-internal request fails closed (503) — prod always wires it.
+
+    ``routing`` holds the backend clients that serve ``model: "router/<slug>"``; without it a
+    router request fails with 503.
     """
     context = ServingContext(
         pool,
@@ -106,6 +111,7 @@ def build_serving_app(
         lookup_record=lookup_record,
         chat_authorizer=chat_authorizer,
         rate_limiter=rate_limiter,
+        routing=routing,
     )
 
     api = FastAPI(
@@ -159,7 +165,12 @@ def _lifespan_for(
                 await context.usage.aclose()
             finally:
                 # close persistent authorization clients even when durable shutdown fails.
-                for client_owner in (chat_authorizer, context.rate_limiter, context.pool):
+                for client_owner in (
+                    chat_authorizer,
+                    context.rate_limiter,
+                    context.pool,
+                    getattr(context, "routing", None),
+                ):
                     aclose = getattr(client_owner, "aclose", None)
                     if aclose is not None:
                         with contextlib.suppress(Exception):

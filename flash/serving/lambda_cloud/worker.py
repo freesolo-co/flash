@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from flash.core.inkling import INKLING_ID
 from flash.serving.app.timeouts import REQUEST_TIMEOUT_SECONDS
 from flash.serving.src.engine.lora_engine import _LoraEngineImpl
 from flash.serving.src.engine.model_config import engine_overrides_for
@@ -134,6 +135,22 @@ def _admission_lanes(max_num_seqs, canary_lane):
     return user_capacity, slots, asyncio.Semaphore(1) if canary_lane else slots
 
 
+def _install_http_handlers(app, token):
+    @app.middleware("http")
+    async def authenticate(request, call_next):
+        if not hmac.compare_digest(request.headers.get("authorization", ""), f"Bearer {token}"):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        return await call_next(request)
+
+    @app.exception_handler(ValueError)
+    async def validation_error(request, exc):
+        return JSONResponse({"kind": "value_error", "message": str(exc)}, status_code=400)
+
+    @app.exception_handler(TimeoutError)
+    async def timeout_error(request, exc):
+        return JSONResponse({"kind": "timeout"}, status_code=504)
+
+
 def create_app(engine, token, *, canary_lane=None, drain=None):
     if not token:
         raise ValueError("worker bearer token is required")
@@ -159,19 +176,7 @@ def create_app(engine, token, *, canary_lane=None, drain=None):
     app.state.generation_leases = leases
     app.state.drain = drain
 
-    @app.middleware("http")
-    async def authenticate(request, call_next):
-        if not hmac.compare_digest(request.headers.get("authorization", ""), f"Bearer {token}"):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
-        return await call_next(request)
-
-    @app.exception_handler(ValueError)
-    async def validation_error(request, exc):
-        return JSONResponse({"kind": "value_error", "message": str(exc)}, status_code=400)
-
-    @app.exception_handler(TimeoutError)
-    async def timeout_error(request, exc):
-        return JSONResponse({"kind": "timeout"}, status_code=504)
+    _install_http_handlers(app, token)
 
     @app.get("/health")
     async def health():
@@ -252,6 +257,8 @@ def create_app(engine, token, *, canary_lane=None, drain=None):
 
     @app.post("/stream")
     async def stream(request: Request):
+        if engine.base_model == INKLING_ID:
+            raise ValueError("Inkling only supports buffered generation")
         body = await request.json()
 
         async def events():
@@ -322,11 +329,20 @@ def draining_server(config, drain, *, grace=DRAIN_GRACE_SECONDS, settle=MIGRATE_
     return DrainingServer(config)
 
 
+def worker_for(model):
+    if model == INKLING_ID:
+        from flash.serving.src.engine.inkling import InklingWorker
+
+        return InklingWorker()
+    engine = LambdaWorker()
+    engine.base_model = model
+    return engine
+
+
 def main():
     import uvicorn
 
-    engine = LambdaWorker()
-    engine.base_model = os.environ["FLASH_LAMBDA_MODEL"]
+    engine = worker_for(os.environ["FLASH_LAMBDA_MODEL"])
     drain = Drain()
     app = create_app(engine, os.environ["FLASH_LAMBDA_TOKEN"], drain=drain)
     config = uvicorn.Config(

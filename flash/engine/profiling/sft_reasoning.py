@@ -69,6 +69,7 @@ def _row_reasoning(
     render: Callable[[list[dict]], str],
     tokenizer,
     max_length: int,
+    inkling: bool = False,
 ) -> _RowReasoning:
     """One row's authored reasoning, and how much of it reaches the loss.
 
@@ -96,11 +97,19 @@ def _row_reasoning(
         # skipped rather than rendered so a dataset with no reasoning pays nothing for this check.
         return _RowReasoning(0, 0, 0)
     prefix = reasoning_marker_prefix(render([*prompt_messages, *completion_messages]))
-    marked = render([*prompt_messages, *with_marked_reasoning(completion_messages, prefix)])
+    targets = with_marked_reasoning(completion_messages, prefix, inkling=inkling)
+    marked = render([*prompt_messages, *targets])
     rendered = 0
     truncated = 0
     for marker in reasoning_markers(completion_messages, prefix):
-        end = marked_reasoning_end(marked, marker)
+        if inkling:
+            # The reasoning is its own message, not a <think> span in the answer. Count the
+            # native closing token and never scan into answer text quoting </think>.
+            suffix = marker + "<|end_message|>"
+            at = marked.find(suffix)
+            end = at + len(suffix) if at >= 0 else None
+        else:
+            end = marked_reasoning_end(marked, marker)
         if end is None:
             continue
         rendered += 1

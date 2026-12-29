@@ -131,6 +131,10 @@ def test_image_extras_cover_every_directly_imported_third_party_package() -> Non
 
     imported: set[str] = set()
     for path in (ROOT / "flash" / "serving").rglob("*.py"):
+        # Only the private Inkling overlay installs PEFT. test_modal_sources enforces
+        # that this worker is absent from the actual Modal import closure.
+        if path == ROOT / "flash/serving/src/engine/inkling.py":
+            continue
         # These native-only modules execute in the separately pinned DeepInfer
         # CUDA image. They must never be installed into the vLLM/LoRA image.
         native_backend = ROOT / "flash" / "serving" / "deepinfer"

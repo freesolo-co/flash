@@ -555,8 +555,19 @@ def export_adapter(
                 "index-referenced shard set; nothing to export)"
             )
         _repair_export_metadata(adapter_dir, base_model, base_model_revision)
-        namespace = _normalize_export_adapter_keys(adapter_dir)
-        _normalize_export_targeting(adapter_dir, namespace)
+        from flash.core.catalog import INKLING_ID
+
+        if base_model == INKLING_ID:
+            # Vanilla PEFT loads Inkling on the conditional model: keep language_model
+            # and the text-only exclusion regex, including frozen short convolutions.
+            namespace = "conditional"
+            paths = _adapter_weight_paths(adapter_dir)
+            if not paths:
+                raise ServingError("missing Inkling adapter weights")
+            _verify_export_tensor_ranks(adapter_dir, [_scan_safetensors(path) for path in paths])
+        else:
+            namespace = _normalize_export_adapter_keys(adapter_dir)
+            _normalize_export_targeting(adapter_dir, namespace)
         api = HfApi(token=dest_token)
         try:
             # Always create private first so the repo is never transiently exposed empty/partial.

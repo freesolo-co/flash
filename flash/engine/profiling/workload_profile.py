@@ -62,6 +62,7 @@ _UNPACKED_REASONS = {
         "this model is a gated-delta-net hybrid and the installed stack cannot reset the "
         "linear-attention recurrence at example boundaries, so packed examples would bleed state"
     ),
+    "inkling-loop": "Inkling's short convolution cannot reset between packed examples",
     "unsupported": "this model architecture has no boundary-safe packing path in flash",
     "pure-attention": "packing was disabled for this run",
 }
@@ -103,6 +104,12 @@ def unpacked_batch_warning(
     reason = _UNPACKED_REASONS.get(
         architecture_mode, f"packing is unavailable for architecture {architecture_mode!r}"
     )
+    if architecture_mode == "inkling-loop":
+        # Unlike a packing fallback, this model never accepts a larger optimizer batch.
+        return (
+            f"sequence packing is OFF for this SFT run ({architecture_mode}): {reason}. "
+            "Inkling requires batch_size 1, so every optimizer update trains exactly 1 example."
+        )
     # an omitted batch_size resolved to the recipe default above; calling that "configured"
     # would send the reader hunting for a knob their toml never set.
     source = "configured" if configured_batch_size is not None else "default"

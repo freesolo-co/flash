@@ -180,8 +180,13 @@ def build_usage_session(
 
 
 def freesolo_price(base_model: str) -> CapturedPrice:
+    from flash.core.inkling import INKLING_ID
+    from flash.serving.src.engine.inkling_config import rates
+
     try:
-        prompt_mtok, completion_mtok, cached_mtok = _FREESOLO_USD_PER_MTOK[base_model]
+        prompt_mtok, completion_mtok, cached_mtok = (
+            rates() if base_model == INKLING_ID else _FREESOLO_USD_PER_MTOK[base_model]
+        )
     except KeyError as exc:
         raise ValueError(f"no durable serving price for base model {base_model!r}") from exc
 
@@ -193,6 +198,8 @@ def freesolo_price(base_model: str) -> CapturedPrice:
         version=(
             "2026-10-23.deepseek-1017.1"
             if base_model == "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+            else "inkling-operator.1"
+            if base_model == INKLING_ID
             else FREESOLO_PRICING_VERSION
         ),
         snapshot={

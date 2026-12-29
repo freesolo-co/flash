@@ -637,6 +637,34 @@ class JobSpec:
     custom: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        from flash.core.catalog import (
+            INKLING_ID,
+            INKLING_MAX_CONTEXT,
+            INKLING_REVISION,
+            validate_model_for_algorithm,
+        )
+
+        if self.model == INKLING_ID:
+            from dataclasses import replace
+
+            validate_model_for_algorithm(self.model, self.algorithm)
+            if self.model_revision and self.model_revision != INKLING_REVISION:
+                raise ValueError("Inkling requires its managed revision")
+            if self.gpu.count != 1:
+                raise ValueError("Inkling requires one GPU")
+            if self.algorithm == "sft" and self.train.batch_size not in (None, 1):
+                raise ValueError("Inkling train.batch_size must be 1")
+            if (self.train.max_context_tokens or 0) > INKLING_MAX_CONTEXT:
+                raise ValueError(
+                    f"Inkling train.max_context_tokens cannot exceed {INKLING_MAX_CONTEXT}"
+                )
+            if self.train.lora_rank > 64:
+                raise ValueError("Inkling supports LoRA ranks up to 64")
+            if self.algorithm == "grpo":
+                from flash.core.inkling_train import grpo_train
+
+                object.__setattr__(self, "train", grpo_train(self.train))
+            object.__setattr__(self, "gpu", replace(self.gpu, max_count=1))
         if self.gpu.provider.strip().lower() == "spot" or self.gpu.providers == ("spot",):
             from flash.core.checkpoint_policy import spot_checkpoint_train
 

@@ -6,8 +6,16 @@ Shared by static profiling and worker preparation without run initialization.
 from __future__ import annotations
 
 import random
+import threading
+from collections.abc import Callable
+from functools import partial
+from typing import Any
 
-from flash.engine.profiling.tokenizer import model_revision_kwargs
+from flash.content.thinking import messages_for_chat_template
+from flash.core.catalog import INKLING_ID, MODELS
+from flash.engine.profiling import sft_tools
+from flash.engine.profiling.sft_reasoning import _row_reasoning, _RowReasoning
+from flash.engine.profiling.tokenizer import inkling_revision, model_revision_kwargs
 from flash.engine.worker.model.chatml_mask import assistant_only_mask
 from flash.engine.worker.model.packing import (
     completion_mask_from_ids,
@@ -28,6 +36,105 @@ def has_real_target(input_ids, loss_mask, special_ids: set[int]) -> bool:
     return any(
         mask and token_id not in special_ids
         for token_id, mask in zip(input_ids, loss_mask, strict=True)
+    )
+
+
+def _text_sft_row_spec(
+    spec,
+    prompt_messages: list[dict],
+    completion_messages: list[dict],
+    *,
+    tokenizer,
+    render_transcript: Callable[..., str],
+    max_length: int,
+    row_index: int,
+    multiturn: bool,
+    tools: list[dict[str, Any]] | None = None,
+) -> tuple[str, _RowReasoning, dict[str, Any]]:
+    """Prepare a transcript and its generation prefix for batched completion masking."""
+    normalized_prompt = messages_for_chat_template(prompt_messages)
+    normalized_completion = messages_for_chat_template(completion_messages)
+    normalized_source = [*normalized_prompt, *normalized_completion]
+    template_kwargs = sft_tools.sft_template_kwargs(spec.thinking, tools)
+    render = partial(render_transcript, tools=tools)
+    text = render(normalized_source)
+    prompt_text = tokenizer.apply_chat_template(
+        normalized_prompt,
+        tokenize=False,
+        add_generation_prompt=True,
+        **template_kwargs,
+    )
+    reasoning = _row_reasoning(
+        prompt_messages,
+        completion_messages,
+        render=render,
+        tokenizer=tokenizer,
+        max_length=max_length,
+    )
+    return (
+        text,
+        reasoning,
+        {
+            "text": text,
+            "prompt_text": prompt_text,
+            "target_messages": normalized_completion,
+            "source_messages": normalized_source,
+            "template_kwargs": template_kwargs,
+            "row_index": row_index,
+            "multiturn": multiturn,
+        },
+    )
+
+
+# Transformers caches Jinja environments, including the mutable {% generation %} tracker.
+# A concurrent plain render can otherwise add its assistant spans to another request's mask.
+_INKLING_RENDER_LOCK = threading.Lock()
+
+
+def tokenize_inkling_row(
+    tokenizer, prompt_messages, completion_messages, *, thinking: bool, tools, max_length: int
+) -> tuple[str, _RowReasoning, dict[str, Any]]:
+    """Use the pinned template's generation spans, not ChatML or role-token searches."""
+    prompt = messages_for_chat_template(prompt_messages)
+    completion = messages_for_chat_template(completion_messages)
+    source = [*prompt, *completion]
+    kwargs = {"reasoning_effort": "high" if thinking else "none", "tools": tools}
+
+    def render(messages: list[dict]) -> str:
+        with _INKLING_RENDER_LOCK:
+            return tokenizer.apply_chat_template(messages, tokenize=False, **kwargs)
+
+    with _INKLING_RENDER_LOCK:
+        prompt_ids = tokenizer.apply_chat_template(
+            prompt, tokenize=True, add_generation_prompt=True, return_dict=False, **kwargs
+        )
+        encoded = tokenizer.apply_chat_template(
+            source, tokenize=True, return_dict=True, return_assistant_tokens_mask=True, **kwargs
+        )
+    ids, mask = encoded["input_ids"], encoded["assistant_masks"]
+    if ids[: len(prompt_ids)] != prompt_ids or len(mask) != len(ids):
+        raise ValueError("Inkling template did not preserve the prompt or assistant mask")
+    # The template marks ALL assistant turns, including demonstrations. It already emits and
+    # supervises one end-of-sampling token per turn. Never append another one after truncation.
+    mask[: len(prompt_ids)] = [0] * len(prompt_ids)
+    if (
+        completion
+        and completion[-1]["role"] == "assistant"
+        and (not mask or not mask[-1] or ids[-1] != tokenizer.eos_token_id)
+    ):
+        raise ValueError("Inkling template did not supervise the final assistant EOS")
+    reasoning = _row_reasoning(
+        prompt, completion, render=render, tokenizer=tokenizer, max_length=max_length, inkling=True
+    )
+    return (
+        tokenizer.decode(ids),
+        reasoning,
+        {
+            "input_ids": ids[:max_length],
+            "completion_mask": mask[:max_length],
+            "assistant_mask_applied": True,
+            "untruncated_length": len(ids),
+        },
     )
 
 
@@ -76,19 +183,22 @@ def _pretokenize_completion_only(texts, tokenizer, max_length):
 
 
 def _model_arch_dims(model_id: str, revision: str = "") -> tuple[int, int]:
-    """``(hidden_size, num_hidden_layers)`` used to size the GC-off activation estimate.
+    """``(hidden_size, layer_passes)`` used to size the GC-off activation estimate.
 
     Prefer the CURATED catalog geometry (deterministic, no network/parse risk) — a live B200 SFT
     showed the runtime ``AutoConfig`` probe returning (0, 0) on the 35B-A3B's multimodal-nested
-    config, which silently kept GC on. A PINNED revision has no curated dims (the commit's geometry
-    is not validated), so it falls back to the HF config, handling the ``text_config`` nesting
+    config, which silently kept GC on. Except for Inkling's verified managed revision, a pinned
+    revision needs a probe of the HF config, handling the ``text_config`` nesting
     (config.json is already cached by the tokenizer load). Best-effort: ``(0, 0)`` if neither is
     available -> the GC-off gate conservatively keeps gradient checkpointing on."""
-    from flash.core.catalog import MODELS
-
     info = MODELS.get(model_id)
     c_hidden = int(getattr(info, "hidden_size", 0) or 0) if info else 0
     c_layers = int(getattr(info, "num_layers", 0) or 0) if info else 0
+    if model_id == INKLING_ID:
+        inkling_revision(revision)
+        # Of 24 physical layers, the [6,18) core executes three times. Activations cost
+        # 48 layer passes, even though parameters and adapters are shared across the loop.
+        return c_hidden, c_layers + 2 * (18 - 6)
     if c_hidden and c_layers and not revision:
         return c_hidden, c_layers
     try:

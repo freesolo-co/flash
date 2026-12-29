@@ -46,6 +46,8 @@ TRAINING_ONLY = (
     "flash/core/catalog.py",
     "flash/core/spec.py",
     "flash/serving/vm/",
+    "flash/serving/src/engine/inkling.py",
+    "flash/serving/lambda_cloud/inkling_runtime.py",
 )
 
 

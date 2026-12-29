@@ -789,8 +789,19 @@ class _Batch:
             )
 
 
-def _send_request(row: dict, key: dict, request: dict) -> dict:
-    """Forward one request to serving (Lambda). Raises on failure."""
+def _send_request(
+    row: dict,
+    key: dict,
+    request: dict,
+    *,
+    traffic_source: str | None = None,
+    timeout_s: float = REQUEST_TIMEOUT_SECONDS,
+) -> dict:
+    """Forward one request to serving (Lambda). Raises on failure.
+
+    ``traffic_source`` marks platform-internal traffic (routing-round replays and scorer calls)
+    that durable accounting settles at $0; score batches themselves leave it unset.
+    """
     if row["run_id"]:
         from flash.server.routes import serving_chat
 
@@ -800,7 +811,8 @@ def _send_request(row: dict, key: dict, request: dict) -> dict:
             key,
             row["org_id"],
             row["project_id"],
-            timeout_s=REQUEST_TIMEOUT_SECONDS,
+            timeout_s=timeout_s,
+            **({"traffic_source": traffic_source} if traffic_source else {}),
         )
     import flash.serve.deployment.deploy as serving_deploy
     from flash.serve.request.openai import parse_chat_request
@@ -821,7 +833,7 @@ def _send_request(row: dict, key: dict, request: dict) -> dict:
         row["target"],
         parsed.messages,
         org_id=row["org_id"],
-        timeout_s=REQUEST_TIMEOUT_SECONDS,
+        timeout_s=timeout_s,
         api_key_id=row.get("api_key_id"),
         temperature=parsed.temperature,
         max_tokens=parsed.max_tokens,
@@ -837,6 +849,7 @@ def _send_request(row: dict, key: dict, request: dict) -> dict:
         logprobs=parsed.logprobs,
         top_logprobs=parsed.top_logprobs,
         **tools,
+        traffic_source=traffic_source,
         **({"logprob_token_ids": list(logprob_ids)} if logprob_ids is not None else {}),
     )
 
