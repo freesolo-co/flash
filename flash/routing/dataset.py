@@ -25,7 +25,7 @@ MIN_TRAIN = 50
 MAX_TRAIN = 4000
 MAX_EVAL = 500
 # The request fields a replay forwards; everything else in the logged payload (model, streaming,
-# logprobs, n, user metadata) is the router's or the caller's business, not the prompt's.
+# logprobs, user metadata) is the router's or the caller's business, not the prompt's.
 REPLAY_FIELDS = (
     "messages",
     "tools",
@@ -41,6 +41,11 @@ REPLAY_FIELDS = (
     "seed",
     "frequency_penalty",
     "presence_penalty",
+    # these decide whether a live answer thinks, so a replay without them judges a different answer.
+    "reasoning_effort",
+    "chat_template_kwargs",
+    # logged token counts cover every choice, so a replay must generate as many to compare costs.
+    "n",
 )
 
 

@@ -86,6 +86,29 @@ def test_parse_keeps_replayable_fields_and_skips_unusable_rows():
     assert (rows[1].prompt_tokens, rows[1].completion_tokens) == (7, 5)
 
 
+def test_replays_keep_the_reasoning_settings_of_the_logged_request():
+    settings = {
+        "reasoning_effort": "high",
+        "chat_template_kwargs": {"enable_thinking": True},
+    }
+    request = {"messages": [{"role": "user", "content": "q"}], **settings}
+    assert dataset.replay_request({**request, "stream": True, "user": "u"}) == request
+
+
+def test_replays_generate_as_many_choices_as_the_logged_request():
+    request = {"messages": [{"role": "user", "content": "q"}], "n": 4}
+    choices = [{"message": {"content": f"a{index}"}} for index in range(4)]
+    line = _line(
+        0,
+        request_payload={**request, "stream": True},
+        response_payload={"choices": choices},
+        completion_tokens=400,
+    )
+    _, [row] = dataset.parse_dataset([line], "gpt-x")
+    assert row.request == request
+    assert (row.answer, row.completion_tokens) == ("a0", 400)
+
+
 @pytest.mark.parametrize("kind", ["image_url", "image", "input_image", "input_audio", "file"])
 def test_multimodal_requests_never_reach_replay_or_judge(kind):
     text = {"type": "text", "text": "What does this show?"}
