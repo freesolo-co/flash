@@ -50,15 +50,20 @@ def _install(model, directory, rank):
 
     cfg = _inkling_adapter_config(str(directory), INKLING_REVISION)
     alpha = cfg.get("lora_alpha")
-    targets = model.peft_config["default"].target_modules
+    # Publication normalizes PEFT's explicit list to all-linear. In either case the
+    # resident slot, not the uploaded config, defines the exact tensor inventory below.
+    targets = cfg.get("target_modules")
+    explicit = (
+        isinstance(targets, list)
+        and all(isinstance(name, str) for name in targets)
+        and set(targets) == model.peft_config["default"].target_modules
+    )
     if (
         cfg.get("r") != rank
         or not 1 <= rank <= 64
         or type(alpha) not in (int, float)
         or not 0 < alpha <= 2**31
-        or not isinstance(cfg.get("target_modules"), list)
-        or not all(isinstance(name, str) for name in cfg["target_modules"])
-        or set(cfg["target_modules"]) != targets
+        or (targets != "all-linear" and not explicit)
     ):
         raise ValueError("Invalid Inkling adapter metadata")
     try:

@@ -1,6 +1,7 @@
 """Exercise hosted HTTP admission against actual native tiny PEFT models, not a vLLM stub."""
 
 import asyncio
+import json
 import os
 import threading
 from pathlib import Path
@@ -92,6 +93,10 @@ async def test_http_tenant_and_base_isolation(hosted):
         reference = _model(record.lora_rank, 7)
         # save_delta reseeds B, so reload the exact persisted values for the independent run.
         directory = save_delta(reference, record)
+        assert (
+            json.loads((directory / "adapter_config.json").read_text())["target_modules"]
+            == "all-linear"
+        )
         load_delta(reference, directory)
         expected.append(reference(input_ids=inputs).logits[:, -1].clone())
         response = await client.post("/register", json={"record": internal_adapter_payload(record)})
@@ -327,6 +332,20 @@ async def test_cancel_does_not_release_native_slot(hosted, monkeypatch):
     assert second.is_set()
 
 
+def test_raw_peft_targets_must_match_the_resident_slot(tmp_path):
+    model = _model()
+    _model(2, 4).save_pretrained(tmp_path, save_embedding_layers=False)
+    config = tmp_path / "adapter_config.json"
+    cfg = json.loads(config.read_text())
+    targets = cfg["target_modules"]
+    assert isinstance(targets, list)
+    inkling._install(model, tmp_path, 2)
+    for invalid in (".*", targets[:-1], [*targets, "lm_head"], [*targets, {}]):
+        config.write_text(json.dumps({**cfg, "target_modules": invalid}))
+        with pytest.raises(ValueError, match="metadata"):
+            inkling._install(model, tmp_path, 2)
+
+
 def test_adapter_rejects_nonfinite_or_malformed(monkeypatch, tmp_path):
     from safetensors.torch import load_file, save_file
 
@@ -337,7 +356,14 @@ def test_adapter_rejects_nonfinite_or_malformed(monkeypatch, tmp_path):
         inkling._install(model, directory, 4)
     path = directory / "adapter_model.safetensors"
     tensors = {key: value.clone() for key, value in load_file(path).items()}
-    tensors[next(iter(tensors))].fill_(float("nan"))
+    key = next(iter(tensors))
+    save_file({**tensors, "unexpected.weight": torch.zeros(1)}, path)
+    with pytest.raises(ValueError, match="inventory"):
+        inkling._install(model, directory, 2)
+    save_file({**tensors, key: tensors[key][:1].clone()}, path)
+    with pytest.raises(ValueError, match="factors"):
+        inkling._install(model, directory, 2)
+    tensors[key].fill_(float("nan"))
     save_file(tensors, path)
     with pytest.raises(ValueError, match="factors"):
         inkling._install(model, directory, 2)

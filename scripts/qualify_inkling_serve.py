@@ -10,7 +10,9 @@ from uuid import uuid4
 import httpx
 import torch
 
-from flash.core.catalog import INKLING_ID
+from flash.adapters.targets import resolve_lora_targeting
+from flash.core.inkling import INKLING_ID, INKLING_REVISION
+from flash.engine.worker.verl.checkpoints import stamp_adapter_dir_provenance
 from flash.serving.lambda_cloud.worker import create_app, worker_for
 from flash.serving.src.engine.support import _adapter_source_cache_dir
 from flash.serving.src.io.responses import openai_chat_completion
@@ -55,6 +57,11 @@ def save_delta(model, record):
                 parameter.normal_(std=0.002)
     path = _adapter_source_cache_dir(settings.ADAPTER_CACHE_DIR, record)
     model.save_pretrained(path, save_embedding_layers=False)
+    # Exercise the same export boundary as published SFT and GRPO adapters.
+    targeting = resolve_lora_targeting(INKLING_ID, algorithm="sft", multimodal=False)
+    stamp_adapter_dir_provenance(
+        str(path), INKLING_ID, INKLING_REVISION, exclude_modules=targeting.exclude_modules
+    )
     with torch.no_grad():
         for name, parameter in model.named_parameters():
             if ".lora_B." in name:
