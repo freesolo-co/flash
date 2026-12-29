@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -249,3 +250,132 @@ def test_native_thinking_and_exact_truncation_boundaries(tokenizer):
         _prepare(tokenizer, output, thinking=True, cap=full.rows[0]["loss_mask"].index(1) + 2)
     with pytest.raises(ValueError, match="no reasoning"):
         _prepare(tokenizer, [{"role": "assistant", "content": "no thoughts"}], thinking=True)
+
+
+def _parallel_tools(i, thinking):
+    calls = [
+        {
+            "id": name,
+            "function": {
+                "name": name,
+                "arguments": {"input": [i, True, None, {"q": '雪\n"'}]},
+            },
+        }
+        for name in ("lookup", "verify")
+    ]
+    reason = f"inspect {i} 🧪  "
+    answer = f"cafe\u0301 回答 {i}"
+    return [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": calls,
+            **({"reasoning_content": reason} if thinking else {}),
+        },
+        {"role": "tool", "tool_call_id": "verify", "content": f"hidden {i}"},
+        {
+            "role": "tool",
+            "tool_call_id": "lookup",
+            "content": f"{_MODEL}{_THINK}hidden{_END}{_EOS}",
+        },
+        {"role": "user", "content": "flashreasoningmarkxxxx1e hidden"},
+        {"role": "assistant", "content": (f"<think>done {i}</think>" if thinking else "") + answer},
+    ]
+
+
+def test_concurrent_mixed_native_masks(tokenizer):
+    from flash.engine.profiling.sft_rows import tokenize_inkling_row
+
+    def render(i):
+        prompt = [
+            {"role": "system", "content": f"hidden {i}"},
+            {"role": "assistant", "reasoning_content": "hidden", "content": "hidden"},
+            {"role": "user", "content": "hidden" * (1 + i % 13)},
+        ]
+        return tokenize_inkling_row(
+            tokenizer,
+            prompt,
+            _parallel_tools(i, i % 2),
+            thinking=bool(i % 2),
+            tools=[
+                {"type": "function", "function": {"name": name}} for name in ("lookup", "verify")
+            ],
+            max_length=2048,
+        )
+
+    expected = [render(i) for i in range(24)]
+    for i, (text, counts, row) in enumerate(expected):
+        effort = "0.9" if i % 2 else "0"
+        assert f"Thinking effort level: {effort}{_END}" in text
+        assert counts.authored_turns == counts.rendered_spans == 2 * (i % 2)
+        assert counts.truncated_spans == 0
+        supervised = _supervised(tokenizer, {**row, "loss_mask": row["completion_mask"]})
+        assert "hidden" not in supervised
+        assert supervised.count(_EOS) == 2
+        assert supervised.count(_THINK) == 2 * (i % 2)
+        if i % 2:
+            assert supervised.startswith(f"{_MODEL}{_THINK}inspect {i} 🧪  {_END}")
+            assert f"{_EOS}{_MODEL}{_THINK}done {i}{_END}" in supervised
+        assert supervised.endswith(f"{_MODEL}{_TEXT}cafe\u0301 回答 {i}{_END}{_EOS}")
+        parts = supervised.split("<|content_invoke_tool_json|>")
+        assert len(parts) == 3
+        for part in parts[1:]:
+            call = json.loads(part.split(_END, 1)[0])
+            assert call.get("args", call) == {"input": [i, True, None, {"q": '雪\n"'}]}
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        for index, actual in enumerate(pool.map(render, list(range(24)) * 4)):
+            assert actual == expected[index % 24]
+
+
+def test_many_thinking_boundaries_and_quote(tokenizer, monkeypatch):
+    monkeypatch.setattr(dataset_profile, "_resolve_environment_reference", lambda *_: __file__)
+    turns = []
+    for i in range(16):
+        turns.extend(
+            [
+                {"role": "assistant", "reasoning_content": f"理由 {i}  ", "content": f"answer {i}"},
+                {"role": "user", "content": "next"},
+            ]
+        )
+    turns.pop()
+    full = _prepare(tokenizer, turns, thinking=True).rows[0]
+    ids = full["input_ids"]
+    end_id = tokenizer.convert_tokens_to_ids(_END)
+    closes = [j + 1 for j, x in enumerate(ids) if x == end_id and full["loss_mask"][j]][::2]
+    assert len(closes) == 16
+    for n, close in enumerate(closes):
+        for delta in (-1, 0, 1):
+            cap = close + delta
+            cut = _prepare(tokenizer, turns, thinking=True, cap=cap)
+            assert cut.profile.truncated_reasoning_spans == 15 - n + int(delta < 0)
+            for key in ("input_ids", "loss_mask"):
+                assert cut.rows[0][key] == full[key][:cap]
+    outputs = [
+        turns,
+        _parallel_tools(3, True),
+        [{"role": "assistant", "reasoning_content": " x" * 2500, "content": "answer"}],
+    ]
+    worker = _prepare(tokenizer, *outputs, thinking=True)
+    profile = _prepare(tokenizer, *outputs, thinking=True, quote=True)
+    assert worker.profile == profile
+    assert profile.authoritative_steps == 6
+    assert profile.authored_reasoning_turns == profile.rendered_reasoning_spans == 19
+    assert profile.truncated_reasoning_spans == 1
+    assert profile.authoritative_supervised_tokens == 2 * sum(
+        sum(row["loss_mask"]) for row in worker.rows
+    )
+
+
+def test_effort_does_not_erase_authored_targets(tokenizer):
+    output = _parallel_tools(1, True)
+    off = _prepare(tokenizer, output, thinking=False)
+    on = _prepare(tokenizer, output, thinking=True)
+    assert (
+        off.sampled_texts[0].replace("effort level: 0<", "effort level: 0.9<")
+        == on.sampled_texts[0]
+    )
+    assert _supervised(tokenizer, off.rows[0]) == _supervised(tokenizer, on.rows[0])
+    for text in ("", " \n", "<think> </think>empty", "<think>unfinished"):
+        output[-1]["content"] = text
+        with pytest.raises(ValueError, match="no reasoning"):
+            _prepare(tokenizer, output, thinking=True)
