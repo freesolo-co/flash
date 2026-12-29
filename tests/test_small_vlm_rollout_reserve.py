@@ -89,8 +89,9 @@ def _worker_util(model_id: str, card: str, engine_len: int, lora_rank: int) -> f
 
 
 def test_every_catalog_checkpoint_loads_a_vision_tower():
-    assert set(CATALOG_VLMS) == set(MODELS)
-    for model_id in CATALOG_VLMS:
+    # Only GRPO-capable checkpoints run the rollout budget matrix below.
+    assert set(CATALOG_VLMS) == {mid for mid, info in MODELS.items() if "grpo" in info.algos}
+    for model_id in MODELS:
         assert loads_vision_tower(model_id)
         assert vision_engine_reserve_gb(model_id) == _VLM_ENGINE_RESERVE_GB
     # image training is a product gate on top of the architecture, never wider than it.

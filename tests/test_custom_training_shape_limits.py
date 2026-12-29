@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from flash.adapters.lora_rank import preflight_train_context_within_serving
-from flash.core.catalog import MODELS, serving_context_cap, serving_lora_rank_cap
+from flash.core.catalog import public_model_rows, serving_context_cap, serving_lora_rank_cap
 from flash.custom.validation import validate_operation
 from flash.providers.core.base import provisional_gpu
 from flash.schema import ConfigError, spec_from_dict
@@ -44,7 +44,9 @@ def test_extended_shapes_survive_roundtrip_and_fit_a_single_gpu(model, rank, con
     assert provisional_gpu(model, "custom", train=spec.train)
 
 
-@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize(
+    "model", [row["id"] for row in public_model_rows() if "custom" in row["algos"]]
+)
 def test_custom_retains_model_specific_rank_cap(model):
     with pytest.raises(ConfigError, match="serving max_lora_rank"):
         custom_spec(model, lora_rank=serving_lora_rank_cap(model) + 1)

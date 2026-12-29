@@ -481,6 +481,18 @@ def _validate_gpu_section(
         if "max_count" in gpu_raw:
             raise ConfigError("gpu.max_count must be an integer from 1 to 8")
         max_count = 0
+    from flash.core.catalog import INKLING_ID, INKLING_MAX_CONTEXT
+
+    if model == INKLING_ID:
+        max_count = 1
+        if (_train_int(train_raw, "batch_size", minimum=1) or 1) != 1:
+            raise ConfigError("Inkling train.batch_size must be 1")
+        if (_train_int(train_raw, "lora_rank", minimum=MIN_LORA_RANK) or 32) > 64:
+            raise ConfigError("Inkling train.lora_rank cannot exceed 64")
+        if (_train_int(train_raw, "max_context_tokens", minimum=1) or 0) > INKLING_MAX_CONTEXT:
+            raise ConfigError(
+                f"Inkling train.max_context_tokens cannot exceed {INKLING_MAX_CONTEXT}"
+            )
     wait_for_low_price = gpu_raw.get("wait_for_low_price", False)
     if type(wait_for_low_price) is not bool:
         raise ConfigError("gpu.wait_for_low_price must be a boolean")

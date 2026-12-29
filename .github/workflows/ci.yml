@@ -150,6 +150,19 @@ jobs:
           TRANSFORMERS_OFFLINE: "1"
         run: .venv/bin/pytest -q tests/test_custom_gradients.py tests/test_custom_option_scoring.py tests/test_custom_session.py tests/test_custom_client.py tests/test_custom_managed.py tests/test_custom_optimizer.py
 
+      # Run last, after all checks against the ordinary worker pins. The Inkling
+      # architecture isn't present in the main environment's Transformers.
+      - name: Inkling native gradients, checkpoint replay and PEFT export
+        if: matrix.python-version == '3.12'
+        env:
+          OMP_NUM_THREADS: "1"
+          HF_HUB_OFFLINE: "1"
+          HF_HUB_DISABLE_TELEMETRY: "1"
+        run: |
+          uv pip install transformers==5.27.1 peft==0.22.0 pyarrow==25.0.1
+          .venv/bin/python -c "import peft; from transformers import Inkling2LoopForConditionalGeneration"
+          .venv/bin/python -m pytest -q tests/test_inkling_model.py tests/test_inkling_checkpoints.py
+
   typecheck:
     name: mypy (advisory)
     runs-on: ubuntu-latest

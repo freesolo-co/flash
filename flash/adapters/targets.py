@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from flash.adapters.fused_experts import lora_target_parameters
-from flash.core.catalog import validate_model_for_algorithm
+from flash.core.catalog import INKLING_ID, validate_model_for_algorithm
 
 
 @dataclass(frozen=True)
@@ -71,6 +71,11 @@ def resolve_lora_targeting(model_id: str, *, algorithm: str, multimodal: bool) -
             raise ValueError(f"{model_id} has no cataloged text-only LoRA language module prefix")
         escaped = re.escape(prefix)
         exclude_modules = rf"^(?!{escaped}(?:\.|$)).*$"
+        if model_id == INKLING_ID:
+            # PEFT applies Inkling's base-weight conversion to adapter keys as well,
+            # rewriting sconv.weight_proj.lora_A to sconv.weight_proj.weight.lora_A.
+            # Freeze these eight projections so vanilla PEFT can reload the export.
+            exclude_modules += r"|^.*\.sconv\.weight_proj$"
     return LoraTargeting(
         target_modules="all-linear",
         target_parameters=lora_target_parameters(model_id),

@@ -1362,6 +1362,9 @@ def test_quiet_phases_are_wrapped_in_liveness_heartbeat(modname, outer, stages):
     for minutes with no other heartbeat; each must run under a liveness wrap."""
     mod = importlib.import_module(modname)
     src = inspect.getsource(getattr(mod, outer))
+    if outer == "run_sft_train":
+        assert "_execute_sft(" in src
+        src += inspect.getsource(mod._execute_sft)
     publish_phase = "_publish_sft_result" if outer == "run_sft_train" else "_publish_rl_result"
     assert publish_phase + "(" in src
     src += inspect.getsource(getattr(mod, publish_phase))
@@ -1389,6 +1392,9 @@ def test_venv_provisioning_and_the_capability_probe_run_under_one_wrap(modname, 
     """
     mod = importlib.import_module(modname)
     src = inspect.getsource(getattr(mod, outer))
+    if outer == "run_sft_train":
+        assert "_sft_runtime(" in src
+        src = inspect.getsource(mod._sft_runtime)
     tree = ast.parse(textwrap.dedent(src))
     wraps = [
         node
@@ -1418,6 +1424,8 @@ def test_venv_provisioning_and_the_capability_probe_run_under_one_wrap(modname, 
     assert "probe_verl_capabilities" in called, (
         f"{outer}: the child probe pays a cold torch import and must share the {stage} wrap"
     )
+    if outer == "run_sft_train":
+        assert "inkling_runtime" in called
 
 
 def test_rl_warmstart_adapter_download_is_wrapped_in_liveness_heartbeat():

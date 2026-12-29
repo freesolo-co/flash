@@ -19,6 +19,7 @@ import subprocess
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from flash._internal.fileio import reject_duplicate_keys
 from flash.adapters.fused_experts import (
     fused_expert_lora_tensor_pairs,
     is_non_language_lora_key,
@@ -28,14 +29,19 @@ from flash.adapters.fused_experts import (
 )
 from flash.adapters.lora_rank import (
     _rank_for_module,
+    inspect_adapter_config,
     lora_tensor_rank_disagrees,
     strict_declared_lora_ranks,
 )
+from flash.adapters.targets import resolve_lora_targeting
+from flash.core.catalog import INKLING_ID, INKLING_REVISION
 from flash.engine.support.verl_checkpoint import (
+    INKLING_STATE_FILE,
     VERL_FSDP_CONFIG_FILE,
-    FsdpCheckpointInspection,
+    CheckpointInspection,
     FsdpManifestFile,
     inspect_fsdp_checkpoint_manifest,
+    inspect_inkling_checkpoint_manifest,
 )
 from flash.engine.worker.model.lora import (
     _open_safetensors_numpy,
@@ -172,6 +178,9 @@ def resolve_checkpoint_actor_dir(step_dir: str) -> str:
     * SFT writes the shards straight into ``global_step_N/``
       (``utils/checkpoint/checkpoint_handler.py`` passes ``local_path`` unmodified).
     """
+    # Never let a nested actor mask a native stamp, even in a malformed mixed snapshot.
+    if os.path.lexists(os.path.join(step_dir, INKLING_STATE_FILE)):
+        return step_dir
     nested = os.path.join(step_dir, "actor")
     if os.path.isdir(os.path.join(nested, "huggingface")):
         return nested
@@ -241,12 +250,50 @@ def undiscovered_checkpoint_dirs(
     return sorted(found)
 
 
+def _inkling_adapter_config(adapter_dir: str, model_revision: str) -> dict:
+    """Require the same base identity, LoRA metadata and targeting a warm start consumes."""
+    path = os.path.join(adapter_dir, "adapter_config.json")
+    with open(path, encoding="utf-8") as file:
+        cfg = json.load(file, object_pairs_hook=reject_duplicate_keys(ValueError))
+    inspect_adapter_config(cfg, source=path, target_model=INKLING_ID)
+    targeting = resolve_lora_targeting(INKLING_ID, algorithm="sft", multimodal=False)
+    if cfg.get("exclude_modules") != targeting.exclude_modules or cfg.get("target_parameters"):
+        raise ValueError("Inkling requires text-only language linear LoRA targeting")
+    if cfg.get("revision") != INKLING_REVISION or (
+        model_revision and model_revision != INKLING_REVISION
+    ):
+        raise ValueError("Inkling adapter base revision does not match the validated target commit")
+    # The child recreates standard LoRA from a single rank/alpha pair before loading the
+    # weights. Reject configs whose scaling or trainable modules it could not reproduce.
+    if any(
+        cfg.get(key)
+        for key in ("rank_pattern", "alpha_pattern", "use_rslora", "use_dora", "modules_to_save")
+    ):
+        raise ValueError("Inkling requires uniform standard LoRA adapters")
+    return cfg
+
+
 def inspect_resume_checkpoint(
     resume_dir: str,
     *,
     world_size: int,
-) -> FsdpCheckpointInspection:
-    """Parse and validate one local native checkpoint exactly once."""
+    model_id: str | None = None,
+    model_revision: str = "",
+) -> CheckpointInspection:
+    """Validate only the format the selected runtime can restore, never infer it from files."""
+    if model_id == INKLING_ID:
+        inspection = inspect_inkling_checkpoint_manifest(resume_dir, expected_world_size=world_size)
+        if not inspection.loadable:
+            return inspection
+        adapter = os.path.join(resume_dir, "huggingface")
+        try:
+            cfg = _inkling_adapter_config(adapter, model_revision)
+            _validate_lora_adapter_tensors(
+                adapter, cfg, multimodal=False, inkling=True, check_values=False
+            )
+        except (OSError, ValueError, RuntimeError) as error:
+            return CheckpointInspection(False, 1, f"invalid Inkling resume adapter: {error}")
+        return inspection
     actor_dir = resolve_checkpoint_actor_dir(resume_dir)
     try:
         with open(os.path.join(actor_dir, VERL_FSDP_CONFIG_FILE), "rb") as file:
@@ -279,13 +326,14 @@ def inspect_resume_checkpoint(
 def select_verl_resume_checkpoint(
     *,
     world_size: int,
-    accept: Callable[[str, FsdpCheckpointInspection], bool] | None = None,
+    model_id: str | None = None,
+    accept: Callable[[str, CheckpointInspection], bool] | None = None,
     context: WorkerContext,
-) -> tuple[str | None, FsdpCheckpointInspection | None]:
+) -> tuple[str | None, CheckpointInspection | None]:
     """select the newest caller-accepted loadable checkpoint and return its cached inspection."""
     import flash.engine.worker.io.artifacts as worker_hf
 
-    inspections: dict[str, FsdpCheckpointInspection] = {}
+    inspections: dict[str, CheckpointInspection] = {}
 
     def prefer(path: str) -> bool:
         inspection = inspections.get(path)
@@ -293,6 +341,8 @@ def select_verl_resume_checkpoint(
             inspection = inspect_resume_checkpoint(
                 path,
                 world_size=world_size,
+                model_id=model_id,
+                model_revision=getattr(context.config.spec, "model_revision", ""),
             )
             inspections[path] = inspection
         return inspection.loadable and (accept is None or accept(path, inspection))
@@ -311,7 +361,9 @@ def restore_verl_resume(
     local_dir: str, *, world_size: int, job_label: str, context: WorkerContext
 ) -> int:
     """select, inspect once, and stage the newest loadable streamed checkpoint."""
-    resume, inspection = select_verl_resume_checkpoint(world_size=world_size, context=context)
+    resume, inspection = select_verl_resume_checkpoint(
+        world_size=world_size, model_id=getattr(context.config.spec, "model", None), context=context
+    )
     if not resume:
         return 0
     if inspection is None:
@@ -330,7 +382,7 @@ def resume_topology_matches(
     *,
     world_size: int,
     job_label: str,
-    inspection: FsdpCheckpointInspection | None = None,
+    inspection: CheckpointInspection | None = None,
 ) -> bool:
     """inspect one native checkpoint and report why it is discarded."""
     if inspection is None:
@@ -354,7 +406,7 @@ def stage_verl_resume(
     *,
     job_label: str,
     world_size: int,
-    inspection: FsdpCheckpointInspection | None = None,
+    inspection: CheckpointInspection | None = None,
 ) -> int:
     """stage a downloaded ``checkpoint-N`` into local_dir where verl looks; return its step.
 
@@ -364,7 +416,7 @@ def stage_verl_resume(
     ``job_label`` names the job in the error raised for an unparseable path and in the discard log.
 
     returns 0, staging nothing, when the checkpoint is not complete native state for the expected
-    fsdp2 format and ``world_size``. 0 is the fresh-run answer every caller handles.
+    runtime format and ``world_size``. 0 is the fresh-run answer every caller handles.
     """
     match = re.fullmatch(r"checkpoint-(\d+)", os.path.basename(resume_dir))
     if match is None:
@@ -377,7 +429,13 @@ def stage_verl_resume(
         inspection=inspection,
     ):
         return 0
-    shutil.copytree(resume_dir, os.path.join(local_dir, f"global_step_{step}"), dirs_exist_ok=True)
+    destination = os.path.join(local_dir, f"global_step_{step}")
+    # A native snapshot has an exact layout. Never merge it with stale trainer state,
+    # or install FSDP shards on top of an existing native snapshot.
+    native = os.path.lexists(os.path.join(resume_dir, INKLING_STATE_FILE)) or os.path.lexists(
+        os.path.join(destination, INKLING_STATE_FILE)
+    )
+    shutil.copytree(resume_dir, destination, dirs_exist_ok=not native)
     with open(os.path.join(local_dir, "latest_checkpointed_iteration.txt"), "w") as file:
         file.write(str(step))
     return step
@@ -448,6 +506,8 @@ def export_peft_adapter(
     subfolder) under ``<local_dir>/global_step_N/actor`` for RL and ``<local_dir>/global_step_N``
     for SFT -- pass the dir that ``resolve_checkpoint_actor_dir`` picked, not a hardcoded one.
     """
+    if os.path.lexists(os.path.join(ckpt_actor_dir, INKLING_STATE_FILE)):
+        raise RuntimeError("cannot merge a native Inkling checkpoint as FSDP")
     os.makedirs(out_adapter_dir, exist_ok=True)
     merge_out = out_adapter_dir.rstrip("/") + "_merge"
     shutil.rmtree(merge_out, ignore_errors=True)
@@ -617,7 +677,14 @@ def _validate_adapter_tensor_values(
             raise RuntimeError(f"{label} has no nonzero composed LoRA delta{subject}")
 
 
-def _validate_lora_adapter_tensors(adapter_dir: str, config: dict, *, multimodal: bool) -> None:
+def _validate_lora_adapter_tensors(
+    adapter_dir: str,
+    config: dict,
+    *,
+    multimodal: bool,
+    inkling: bool = False,
+    check_values: bool = True,
+) -> None:
     """validate the actual non-moe LoRA payload before canonicalizing its config.
 
     a text-only run carries `resolve_lora_targeting`'s exclude regex, so a vision tensor in the
@@ -632,11 +699,18 @@ def _validate_lora_adapter_tensors(adapter_dir: str, config: dict, *, multimodal
         raise RuntimeError(f"{label} tensor artifact is invalid") from exc
 
     targets = config.get("target_modules")
-    if (
+    # Native PEFT may retain the shorthand instead of expanding it into module names.
+    # A verl merger must still produce the concrete list for independent evidence checks.
+    all_linear = inkling and targets == "all-linear"
+    if all_linear:
+        targets = []
+    elif (
         not isinstance(targets, list)
         or not targets
         or any(not isinstance(target, str) or not target for target in targets)
     ):
+        if inkling:
+            raise RuntimeError("Inkling requires all-linear or a non-empty target_modules list")
         raise RuntimeError(
             f"{label} must declare the concrete non-empty target_modules list emitted "
             "by the Verl merger"
@@ -658,10 +732,14 @@ def _validate_lora_adapter_tensors(adapter_dir: str, config: dict, *, multimodal
         if match is None:
             raise RuntimeError(f"{label} contains a non-canonical tensor key {key!r}")
         module = match.group("module")
+        if inkling and re.fullmatch(
+            config["exclude_modules"], module.removeprefix("base_model.model.")
+        ):
+            raise RuntimeError(f"Inkling adapter contains an excluded tensor {key!r}")
         matched_targets = {
             target for target in targets if module == target or module.endswith(f".{target}")
         }
-        if not matched_targets:
+        if not all_linear and not matched_targets:
             raise RuntimeError(
                 f"{label} tensor module {module!r} is not declared in target_modules"
             )
@@ -714,21 +792,19 @@ def _validate_lora_adapter_tensors(adapter_dir: str, config: dict, *, multimodal
     if not language_pairs:
         raise RuntimeError(f"{label} contains no language-stack LoRA pair")
 
-    pair_keys = {module: (factors["A"], factors["B"]) for module, factors in pairs.items()}
-    language_keys = {
-        module: (factors["A"], factors["B"]) for module, factors in language_pairs.items()
-    }
-    # the nonzero-delta requirement is discharged by the language subset. presence alone (checked
-    # above) does not mean the text stack trained: a vision-only delta would otherwise satisfy it
-    # and publish a paid run that serves as a text model with no learned text delta.
-    _validate_adapter_tensor_values(
-        adapter_dir,
-        metadata,
-        pair_keys,
-        label=label,
-        must_train=language_keys,
-        must_train_subject="language stack",
-    )
+    # Spot recovery needs valid headers, not a trained delta. For publication, check the
+    # values first and require a nonzero language delta even if the vision tower trained.
+    if check_values:
+        pair_keys = {module: (factors["A"], factors["B"]) for module, factors in pairs.items()}
+        language_keys = {module: pair_keys[module] for module in language_pairs}
+        _validate_adapter_tensor_values(
+            adapter_dir,
+            metadata,
+            pair_keys,
+            label=label,
+            must_train=language_keys,
+            must_train_subject="language stack",
+        )
     missing_targets = sorted(set(targets) - target_evidence)
     if missing_targets:
         raise RuntimeError(
@@ -767,8 +843,17 @@ def stamp_adapter_dir_provenance(
         raise RuntimeError("exclude_modules must be a non-empty regex or None")
     multimodal = exclude_modules is None
     cfg_path = os.path.join(adapter_dir, "adapter_config.json")
-    with open(cfg_path) as f:
-        cfg = json.load(f)
+    if model_id == INKLING_ID:
+        try:
+            model_revision = model_revision or INKLING_REVISION
+            cfg = _inkling_adapter_config(adapter_dir, model_revision)
+        except ValueError as error:
+            raise RuntimeError(f"invalid Inkling adapter: {error}") from error
+        if exclude_modules != cfg["exclude_modules"]:
+            raise RuntimeError("Inkling export requires the text-only exclude_modules regex")
+    else:
+        with open(cfg_path) as f:
+            cfg = json.load(f)
     current_base = str(cfg.get("base_model_name_or_path", "") or "").strip()
     if current_base and current_base != model_id:
         raise RuntimeError(
@@ -832,7 +917,9 @@ def stamp_adapter_dir_provenance(
             must_train_subject="language stack",
         )
     else:
-        _validate_lora_adapter_tensors(adapter_dir, cfg, multimodal=multimodal)
+        _validate_lora_adapter_tensors(
+            adapter_dir, cfg, multimodal=multimodal, inkling=model_id == INKLING_ID
+        )
     cfg["target_modules"] = "all-linear"
     with open(cfg_path, "w") as f:
         json.dump(cfg, f, indent=2)

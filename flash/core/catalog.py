@@ -9,6 +9,10 @@ from typing import Any
 from flash.content.image_descriptors import MAX_IMAGES_PER_CONVERSATION
 from flash.core.tool_calling import TOOL_CALLING_MODELS  # noqa: F401  (re-exported)
 
+INKLING_ID = "thinkingmachines/Inkling-2-Mini"
+INKLING_REVISION = "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c"
+INKLING_MAX_CONTEXT = 2048
+
 ALGORITHMS = ("sft", "grpo")
 # Every `algorithm =` a run config accepts: the built-in recipes plus a `[custom]` script. Built-in
 # recipes alone (ALGORITHMS) is what model rows and `env eval` offer; the config accepts this set.
@@ -31,6 +35,7 @@ _IMAGE_TRAINING_MODELS = frozenset(
 # 4B are text-only for training but still pay the vision engine's runtime memory.
 _VISION_TOWER_MODELS = frozenset(
     {
+        INKLING_ID,
         "Qwen/Qwen3.5-0.8B",
         "Qwen/Qwen3.5-0.8B-Base",
         "Qwen/Qwen3.5-4B",
@@ -251,6 +256,40 @@ SERVING_MODEL_REPOS: dict[str, str] = {
 }
 
 MODELS: dict[str, ModelInfo] = {
+    INKLING_ID: ModelInfo(
+        id=INKLING_ID,
+        display_name="Inkling 2 Mini",
+        params="26.4B",
+        algos=("sft",),
+        managed_revision=INKLING_REVISION,
+        params_b=26.3864,
+        active_params_b=5.4,
+        # BF16 resident weights, not the compressed NVFP4/MXFP8 download. Twelve
+        # of the 24 physical layers execute three times, sharing one set of adapters.
+        min_vram_gb=80,
+        sft_min_vram_gb=80,
+        recommended_gpu="H100",
+        thinking="hybrid",
+        vocab_size=201024,
+        hidden_size=2304,
+        num_layers=24,
+        num_attention_layers=24,
+        num_attention_heads=24,
+        num_key_value_heads=8,
+        head_dim=128,
+        lora_language_prefix="model.language_model",
+        lora_target_shapes=(
+            (64, 2304, 96),
+            (2304, 3072, 48),
+            (2304, 1024, 48),
+            (4608, 64, 48),
+            (3072, 2304, 24),
+            (2304, 24, 24),
+            (2304, 384, 24),
+        ),
+        notes="Text SFT only. One GPU, up to 2048 tokens, one example per update. "
+        "Language linear LoRA; routed experts and vision tower frozen. No hosted serving.",
+    ),
     "Qwen/Qwen3.5-0.8B": ModelInfo(
         id="Qwen/Qwen3.5-0.8B",
         display_name="Qwen3.5 0.8B",
@@ -731,7 +770,7 @@ def resolve_model(model_id: str, algorithm: str, model_revision: str = "") -> Mo
 def validate_model_for_algorithm(model_id: str, algorithm: str) -> ModelInfo:
     info = get_model(model_id)
     algo = normalize_algorithm(algorithm)
-    if algo == "custom":
+    if algo == "custom" and model_id != INKLING_ID:
         return info
     if algo not in info.algos:
         allowed = ", ".join(info.algos)
@@ -742,5 +781,6 @@ def validate_model_for_algorithm(model_id: str, algorithm: str) -> ModelInfo:
 def public_model_rows() -> list[dict[str, Any]]:
     rows = [_with_merge_disk_floor(model).to_dict() for model in list_models()]
     for row in rows:
-        row["algos"] = (*row["algos"], "custom")
+        if row["id"] != INKLING_ID:
+            row["algos"] = (*row["algos"], "custom")
     return rows

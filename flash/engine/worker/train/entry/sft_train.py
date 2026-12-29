@@ -1,7 +1,7 @@
-"""sft training via verl in a separate interpreter.
+"""SFT training via verl or the single-device Inkling trainer in a separate interpreter.
 
-flash writes exact conversation ids and completion-only masks to parquet. the parent streams progress
-and checkpoints without holding cuda while torchrun owns the devices.
+Flash writes exact conversation ids and completion-only masks to parquet. The parent streams progress
+and checkpoints without holding CUDA while the child owns the devices.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import flash.engine.worker.perf as _worker_perf
 import flash.engine.worker.train.core.lifecycle.finalize as _worker_finalize
 from flash._internal.diagnostics import SECRET_ENV_KEYS_ENV
 from flash.adapters.lora_rank import alpha_from_adapter_config, rank_from_adapter_config
+from flash.core.catalog import INKLING_ID
 from flash.engine.worker.runtime.kernel_warmup import KERNEL_CACHE_ENV_SUBDIRS
 from flash.engine.worker.runtime.phases import training_phase
 from flash.engine.worker.runtime.state import WorkerContext
@@ -79,8 +80,15 @@ def _warmstart_adapter_path(
     if not adapter_dir:
         raise RuntimeError("the prepared warm-start adapter could not be downloaded")
     config_path = os.path.join(adapter_dir, "adapter_config.json")
-    with open(config_path, encoding="utf-8") as file:
-        config = json.load(file)
+    if model_id == INKLING_ID:
+        # The child reconstructs uniform LoRA and loads only the delta tensors. Require
+        # the same base pin, scaling and targeting as a native checkpoint restore.
+        from flash.engine.worker.verl.checkpoints import _inkling_adapter_config
+
+        config = _inkling_adapter_config(adapter_dir, model_revision)
+    else:
+        with open(config_path, encoding="utf-8") as file:
+            config = json.load(file)
     rank = rank_from_adapter_config(config, source=config_path)
     if rank != expected_rank:
         raise ValueError(
@@ -451,6 +459,7 @@ def _write_sft_result(
     adapter_dir = outputs.adapter_dir
     train_wall = outputs.train_wall
     device_peak_gpu_gb = outputs.device_peak_gpu_gb
+    inkling = options.model_id == INKLING_ID
     _worker_heartbeat.heartbeat(
         "sft_trained",
         train_wall=train_wall,
@@ -499,19 +508,16 @@ def _write_sft_result(
             # example was allowed to share a concatenated batch, which is what a reader of these
             # metrics needs in order to compare a run's step count against its row count.
             "packing": data.profile.packing_mode,
-            # the tensor layout verl actually ran. always remove-padding now: it is the only layout
-            # FlashTokenizedSFTDataset fits, and the quoted step count comes from
-            # profile.examples_per_update rather than from this. kept because a reader comparing
-            # realized step time against the quote still needs the executed layout stated, not
-            # inferred.
-            "realized_packing": "verl_remove_padding",
+            # The direct trainer reads one row at a time; only verl concatenates unpadded ids.
+            "realized_packing": "exact-unpacked" if inkling else "verl_remove_padding",
             "gdn_boundary_resets": (
                 (child.gdn_reset_arch is not None) if child.gdn_hybrid else None
             ),
             "loss_curve": progress.loss_curve[:400],
             "peak_gpu_gb": device_peak_gpu_gb,
             "device_peak_gpu_gb": device_peak_gpu_gb,
-            "verl_backend": "fsdp2",
+            "trainer": "inkling" if inkling else "verl",
+            "verl_backend": None if inkling else "fsdp2",
             # sft shards by DATA -- see ULYSSES_SEQUENCE_PARALLEL_SIZE for why. fsdp splits the batch
             # across the ranks actually LAUNCHED, which is the allocated card count only when the
             # batch divides by it, so report the executed width rather than the allocation ceiling.
@@ -593,11 +599,18 @@ def _profile_is_gdn_hybrid(profile, model_id: str, model_revision: str) -> bool:
 
 
 def run_sft_train(spec=None, *, context: WorkerContext) -> None:
-    """run flash sft through verl's out-of-process fsdp trainer."""
+    """Prepare the accepted SFT workload and run its model-specific child trainer."""
     options = _resolve_sft_options(spec, context=context)
     with liveness_heartbeat("sft_data_loading", context=context):
         data = _prepare_sft_data(options, context=context)
     model = _prepare_sft_model(options, data, context=context)
+
+    capabilities, gdn_reset_arch = _sft_runtime(options, data, context=context)
+    _execute_sft(options, data, model, capabilities, gdn_reset_arch, context=context)
+
+
+def _sft_runtime(options, data, *, context):
+    from flash.engine.worker.train.sft.setup.inkling import inkling_runtime
 
     # provisioning the verl interpreter builds a venv and installs the whole training stack when the
     # run has no prebuilt worker image, which is minutes of silence with no training step to report
@@ -607,6 +620,9 @@ def run_sft_train(spec=None, *, context: WorkerContext) -> None:
         python_bin = resolve_verl_python(
             options.paths.workdir, install_wandb=bool(os.environ.get("WANDB_API_KEY"))
         )
+        if options.model_id == INKLING_ID:
+            python_bin, caps = inkling_runtime(python_bin, options, data)
+            return _SftCapabilities(python_bin, caps, False, ""), None
         # packed gdn hybrids require child support for seq_idx and cu_seqlens resets; no-fla fallbacks
         # accept and discard them. probe before packing, otherwise use boundary-correct padded input.
         #
@@ -663,6 +679,10 @@ def run_sft_train(spec=None, *, context: WorkerContext) -> None:
         gdn_reset_arch = require_gdn_boundary_resets(caps, gdn_module)
     else:
         gdn_reset_arch = gdn_reset_arch_from_caps(caps, gdn_module) if gdn_hybrid else None
+    return capabilities, gdn_reset_arch
+
+
+def _execute_sft(options, data, model, capabilities, gdn_reset_arch, *, context):
     # remove-padding is required by this custom dataset and verl's no_padding loss; disabling it
     # hands sft_loss a strided tensor and fails on the first step. an unsupported gdn stack stays
     # safe because packing pins examples_per_update and train_batch_size to 1, leaving no adjacent

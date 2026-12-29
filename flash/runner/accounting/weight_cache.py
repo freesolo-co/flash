@@ -6,7 +6,7 @@ from flash.core.catalog import ModelInfo
 from flash.core.spec import JobSpec
 
 WEIGHT_CACHE_VOLUME_NAME = "flash-weights"
-WEIGHT_CACHE_VOLUME_GB = 250
+WEIGHT_CACHE_VOLUME_GB = 320
 _WEIGHT_CACHE_PEAK_FACTOR = 2.0
 
 

@@ -1,4 +1,4 @@
-"""dependency-light validation for native verl fsdp checkpoint manifests."""
+"""Dependency-light validation for verl FSDP and native Inkling PEFT checkpoints."""
 
 from __future__ import annotations
 
@@ -6,9 +6,13 @@ import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from pathlib import Path
 
 from flash._internal.fileio import reject_duplicate_keys
 
+INKLING_STATE_FILE = "inkling_state.json"
+INKLING_STATE_FORMAT = "inkling-peft-v1"
+INKLING_ADAPTER_FILES = ("adapter_config.json", "adapter_model.safetensors")
 VERL_FSDP_CONFIG_FILE = "fsdp_config.json"
 _MAX_NATIVE_FSDP_WORLD_SIZE = 8
 _REQUIRED_SHARD_CLASSES = ("model", "optim", "extra_state")
@@ -27,7 +31,7 @@ class FsdpManifestFile:
 
 
 @dataclass(frozen=True)
-class FsdpCheckpointInspection:
+class CheckpointInspection:
     """one parsed native checkpoint verdict shared by selection and diagnostics."""
 
     loadable: bool
@@ -40,10 +44,71 @@ class FsdpCheckpointInspection:
         return f"{detail}: {self.missing_path}" if self.missing_path else detail
 
 
+# Existing verl callers import the original name. The verdict itself is format-neutral.
+FsdpCheckpointInspection = CheckpointInspection
+
+
 def _positive_int(value: object) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
         return value
     return None
+
+
+def inspect_inkling_checkpoint_manifest(
+    directory: str, *, expected_world_size: int
+) -> CheckpointInspection:
+    """Check the flat PEFT snapshot without deserializing any trainer state.
+
+    Bind the stamp to the step in the worker's local name or the artifact store's name.
+    In particular a width-one FSDP snapshot is *not* a single-device PEFT snapshot.
+    """
+    root = Path(directory)
+    match = re.fullmatch(r"(?:global_step_|checkpoint-)([1-9][0-9]*)", root.name)
+    if match is None:
+        return CheckpointInspection(False, None, "invalid Inkling checkpoint path")
+    if _positive_int(expected_world_size) != 1:
+        return CheckpointInspection(False, None, "Inkling requires world size 1")
+    try:
+        if root.is_symlink() or {p.name for p in root.iterdir()} != {
+            INKLING_STATE_FILE,
+            "training_state.pt",
+            "huggingface",
+        }:
+            return CheckpointInspection(False, None, "invalid Inkling checkpoint layout")
+        adapter = root / "huggingface"
+        if adapter.is_symlink() or not adapter.is_dir():
+            return CheckpointInspection(False, None, "invalid Inkling adapter directory")
+        # PEFT save_pretrained may also write a model card. It is not part of the export.
+        names = {p.name for p in adapter.iterdir()}
+        if names - {"README.md"} != set(INKLING_ADAPTER_FILES):
+            return CheckpointInspection(False, None, "invalid Inkling adapter layout")
+        stamp = root / INKLING_STATE_FILE
+        for path in (stamp, root / "training_state.pt", *(adapter / name for name in names)):
+            if path.is_symlink() or not path.is_file() or path.stat().st_size <= 0:
+                return CheckpointInspection(
+                    False, None, "invalid Inkling checkpoint file", path.name
+                )
+            with path.open("rb") as file:
+                if not file.read(1):
+                    return CheckpointInspection(
+                        False, None, "empty Inkling checkpoint file", path.name
+                    )
+        if stamp.stat().st_size > 4096:
+            return CheckpointInspection(False, None, "oversized Inkling stamp")
+        state = json.loads(
+            stamp.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys(ValueError)
+        )
+    except (OSError, ValueError, RecursionError):
+        return CheckpointInspection(False, None, "missing or unreadable Inkling checkpoint")
+    if (
+        not isinstance(state, dict)
+        or set(state) != {"format", "step", "world_size"}
+        or state["format"] != INKLING_STATE_FORMAT
+        or _positive_int(state["world_size"]) != 1
+        or str(_positive_int(state["step"])) != match[1]
+    ):
+        return CheckpointInspection(False, None, "invalid or mismatched Inkling stamp")
+    return CheckpointInspection(True, 1)
 
 
 def parse_fsdp_stamp(raw: bytes | str | None) -> tuple[int, int] | None:
@@ -106,6 +171,8 @@ def inspect_fsdp_checkpoint_manifest(
     actual: dict[str, int | None] = {}
     for item in files:
         name = item.name
+        if name == INKLING_STATE_FILE:
+            return FsdpCheckpointInspection(False, width, "mixed Inkling and FSDP checkpoint")
         if name in actual:
             return FsdpCheckpointInspection(
                 loadable=False,

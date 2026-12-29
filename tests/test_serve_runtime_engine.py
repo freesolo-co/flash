@@ -14,7 +14,7 @@ from typing import Any, ClassVar
 import pytest
 from transformers.utils import chat_template_utils  # noqa: F401 -- preload before runtime stubs
 
-from flash.core.catalog import MODELS
+from flash.core.tool_calling import TOOL_CALLING_MODELS
 from flash.serve.request.tool_calls import qualified_tool_parser
 from flash.serve.runtime import (
     AdapterSpec,
@@ -1324,7 +1324,7 @@ def test_stream_cleanup_failure_still_releases_prompt_images(monkeypatch) -> Non
 
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("adapter", [False, True])
-@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize("model", sorted(TOOL_CALLING_MODELS))
 def test_thinking_tools_use_answer_only_and_preserve_reasoning(
     adapter_dir, streaming, adapter, model
 ):

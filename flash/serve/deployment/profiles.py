@@ -332,7 +332,7 @@ _CATALOG_CHECKED_FIELDS = (
 def _public_catalog_models() -> frozenset[str]:
     from flash.core.catalog import MODELS
 
-    return frozenset(MODELS)
+    return frozenset(key for key, info in MODELS.items() if info.serving is not None)
 
 
 def _require_profile_string(value: object, name: str) -> None:
