@@ -95,6 +95,20 @@ def test_replays_keep_the_reasoning_settings_of_the_logged_request():
     assert dataset.replay_request({**request, "stream": True, "user": "u"}) == request
 
 
+def test_replays_generate_as_many_choices_as_the_logged_request():
+    request = {"messages": [{"role": "user", "content": "q"}], "n": 4}
+    choices = [{"message": {"content": f"a{index}"}} for index in range(4)]
+    line = _line(
+        0,
+        request_payload={**request, "stream": True},
+        response_payload={"choices": choices},
+        completion_tokens=400,
+    )
+    _, [row] = dataset.parse_dataset([line], "gpt-x")
+    assert row.request == request
+    assert (row.answer, row.completion_tokens) == ("a0", 400)
+
+
 @pytest.mark.parametrize("kind", ["image_url", "image", "input_image", "input_audio", "file"])
 def test_multimodal_requests_never_reach_replay_or_judge(kind):
     text = {"type": "text", "text": "What does this show?"}
