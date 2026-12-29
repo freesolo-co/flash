@@ -577,7 +577,8 @@ def test_remove_padding_is_unconditional():
 
     from flash.engine.worker.train.entry import sft_train
 
-    src = inspect.getsource(sft_train.run_sft_train)
+    assert "_execute_sft(" in inspect.getsource(sft_train.run_sft_train)
+    src = inspect.getsource(sft_train._execute_sft)
     line = next(
         ln.strip() for ln in src.splitlines() if ln.strip().startswith("use_remove_padding =")
     )
@@ -3750,7 +3751,8 @@ def test_sft_line_handler_reads_metrics_through_the_shared_parser():
 
     import flash.engine.worker.train.entry.sft_train as sv
 
-    source = textwrap.dedent(inspect.getsource(sv.run_sft_train))
+    assert "_execute_sft(" in inspect.getsource(sv.run_sft_train)
+    source = textwrap.dedent(inspect.getsource(sv._execute_sft))
     handler = next(
         node
         for node in ast.walk(ast.parse(source))
@@ -3907,6 +3909,8 @@ def test_sft_ships_no_val_file_so_the_child_cannot_validate():
     # comments are stripped first: the explanation mentions both val.parquet and val_file, and
     # matching those words in a comment would pass on a worker that still ships the file.
     worker = inspect.getsource(sft_train.run_sft_train)
+    worker += inspect.getsource(sft_train._prepare_sft_data)
+    worker += inspect.getsource(sft_train._prepare_sft_child)
     code = "\n".join(ln for ln in worker.splitlines() if not ln.strip().startswith("#"))
     assert "val.parquet" not in code
     assert "val_file" not in code

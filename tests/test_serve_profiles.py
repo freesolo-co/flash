@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 
-from flash.core.catalog import MODELS, get_model, supports_image_training
+from flash.core.catalog import INKLING_ID, MODELS, get_model, supports_image_training
 from flash.serve.control import ModalPlacement
 from flash.serve.deployment.profiles import (
     SERVE_RUNTIME_FAMILY,
@@ -23,7 +23,9 @@ from flash.serving.src.engine.model_config import reasoning_parser_for
 from flash.serving.src.store.settings import KV_CACHE_DTYPE
 
 MODEL = "Qwen/Qwen3.5-9B"
-MODELS_WITH_PROFILES = tuple(sorted(MODELS))
+MODELS_WITH_PROFILES = tuple(
+    sorted(mid for mid, info in MODELS.items() if info.serving and mid != INKLING_ID)
+)
 DIGEST = "sha256:" + "a" * 64
 REVISION = "b" * 40
 
@@ -62,10 +64,11 @@ def _engine(profile: ServingProfile, **overrides: object):
     return profile.engine(**kwargs)  # type: ignore[arg-type]
 
 
-def test_supported_models_exactly_cover_the_public_catalog() -> None:
+def test_supported_models_exactly_cover_the_serving_catalog() -> None:
     models = supported_models()
 
-    assert models == tuple(sorted(MODELS))
+    assert set(MODELS_WITH_PROFILES) == set(MODELS) - {INKLING_ID}
+    assert models == MODELS_WITH_PROFILES
     for model_id in models:
         assert get_profile(model_id).model_id == model_id
 

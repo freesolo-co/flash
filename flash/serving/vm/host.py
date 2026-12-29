@@ -21,6 +21,7 @@ import contextlib
 import logging
 import time
 
+from flash.core.inkling import INKLING_ID
 from flash.serving.app.inference_provider import lambda_models
 from flash.serving.app.provider_selection import ProviderSelection, unregister_active
 from flash.serving.app.rollout import model_engine_name
@@ -29,6 +30,7 @@ from flash.serving.lambda_cloud.config import LEASE_SECONDS
 from flash.serving.lambda_cloud.fleet import Fleet
 from flash.serving.lambda_cloud.pool_capacity import BackgroundRefresh, SharedCapacity
 from flash.serving.lambda_cloud.transport import WorkerError
+from flash.serving.src.engine.inkling_config import enabled as inkling_enabled
 from flash.serving.src.engine.model_config import gpu_for
 
 from . import control_lease, reserved
@@ -104,6 +106,10 @@ class VmEnginePool:
         self._modal_engine = modal_engine or self._modal_gpu_engine
         self._engines = {}
         self.pools = {m: LambdaPool(m, self) for m in lambda_models()}
+        if self._chooser:
+            # Keep a pool even when disabled to adopt and drain old Spot leases safely.
+            native = self.pools[INKLING_ID] = LambdaPool(INKLING_ID, self)
+            native.maximum = int(inkling_enabled() and self.nebius.serves(INKLING_ID))
         self.capacity = SharedCapacity(
             self.fleet,
             lambda m: (PrimaryPool(self.pools[m]), self._modal_engine(m)),
@@ -186,7 +192,11 @@ class VmEnginePool:
 
     def spot_keeps(self, model):
         """Whether ``model``'s Spot workers stay (a storm-blocked model keeps its running ones)."""
-        return self._chooser and self.nebius.serves(model)
+        return (
+            self._chooser
+            and self.nebius.serves(model)
+            and (model != INKLING_ID or inkling_enabled())
+        )
 
     async def _refresh_capacity(self, model):
         if not (self.active and self.leading):
@@ -373,6 +383,8 @@ class VmEnginePool:
                 continue
             if owner in self.releasing or any(owner in p.replicas for p in self.pools.values()):
                 continue
+            if record["model"] == INKLING_ID and record.get("provider") != "nebius":
+                continue  # Adoption bypasses launch checks; let this invalid lease expire.
             tls = await self.tls_store.get(owner)
             pool = self.pools.get(record["model"])
             if tls is None or pool is None:
@@ -454,6 +466,18 @@ class VmEnginePool:
 
     async def _provider(self, model):
         gpu_for(model)  # reject unsupported models before dispatch
+        if model == INKLING_ID:
+            pool = self.pools.get(model)
+            if not (
+                pool
+                and pool.maximum
+                and self.active
+                and self.leading
+                and not self.draining
+                and self.spot_keeps(model)
+            ):
+                raise RuntimeError("Inkling requires an active Nebius Spot serving pool")
+            return "lambda"  # VM transport only; FleetChooser allows only Nebius here.
         return await self.selection.choose(model)
 
     def _body(self, payload, record, expected_checkpoint):
@@ -501,6 +525,8 @@ class VmEnginePool:
         raise AssertionError("unreachable")
 
     async def stream_generate(self, base_model, payload, record, *, expected_checkpoint=None):
+        if base_model == INKLING_ID:
+            raise ValueError("Inkling only supports buffered generation")
         if self._is_deepseek(base_model):
             stream = self._deepinfer.stream_generate(
                 base_model, payload, record, expected_checkpoint=expected_checkpoint
@@ -644,7 +670,11 @@ class VmEnginePool:
     async def unregister(self, base_model, org_id, model_id, expected_generation=None):
         gpu_for(base_model)
         body = {"org_id": org_id, "model_id": model_id, "expected_generation": expected_generation}
+        if base_model == INKLING_ID and base_model not in self.pools:
+            return
         await self.pools[base_model].each_routable(lambda t: t.call("/unregister", body))
+        if base_model == INKLING_ID:
+            return
         engine = self._modal_engine(base_model)
         await unregister_active([engine], org_id, model_id, expected_generation)
 

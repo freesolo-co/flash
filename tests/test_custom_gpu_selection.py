@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from flash.core.catalog import MODELS
+from flash.core.catalog import MODELS, public_model_rows, serving_context_cap
 from flash.providers.core import allocator
 from flash.providers.core.base import GPU_INFO, Candidate, UnsupportedGpuError, provisional_gpu
 from flash.schema import ConfigError, spec_from_dict
@@ -111,7 +111,9 @@ def test_context_sizes_full_logits_instead_of_sft_chunked_loss(modal_capacity):
     assert allocator.allocate(model, "custom", train=long.train).gpu == "L40S"
 
 
-@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize(
+    "model", [row["id"] for row in public_model_rows() if "custom" in row["algos"]]
+)
 @pytest.mark.parametrize("rank", range(1, 65))
 @pytest.mark.parametrize("context", [2, 512, 1024, 2048, 4096])
 def test_catalog_custom_runs_choose_cheapest_fitting_single_card(model, rank, context, monkeypatch):
@@ -134,6 +136,10 @@ def test_catalog_custom_runs_choose_cheapest_fitting_single_card(model, rank, co
             info.num_attention_heads,
         ),
     )
+    if context > serving_context_cap(model):
+        with pytest.raises(ConfigError, match="max_context_tokens"):
+            custom_spec(model, rank=rank, context=context)
+        return
     spec = custom_spec(model, rank=rank, context=context)
     need = allocator.required_vram_gb(model, "custom", train=spec.train)
     # Independently bound resident BF16 weights plus FP32 adapters, gradients and AdamW state.

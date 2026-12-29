@@ -202,8 +202,12 @@ def _latest_checkpoint_or_retry(lookup, spec):
         raise
 
 
-def run(*, context):
+def _load_session(context, workdir):
+    from flash.core.catalog import INKLING_ID
+
     spec = context.config.spec
+    if spec.model == INKLING_ID:
+        hf.prefetch_model(spec.model, spec.model_revision, context=context)
     checkpoints = RunCheckpoints(context)
     resolved = spec.custom.get("resolved_resume")
     spot = is_spot_spec(spec)
@@ -245,7 +249,7 @@ def run(*, context):
             lora_rank=spec.train.lora_rank,
             lora_alpha=spec.train.lora_alpha,
             seed=spec.seed,
-            checkpoint_dir="/tmp/flash-custom-checkpoints",
+            checkpoint_dir=str(workdir / "flash-custom-checkpoints"),
             max_tokens=spec.train.max_context_tokens,
             gpu_count=spec.gpu.count,
             init_adapter=init_adapter,
@@ -260,6 +264,17 @@ def run(*, context):
         session.step = restored["checkpoint"]["step"]
         session.restored_state = restored["algorithm_state"]
         backend.algorithm_state = session.restored_state
+    return session
+
+
+def run(*, context, workdir="/tmp"):
+    workdir = Path(workdir)
+    workdir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    spec = context.config.spec
+    session = _load_session(context, workdir)
+    backend = session.backend
+    checkpoints = backend.checkpoints
+    spot = is_spot_spec(spec)
     # The session clock (billing and session_seconds) starts when a controller first reaches the
     # session, not when the GPU finished loading: a session no controller ever attached to has no
     # billable session time. The idle clock still starts now (unattached: see TrainingSession).
@@ -342,10 +357,10 @@ def run(*, context):
         raise unfinished_session_error(session, reason, saved)
     seconds = meter.seconds()
     metrics = {"steps": session.step, "session_seconds": seconds, "train_seconds": seconds}
-    path = Path("/tmp/metrics.json")
+    path = workdir / "metrics.json"
     path.write_text(json.dumps(metrics))
     hf.upload_artifact_file(str(path), "metrics.json", required=True, context=context)
-    done = Path("/tmp/custom-DONE")
+    done = workdir / "custom-DONE"
     done.write_text("done")
     hf.upload_artifact_file(str(done), "DONE", required=True, context=context)
     heartbeat("done", step=session.step, **session_fields(), context=context)

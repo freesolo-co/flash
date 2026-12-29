@@ -80,9 +80,12 @@ def openai_chat_completion(
         ]
     choices = []
     for choice in raw_choices:
-        reasoning, content = split_reasoning(
-            str(choice["text"]), thinking=bool(generation.get("thinking"))
-        )
+        if "reasoning_content" in choice:  # Native token-level parser, not Qwen <think> syntax.
+            reasoning, content = choice["reasoning_content"], str(choice["text"])
+        else:
+            reasoning, content = split_reasoning(
+                str(choice["text"]), thinking=bool(generation.get("thinking"))
+            )
         tool_calls = choice.get("tool_calls") or []
         message: dict[str, Any] = {
             "role": "assistant",

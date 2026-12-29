@@ -9,11 +9,15 @@ supports non-tool, single/multi-turn, text/multimodal grpo. function-calling too
 from __future__ import annotations
 
 import contextlib
+import json
 import os
+from pathlib import Path
+from uuid import uuid4
 
 import flash.engine.worker.io.artifacts as _worker_hf
 import flash.engine.worker.io.heartbeat as _worker_heartbeat
 import flash.engine.worker.train.core.lifecycle.finalize as _worker_finalize
+from flash.core.inkling import INKLING_ID
 from flash.engine.plan.steps import final_save_due
 from flash.engine.worker.io.heartbeat import liveness_heartbeat
 from flash.engine.worker.model.packing import model_is_gdn_hybrid
@@ -139,6 +143,71 @@ def _write_terminal_metadata(
         ),
         context=context,
     )
+
+
+def _configure_inkling(inp, files, model_path, t_start, caps, *, context):
+    steps, loggers, project, experiment, _ = _resolve_training_settings(inp, caps, context=context)
+    # Only token IDs cross the process boundary. Answers, scorers and environment
+    # secrets stay in the managed reward server.
+    fields = (
+        "steps",
+        "group_size",
+        "max_completion",
+        "engine_len",
+        "temperature",
+        "top_p",
+        "lr",
+        "lora_rank",
+        "lora_alpha",
+        "seed",
+        "save_freq",
+        "save_at_steps",
+        "loss_horizon",
+        "zero_signal_abort_steps",
+        "mask_truncated_completions",
+        "warmstart_adapter",
+        "prompts_per_step",
+        "dp_cards",
+        "ppo_epochs",
+        "rollout_mode",
+        "policy_loss",
+        "loss_agg_mode",
+        "kl_coef",
+        "multi_turn",
+        "multimodal",
+        "stop_sequences",
+        "structured_outputs",
+    )
+    data = {k: inp[k] for k in fields}
+    data.update(
+        prompts=[{"prompt_ids": p["prompt_ids"]} for p in inp["prompts"]],
+        model_path=str(model_path),
+        local_dir=files["local_dir"],
+        resume_step=files["resume_step"],
+        readiness_path=files["readiness_path"],
+        checkpoint_published_dir=os.path.join(files["local_dir"], ".published"),
+        rollout_run_id=uuid4().hex,
+        rollout_template_kwargs={"reasoning_effort": "high" if context.config.thinking else "none"},
+        wandb="wandb" in loggers,
+        project_name=project,
+        experiment_name=experiment,
+    )
+    Path(files["launch_config_path"]).write_text(
+        json.dumps(data, allow_nan=False), encoding="utf-8"
+    )
+    files["expected_components"] = ("runtime-ready",)
+    setup, start = _announce_training(t_start, data, context=context)
+    return {
+        "expected_steps": steps,
+        "loggers": loggers,
+        "project_name": project,
+        "experiment_name": experiment,
+        "fp8_kv": False,
+        "overrides": [],
+        "setup_seconds": setup,
+        "token_budget": inp["engine_len"],
+        "t_train": start,
+    }
 
 
 def _configure_rl_child(
@@ -296,6 +365,46 @@ def _publish_rl_result(
     return adapter_dir, steps_run, train_wall
 
 
+def _prepare_rl_child(inp, files, model_path_for_verl, t_start, *, context):
+    # provisioning and the cold verl capability probe can take minutes without step output. keep
+    # liveness running so the stall watchdog does not fail healthy setup (#442). there is no
+    # monotonic progress counter here, only the keepalive.
+    with liveness_heartbeat("rl_configuring", context=context):
+        python_bin = resolve_verl_python(
+            files["workdir"], install_wandb=bool(os.environ.get("WANDB_API_KEY"))
+        )
+        gdn_hybrid = False
+        if inp["model_id"] == INKLING_ID:
+            from flash.engine.worker.train.sft.setup.inkling import provision_inkling_runtime
+
+            python_bin, caps = provision_inkling_runtime(python_bin, files["workdir"])
+            configured = _configure_inkling(
+                inp, files, model_path_for_verl, t_start, caps, context=context
+            )
+        else:
+            # gdn boundary resets need the child to have fla + causal_conv1d. resolve the model here
+            # because the answer requires a hub/cache read the child must not repeat.
+            gdn_hybrid = model_is_gdn_hybrid(inp["model_id"], inp["model_revision"])
+            gdn_module = (
+                gdn_probe_module(inp["model_id"], inp["model_revision"]) if gdn_hybrid else ""
+            )
+            # one child answers every independent capability question. each used to cost its own
+            # interpreter, and the torch/verl import -- not the question -- was the price.
+            with training_phase("capability_checks", context=context):
+                caps = probe_verl_capabilities(python_bin, gdn_module)
+            configured = _configure_rl_child(
+                inp=inp,
+                files=files,
+                model_path_for_verl=model_path_for_verl,
+                t_start=t_start,
+                gdn_hybrid=gdn_hybrid,
+                gdn_module=gdn_module,
+                caps=caps,
+                context=context,
+            )
+    return python_bin, configured, gdn_hybrid
+
+
 def run_rl_train(*, context: WorkerContext):
     """grpo training on verl, output-compatible with run_rl. see module docstring for scope."""
     # env load, prompt render and tokenization run for minutes on a large split and emit nothing of
@@ -314,32 +423,8 @@ def run_rl_train(*, context: WorkerContext):
     resume_uploader = gpu_sampler = device_peak_gpu_gb = None
     try:
         resume_uploader, gpu_sampler, device_peak_gpu_gb = _initialize_teardown_state()
-        # provisioning and the cold verl capability probe can take minutes without step output. keep
-        # liveness running so the stall watchdog does not fail healthy setup (#442). there is no
-        # monotonic progress counter here, only the keepalive.
-        with liveness_heartbeat("rl_configuring", context=context):
-            python_bin = resolve_verl_python(
-                files["workdir"], install_wandb=bool(os.environ.get("WANDB_API_KEY"))
-            )
-            # gdn boundary resets need the child to have fla + causal_conv1d. resolve the model here
-            # because the answer requires a hub/cache read the child must not repeat.
-            gdn_hybrid = model_is_gdn_hybrid(inp["model_id"], inp["model_revision"])
-            gdn_module = (
-                gdn_probe_module(inp["model_id"], inp["model_revision"]) if gdn_hybrid else ""
-            )
-            # one child answers every independent capability question. each used to cost its own
-            # interpreter, and the torch/verl import -- not the question -- was the price.
-            with training_phase("capability_checks", context=context):
-                caps = probe_verl_capabilities(python_bin, gdn_module)
-        configured = _configure_rl_child(
-            inp=inp,
-            files=files,
-            model_path_for_verl=model_path_for_verl,
-            t_start=t_start,
-            gdn_hybrid=gdn_hybrid,
-            gdn_module=gdn_module,
-            caps=caps,
-            context=context,
+        python_bin, configured, gdn_hybrid = _prepare_rl_child(
+            inp, files, model_path_for_verl, t_start, context=context
         )
         expected_steps, loggers = configured["expected_steps"], configured["loggers"]
         _worker_heartbeat.heartbeat("rl_step", step=0, initial=True, context=context)

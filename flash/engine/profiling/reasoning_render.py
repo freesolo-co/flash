@@ -177,7 +177,9 @@ def _marked_inline_reasoning(content: object, marker: str) -> object:
     return marked
 
 
-def with_marked_reasoning(messages: list[dict], prefix: str) -> list[dict]:
+def with_marked_reasoning(
+    messages: list[dict], prefix: str, *, inkling: bool = False
+) -> list[dict]:
     """The same messages with each reasoning-authoring assistant turn's reasoning marked.
 
     Only reasoning TEXT changes, so the template's ``last_query_index`` rule sees identical roles in
@@ -195,8 +197,11 @@ def with_marked_reasoning(messages: list[dict], prefix: str) -> list[dict]:
             if isinstance(reasoning, str) and reasoning.strip():
                 # the template reads this field in preference to an inline span, so it is the
                 # reasoning and the marker belongs in it
-                copied["reasoning_content"] = reasoning.rstrip() + marker
-            else:
+                # Inkling renders the field verbatim and never parses inline tags in content.
+                copied["reasoning_content"] = (
+                    reasoning if inkling else reasoning.rstrip()
+                ) + marker
+            elif not inkling:
                 copied["content"] = _marked_inline_reasoning(copied.get("content"), marker)
         marked.append(copied)
     return marked

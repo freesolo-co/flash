@@ -9,12 +9,18 @@ import os
 import shutil
 import threading
 import time
+from pathlib import Path
 
 import flash.engine.worker.io.artifacts as _worker_hf
 import flash.engine.worker.verl.checkpoints as verl_checkpoints
 from flash._internal.fileio import reject_duplicate_keys
 from flash.adapters.artifacts import MAX_ATTEMPT_ID, has_loadable_adapter_weights
-from flash.engine.support.verl_checkpoint import FsdpCheckpointInspection
+from flash.core.inkling import INKLING_ID
+from flash.engine.support.verl_checkpoint import (
+    GRPO_RESUME_MANIFEST,
+    INKLING_GRPO_STATE_FORMAT,
+    FsdpCheckpointInspection,
+)
 from flash.engine.worker.io.heartbeat import join_while_draining
 from flash.engine.worker.runtime.state import WorkerContext
 from flash.engine.worker.train.core.lifecycle.ledger import CheckpointLedger
@@ -31,7 +37,7 @@ from flash.engine.worker.train.entry.backend_common import (
 )
 from flash.engine.worker.verl.checkpoints import MergeDiskExhaustedError
 
-_RESUME_MANIFEST = "_flash_resume_manifest.json"
+_RESUME_MANIFEST = GRPO_RESUME_MANIFEST
 _RESUME_MANIFEST_VERSION = 2
 _LOCAL_REQUIRED_ADAPTER_STORE = "_flash_required_adapter_store"
 _HF_REQUIRED_ADAPTER_ROOT = "required-adapters"
@@ -380,7 +386,12 @@ class _VerlResumeUploader:
         adapter_dir = os.path.join(self.export_root, f"step-{step}")
         shutil.rmtree(adapter_dir, ignore_errors=True)
         os.makedirs(adapter_dir, exist_ok=True)
-        export_peft_adapter(actor_dir, adapter_dir, python_bin=self.python_bin)
+        if self.model_id == INKLING_ID:
+            verl_checkpoints.copy_inkling_adapter(
+                checkpoint_dir, adapter_dir, expected_format=INKLING_GRPO_STATE_FORMAT
+            )
+        else:
+            export_peft_adapter(actor_dir, adapter_dir, python_bin=self.python_bin)
         self.preprocessor.save_pretrained(adapter_dir)
         stamp_adapter_dir_provenance(
             adapter_dir,
@@ -487,10 +498,21 @@ class _VerlResumeUploader:
                     flush=True,
                 )
 
+        def recorded(result):
+            self.lifecycle.record_publication(step, result)
+            # Required adapters are durable before queueing. Only a committed resume
+            # receipt now permits the native child to rotate this named snapshot.
+            if (
+                self.model_id == INKLING_ID
+                and step in self.required_steps
+                and result.resume is not None
+            ):
+                directory = Path(self.local_dir) / ".published"
+                directory.mkdir(exist_ok=True)
+                (directory / f"step-{step}").touch()
+
         try:
-            self.persistence.submit(
-                persist, lambda result: self.lifecycle.record_publication(step, result)
-            )
+            self.persistence.submit(persist, recorded)
         except BaseException:
             shutil.rmtree(staged, ignore_errors=True)
             raise
@@ -513,6 +535,18 @@ class _VerlResumeUploader:
                         continue
                     self._blocked_evidence_step = None
                 for step, path in self._pending():
+                    if self.model_id == INKLING_ID:
+                        inspection = verl_checkpoints.inspect_resume_checkpoint(
+                            path,
+                            world_size=1,
+                            model_id=self.model_id,
+                            model_revision=self.model_revision,
+                            inkling_format=INKLING_GRPO_STATE_FORMAT,
+                        )
+                        if not inspection.loadable:
+                            if step not in self.required_steps and not os.path.exists(path):
+                                continue  # superseded by native checkpoint rotation
+                            raise RuntimeError(inspection.diagnostic())
                     if (
                         step in self.required_steps
                         and step not in self.lifecycle.deployable_published_steps
@@ -615,7 +649,11 @@ def _restore_verl_resume(
         return True
 
     resume, inspection = verl_checkpoints.select_verl_resume_checkpoint(
-        world_size=world_size, accept=accept, context=context
+        world_size=world_size,
+        accept=accept,
+        context=context,
+        model_id=getattr(context.config.spec, "model", None),
+        inkling_format=INKLING_GRPO_STATE_FORMAT,
     )
     if not resume:
         return 0

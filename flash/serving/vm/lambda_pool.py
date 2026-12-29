@@ -18,6 +18,7 @@ import time
 import uuid
 from types import SimpleNamespace
 
+from flash.core.inkling import INKLING_ID
 from flash.serving.app.gpu_tiers import LAMBDA_PROXY_SCALEDOWN_SECONDS
 from flash.serving.app.timeouts import (
     CAPACITY_WAIT_SECONDS,
@@ -437,6 +438,18 @@ class LambdaPool:
                 logger.warning("Lambda %s capacity: %s; retrying", self.model, exc)
                 await asyncio.sleep(LAMBDA_SCALE_POLL_SECONDS)
 
+    def _matches_worker(self, replica, health):
+        if (
+            health.get("base_model") != self.model
+            or health.get("deployment_sha") != replica.revision
+        ):
+            return False
+        if self.model == INKLING_ID:
+            from flash.serving.nebius_cloud.config import gpus_for
+
+            return health.get("configured_gpu") in gpus_for(self.model)
+        return True
+
     async def _wait_ready(self, replica):
         while True:
             instance = await self.host.fleet.inspect(replica.owner)
@@ -456,10 +469,7 @@ class LambdaPool:
                 if health.get("draining"):
                     raise RuntimeError("Lambda worker is draining (shutting down) at startup")
                 if health.get("ok") is True:
-                    if (
-                        health.get("base_model") != self.model
-                        or health.get("deployment_sha") != replica.revision
-                    ):
+                    if not self._matches_worker(replica, health):
                         raise RuntimeError("Lambda worker readiness identity mismatch")
                     replica.health = health
                     if self._leads():
@@ -473,7 +483,9 @@ class LambdaPool:
         try:
             async with asyncio.timeout(10):
                 replica.health = await replica.transport.call("/health")
-            replica.ready = replica.health.get("ok") is True
+            replica.ready = replica.health.get("ok") is True and (
+                self.model != INKLING_ID or self._matches_worker(replica, replica.health)
+            )
         except Exception:
             replica.health = {"ok": False, "base_model": self.model}
             replica.ready = False

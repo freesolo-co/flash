@@ -25,7 +25,7 @@ import flash.engine.worker.train.rl.launch.config as _worker_config
 import flash.engine.worker.train.rl.launch.inputs as rl_inputs
 import flash.engine.worker.train.rl.launch.verl_config as rl_verl_config
 from flash.adapters.targets import resolve_lora_targeting
-from flash.core.catalog import get_model
+from flash.core.catalog import INKLING_ID, get_model
 from flash.core.grpo import GRPO_NATIVE_THREAD_ENV
 from flash.engine.profiling.sft_workload import _materialize_verl_images
 from flash.engine.result.rollout_samples import sample_completion_text, sanitize_rollout_text
@@ -579,7 +579,8 @@ def _announce_training(t_start: float, cfg, *, context: WorkerContext) -> tuple[
     # the executor budget is sized per run now, so print what this one actually asked for --
     # a vllm init failure reports the demand against the free memory, and the demand is
     # otherwise invisible in the log.
-    print(f"[rl-verl] rollout gpu_memory_utilization={cfg['gpu_mem_util']:.4f}", flush=True)
+    if "gpu_mem_util" in cfg:
+        print(f"[rl-verl] rollout gpu_memory_utilization={cfg['gpu_mem_util']:.4f}", flush=True)
     setup_seconds = time.time() - t_start
     _worker_heartbeat.heartbeat(
         "rl_train_start",
@@ -756,6 +757,13 @@ def _execute_rl_child(
     state.resume_step = resume_step
     proc = subprocess.Popen(
         [
+            python_bin,
+            "-m",
+            "flash.engine.worker.train.rl.child.inkling",
+            files["launch_config_path"],
+        ]
+        if inp.get("model_id") == INKLING_ID
+        else [
             python_bin,
             "-m",
             "flash.engine.worker.train.rl.child.entry",
@@ -963,7 +971,13 @@ def _export_final_adapter(
     if resume_uploader is not None and resume_uploader.reuse_final_adapter(steps_run, adapter_dir):
         print(f"[rl-verl] reused validated adapter export at step {steps_run}", flush=True)
         return
-    export_peft_adapter(actor_dir, adapter_dir, python_bin=python_bin)
+    if inp["model_id"] == INKLING_ID:
+        from flash.engine.support.verl_checkpoint import INKLING_GRPO_STATE_FORMAT
+        from flash.engine.worker.verl.checkpoints import copy_inkling_adapter
+
+        copy_inkling_adapter(actor_dir, adapter_dir, expected_format=INKLING_GRPO_STATE_FORMAT)
+    else:
+        export_peft_adapter(actor_dir, adapter_dir, python_bin=python_bin)
     targeting = resolve_lora_targeting(
         inp["model_id"], algorithm="grpo", multimodal=bool(inp.get("multimodal"))
     )
